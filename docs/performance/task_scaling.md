@@ -7,6 +7,8 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Concurrent claims and completions](task_claim_overlap.md) measures
+  how often the two operations overlap and how that affects throughput.
 - [Scaling worker processes](task_worker_processes.md) measures how fast
   one, two, four and eight worker processes drain an existing queue.
 - [Inserting protected tasks](task_admission_insert.md) separates the key
@@ -88,7 +90,7 @@ operation at completion, including work begun before the first scrape.
 Missing data from older runs remain unavailable.
 
 Add `--trace-retention-locks` to both 360-second snapshot runs to see which
-transactions occupy the exclusive retention lock. This option enables
+transactions hold the retention control row. This option enables
 PostgreSQL commit timestamps and installs the [short workload's
 probe](../../crates/hubuum-storage-postgres/src/scale_benchmark/task_scaling.sql)
 in the disposable database before seeding. It adds writes and can change
@@ -96,7 +98,7 @@ timings. Keep `marks.json` private and check that the runs share the same
 `task_probe_sha256` in `resources.json`. The default shared run omits the probe.
 
 The offline reader includes `retention_lock` for each traced window. It joins
-marks by transaction, counts only the first exclusive call, and excludes
+marks by transaction, counts only the first writer or claim lock call, and excludes
 shared activation locks. The call includes waiting and reading the authority.
 The measured hold runs from the function's return to PostgreSQL's commit
 timestamp. It excludes work inside the function and the final commit flush.
@@ -107,6 +109,20 @@ Transactions without a matching transition or scheduler mark appear under
 `other`. Rollbacks leave no marks. If the database clock moves backwards
 during a lock call, intersecting windows report `retention_lock.unavailable`.
 Other windows and independent cleanup observations remain usable.
+
+The top-level `observed_hold_us` and `hold_fraction` count serialized
+writers, including older builds' exclusive claims. A compatible claim
+can hold the row while it waits for capacity. Per-operation hold times
+add the time of each transaction. Occupancy fractions count overlapping
+time once. Use `concurrency.union_hold_fraction` for the share of the
+window with any writer or claim lock held.
+
+`concurrency.claim_completion_overlap_fraction` measures the share of
+the window when a successful claim and a completion were both underway.
+The claim interval starts at scheduler entry, after the initial capacity
+wait. The completion interval starts when its lock call returns. Both
+end at commit. This excludes empty polls and workers waiting to take
+their turn at the scheduler.
 
 For admissions with two exclusive calls, the probe times the task insert
 from the statement timestamp through the after-row triggers. The reader
@@ -231,7 +247,12 @@ first-wave shortfall. Sustained 10,000-task operation remains unqualified.
 ## Scale worker processes with a backlog
 
 To isolate execution from producer speed, submit all tasks to a single API
-before starting workers. Hold `--slots` fixed to vary process count. Each
+before starting workers. The driver launches the worker containers in
+parallel and waits for every process to pass its startup checks. For each
+deployment, `registration.json` records the observed registration time
+and the startup attempts in process order. Older runs started workers
+sequentially. Check `worker_start` before comparing whole-drain rates.
+Hold `--slots` fixed to vary process count. Each
 process runs in its own container with its own pool and maintenance loop.
 Use `--worker-processes 1 --slots 1 2 4 8` to vary concurrency inside one
 process. The [worker measurements](task_worker_processes.md) distinguish
@@ -249,8 +270,9 @@ This mode uses protected dry-run imports. The default workload queues
 starts with fresh databases and reverses the previous order. The rate covers commits
 from the 40th percentile of completion times up to the 90th percentile.
 The driver rejects a run if registration overlaps this interval, the
-queue runs dry or any process contributes no completions. Increase the
-seed if startup consumes too much of the queue. `whole_drain_per_s` includes
+queue runs dry or any process contributes no completions. If startup consumes
+too much of the queue, increase the seed equally on both builds up to
+the 5,000-task limit. `whole_drain_per_s` includes
 the first scheduler call through the last completion.
 
 Keep the raw directories private. In `report.json`, compare `by_process`,
@@ -368,7 +390,7 @@ runs for variability. A positive change in latency or resource use is a cost.
 | `paired_per_s` | Replacements divided by the union of the two overlapping windows, charging both worker startup work and the final drain |
 | `overlap` | Completions and replacement activations committed in the intersection, divided by that same interval. Includes separate physical purge and receipt retirement counts. |
 | `overlap.queue` | Time-weighted mean, peak, empty fraction and maximum age of ready, unclaimed tasks. Work already ready at the start keeps its original age. |
-| `overlap.retention_lock` | Committed exclusive holds during producer and worker overlap, split by operation using the shared run's clock definitions |
+| `overlap.retention_lock` | Committed writer and claim holds during producer and worker overlap, split by operation using the shared run's clock definitions |
 | `refill_offset_us`, `seed_unfinished_at_refill` | Delay from the first successful selection's start to the first refill transaction and the remaining seed backlog then |
 | `pending_protection` | Fresh reservations waiting for activation during refill. The concurrent fraction measures time with at least two pending reservations. |
 | `p95_us.ready` | Replacement reservation commit to protected activation commit. Includes checkpoint publication and any contention. |

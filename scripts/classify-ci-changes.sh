@@ -204,7 +204,7 @@ for path in "$@"; do
       docs/performance/task_cleanup_batches.json | docs/performance/task_purge_preparation.json | \
       docs/performance/task_admission_phases.json | docs/performance/task_retention_locks.json | \
       docs/performance/task_queue_selection.json | docs/performance/task_admission_insert.json | \
-      docs/performance/task_worker_processes.json)
+      docs/performance/task_worker_processes.json | docs/performance/task_claim_overlap.json)
       # Retained measurement evidence; no build or test consumes this report.
       ;;
     docs/generated/project_inventory.json | docs/querying.md | docs/webhook_notifications.md)

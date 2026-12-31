@@ -4,6 +4,10 @@ For [issue #785](https://github.com/hubuum/hubuum/issues/785), we
 measured how fast one, two, four and eight worker processes finish work
 when clients have already filled the queue.
 
+These results describe the worker code at `ca80d6dd`. The
+[follow-up measurements](task_claim_overlap.md) let workers claim tasks
+while other workers finish imports.
+
 **Eight processes helped when the imports were large and PostgreSQL had
 enough CPU.** Moving from four processes to eight raised throughput 65%
 with an eight-CPU database quota. With a four-CPU quota PostgreSQL was
@@ -196,13 +200,10 @@ The pair cannot isolate the effect of sharing the checkpoint receipt vector.
 
 ## Next measurements
 
-For small tasks, focus on how long claims and completions exclude each
-other. They account for about 7.7 ms per task at eight processes. A useful
-next experiment would separate an ordinary lease from operations that can
-change receipts, such as stopping a waiting archive task. Check recovery,
-maintenance, cancellation and lease fencing under contention before
-changing lock scope. Use the four- and eight-process rates and the
-fixed-duration refill deficit to judge the change.
+For small tasks, claims and completions held the same lock for about
+7.7 ms per task at eight processes. The [next experiment](task_claim_overlap.md)
+separates ordinary leases from operations that can change receipts,
+then measures throughput and the fixed-duration refill deficit.
 
 For larger imports, monitor PostgreSQL CPU usage and throttling alongside
 the time between claim and completion. The larger quota helped only where

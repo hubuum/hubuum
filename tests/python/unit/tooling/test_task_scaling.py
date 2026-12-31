@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -164,6 +165,49 @@ class TaskScalingTests(unittest.TestCase):
         self.assertEqual({name: x["total_us"] for name, x in report["claim"]["phases"].items()},
                          {"pre_selection": 5, "selection": 10, "lease_update": 5,
                           "pre_fence": 5, "fence": 2, "post_fence": 8})
+
+    def test_claim_completion_overlap_clips_both_edges_and_excludes_pre_selection(self):
+        rows = []
+        for task, commit in ((1, 100), (2, 110)):
+            claim = [r for r in marks(task, 10, 20, commit, 200) if r["commit_us"] == commit]
+            next(r for r in claim if r["phase"] == "lock")["phase"] = "claim_lock"
+            rows.extend(claim)
+        rows.extend([dict(phase="lock", xid="done", start_us=55, end_us=60, commit_us=90),
+                     dict(phase="lock", xid="done", start_us=81, end_us=82, commit_us=90),
+                     dict(phase="succeeded", xid="done", task=3, end_us=80, commit_us=90)])
+        # The claims hold for [65, 100) and [75, 110), with selection at 70
+        # and 80. The completion overlaps them from 70 to 90, counted once.
+        result = retention_lock_summary(rows[::-1], 68, 105)
+        self.assertEqual((result["observed_hold_us"], result["hold_fraction"]), (22, 0.5946))
+        self.assertEqual(result["concurrency"], {
+            "union_hold_us": 37, "union_hold_fraction": 1,
+            "claim_span_us": 35, "completion_span_us": 22,
+            "claim_completion_overlap_us": 20, "claim_completion_overlap_fraction": 0.5405,
+            "compatible_claim_hold_us": 62, "compatible_claim_calls": 1,
+        })
+        claim = result["by_operation"]["claim"]
+        self.assertEqual((claim["hold_fraction"], claim["observed_hold_us"]), (1, 62))
+        self.assertEqual((claim["compatible_calls"], claim["hold"]["count"]), (1, 1))
+        polls = [r for r in rows if r["phase"] == "selection"]
+        locks = {r["xid"]: r for r in rows if r["phase"] == "claim_lock"}
+        self.assertEqual(claim_occupancy(polls, locks, 68, 105)["hold_fraction"], 1)
+
+    def test_early_exit_and_empty_poll_share_no_successful_claim_time(self):
+        rows = [dict(phase="claim_lock", xid="early", start_us=1, end_us=3, commit_us=10),
+                dict(phase="claim_lock", xid="empty", start_us=5, end_us=6, commit_us=16),
+                dict(phase="selection", xid="empty", task=None, start_us=8, end_us=14, commit_us=16)]
+        result = retention_lock_summary(rows, 0, 20)
+        self.assertEqual(result["hold_fraction"], 0)
+        self.assertEqual(result["concurrency"]["union_hold_us"], 13)
+        self.assertEqual(result["concurrency"]["claim_span_us"], 0)
+        self.assertEqual(result["by_operation"]["other"]["compatible_hold_us"], 7)
+        self.assertEqual(result["by_operation"]["empty_poll"]["compatible_hold_us"], 10)
+
+    def test_claim_lock_never_substitutes_for_a_writer(self):
+        lock = dict(phase="claim_lock", xid="x", start_us=1, end_us=2, commit_us=10)
+        for phase in ("lock", "prepared", "task_insert", "succeeded", "failed", "purged", "retired"):
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, "compatible claim lock"):
+                retention_lock_summary([lock, dict(lock, phase=phase)], 0, 20)
 
     def test_scheduler_work_counts_claims_and_empty_polls_by_commit(self):
         for row in self.rows:
@@ -446,6 +490,17 @@ class WorkerDrainTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "without a completion"):
             self.report()
 
+    def test_drain_keeps_both_claim_modes_in_one_phase_distribution(self):
+        for row in self.rows:
+            if row["phase"] == "lock" and row["task"] == 5 and row["commit_us"] == 1400:
+                row["phase"] = "claim_lock"
+        result = self.report()["retention_lock"]
+        claim = result["by_operation"]["claim"]
+        self.assertEqual((claim["hold"]["count"], claim["compatible_calls"]), (5, 1))
+        self.assertEqual(claim["phases"]["selection"]["total_us"], 50)
+        self.assertEqual(result["concurrency"]["union_hold_us"] - result["observed_hold_us"], 35)
+        self.assertEqual(result["concurrency"]["claim_completion_overlap_us"], 0)
+
     def test_process_identity_must_resolve_even_on_a_warmup_lease(self):
         lease = next(row for row in self.rows if row["phase"] == "lease")
         for process in (None, True, -1, 2):
@@ -485,6 +540,38 @@ class WorkerDrainTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "completion lock"):
             self.report()
 
+    def test_drain_workers_launch_together_and_keep_process_order(self):
+        deployment = driver.ScalingDeployment.__new__(driver.ScalingDeployment)
+        deployment.name = "fixture"
+        deployment.containers, deployment.application_containers = [], []
+        deployment.affinity, deployment.image = False, "image"
+        deployment.environment = lambda database: ["--env", f"role={deployment.role}"]
+        deployment.docker = Mock()
+        names = ["fixture-worker-0", "fixture-worker-1"]
+        ready = threading.Barrier(2, timeout=5)
+
+        def startup(name, path):
+            self.assertEqual(path, "/metrics")
+            self.assertEqual(deployment.containers, names)
+            self.assertEqual(deployment.application_containers, names)
+            ready.wait()
+
+        deployment.wait_for_startup = startup
+        self.assertEqual(deployment.start_drain_workers(2), names)
+        self.assertEqual(deployment.role, "api")
+        commands = [call.args for call in deployment.docker.call_args_list]
+        self.assertCountEqual([args[args.index("--name") + 1] for args in commands], names)
+        for call in deployment.docker.call_args_list:
+            self.assertIn("role=worker", call.args)
+
+    def test_drain_propagates_startup_failure_before_measuring(self):
+        deployment = driver.ScalingDeployment.__new__(driver.ScalingDeployment)
+        deployment._worker_command = Mock(side_effect=lambda index: (f"worker-{index}", ["run"]))
+        deployment.docker = Mock()
+        deployment.wait_for_startup = Mock(side_effect=RuntimeError("startup failed"))
+        with self.assertRaisesRegex(RuntimeError, "startup failed"):
+            deployment.start_drain_workers(2)
+
     def test_worker_process_matrix_reverses_order_with_fixed_slots(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(driver, "measure_workers") as measure, \
                 patch.object(driver.subprocess, "check_output", return_value="pinned"), patch("builtins.print"):
@@ -495,6 +582,7 @@ class WorkerDrainTests(unittest.TestCase):
                          "--output-directory", str(root)])
             self.assertEqual([call.args[2:] for call in measure.call_args_list],
                              [(2, n) for n in (1, 2, 4, 8, 8, 4, 2, 1)])
+            self.assertEqual(json.loads((root / "report.json").read_text())["worker_start"], "parallel")
 
     def test_large_worker_drain_uses_a_smaller_queue_without_refill(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(driver, "measure_workers") as measure, \
@@ -572,6 +660,20 @@ class SharedWaveTests(unittest.TestCase):
         self.assertEqual(later["observed_hold_us"], 400)
         self.assertEqual(later["hold"]["count"], 6)
 
+    def test_shared_wave_allows_compatible_claims_but_requires_terminal_writers(self):
+        rows = self.traced_marks()
+        claims = {r["xid"] for r in rows if r["phase"] == "selection"}
+        for row in rows:
+            if row["phase"] == "lock" and row["xid"] in claims:
+                row["phase"] = "claim_lock"
+        write_json(self.root / "marks.json", rows)
+        report = self.report()["windows"]["120-240"]["retention_lock"]
+        self.assertEqual(report["by_operation"]["claim"]["compatible_calls"], 5)
+        rows[-1]["phase"] = "claim_lock"
+        write_json(self.root / "marks.json", rows)
+        with self.assertRaisesRegex(ValueError, "compatible claim lock"):
+            self.report()
+
     def test_a_missing_selection_cannot_reclassify_a_claim_as_other(self):
         rows = self.traced_marks()
         rows.remove(next(row for row in rows if row["phase"] == "selection"))
@@ -595,7 +697,7 @@ class SharedWaveTests(unittest.TestCase):
                 rows = self.traced_marks()
                 rows.append(dict(phase=phase, task=None, xid="missing", commit_us=100))
                 write_json(self.root / "marks.json", rows)
-                with self.assertRaisesRegex(ValueError, "Missing exclusive retention lock"):
+                with self.assertRaisesRegex(ValueError, "Missing retention lock"):
                     self.report()
 
     def test_missing_requested_trace_is_an_error(self):

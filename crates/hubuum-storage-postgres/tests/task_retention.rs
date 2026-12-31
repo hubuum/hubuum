@@ -1,15 +1,16 @@
 #![cfg(feature = "integration-test-support")]
 
 use chrono::Utc;
-use diesel::sql_types::{BigInt, Binary, Bool, Integer, Jsonb, Text, Uuid as SqlUuid};
+use diesel::sql_types::{Array, BigInt, Binary, Bool, Integer, Jsonb, Text, Uuid as SqlUuid};
 use diesel::{QueryableByName, sql_query};
 use diesel_async::{AsyncConnection, RunQueryDsl, SimpleAsyncConnection};
 use hubuum_domain::{PrincipalIdentity, TaskIdentity};
 use hubuum_storage_core::{
-    ProtectedTaskAdmission, ProtectedTaskKey, StorageTaskCreateRequest, TaskAdmissionPolicy,
-    TaskByteLimit, TaskCapacityLimit, TaskCapacityRejection, TaskHoldChange, TaskHoldId,
-    TaskHoldReason, TaskPurgeScope, TaskPurgeTicket, TaskReceiptGeneration, TaskReceiptReference,
-    TaskRetentionHold, TaskScopeCapacity, TaskSubmissionIdentity,
+    ProtectedTaskAdmission, ProtectedTaskKey, StorageTaskClaimRequest, StorageTaskCompletion,
+    StorageTaskCreateRequest, StorageTaskLease, TaskAdmissionPolicy, TaskByteLimit,
+    TaskCapacityLimit, TaskCapacityRejection, TaskHoldChange, TaskHoldId, TaskHoldReason,
+    TaskPurgeScope, TaskPurgeTicket, TaskReceiptGeneration, TaskReceiptReference,
+    TaskRetentionHold, TaskScopeCapacity, TaskSubmissionIdentity, TaskWorkerKinds,
 };
 use hubuum_storage_postgres::test_support::{
     database_role_tests_enabled, integration_test_database_roles, integration_test_migration_pool,
@@ -1144,6 +1145,25 @@ impl AdmissionFixture {
         .try_build()
         .unwrap()
     }
+    async fn unregister_workers(&self, requests: &[StorageTaskClaimRequest]) {
+        let workers: Vec<_> = requests
+            .iter()
+            .map(|request| request.worker().as_string())
+            .collect();
+        with_transaction(&self.pool, async |connection| {
+            assume_owner(connection).await?;
+            sql_query(
+                "DELETE FROM hubuum_control.task_workers WHERE worker_identity::text = ANY($1)",
+            )
+            .bind::<Array<Text>, _>(workers)
+            .execute(connection)
+            .await?;
+            Ok::<_, PostgresStorageError>(())
+        })
+        .await
+        .unwrap();
+    }
+
     async fn finish(self) {
         with_transaction(&self.pool,async |connection| {
             assume_owner(connection).await?;
@@ -1520,14 +1540,28 @@ async fn fresh_activation_loads_one_task_and_locks_a_shared_submitter_and_initia
     );
 }
 
+fn successful_import(lease: StorageTaskLease) -> StorageTaskCompletion {
+    use hubuum_storage_core::{
+        StorageTaskCompletionPayload, StorageTaskEventInput, StorageTaskResultCounts,
+        StorageTaskTerminalStatus, StorageTaskTerminalUpdate,
+    };
+    StorageTaskCompletion::new(
+        StorageTaskTerminalUpdate::new(
+            lease,
+            StorageTaskTerminalStatus::Succeeded,
+            StorageTaskResultCounts::try_new(1, 1, 0).unwrap(),
+        ),
+        StorageTaskEventInput::new("succeeded", "Import completed"),
+        StorageTaskCompletionPayload::Import,
+    )
+}
+
 #[cfg(feature = "query-capture")]
 #[tokio::test]
 async fn protected_import_completion_locks_the_live_task_once() {
     use hubuum_storage_core::{
-        StorageTaskCompletion, StorageTaskCompletionPayload, StorageTaskEventInput,
-        StorageTaskResultCounts, StorageTaskTerminalStatus, StorageTaskTerminalUpdate,
-        TaskActivationOutcome, TaskExecutionStorage, TaskQueueStorage, TaskReceiptOutcome,
-        TaskRetentionStorage,
+        StorageTaskTerminalStatus, TaskActivationOutcome, TaskExecutionStorage, TaskQueueStorage,
+        TaskReceiptOutcome, TaskRetentionStorage,
     };
     use hubuum_storage_postgres::{capture_queries, test_support::claim_task_by_id};
 
@@ -1541,15 +1575,7 @@ async fn protected_import_completion_locks_the_live_task_once() {
         panic!("fixture must activate the task");
     };
     let claim = claim_task_by_id(&fixture.pool, task.id()).await.unwrap();
-    let completion = StorageTaskCompletion::new(
-        StorageTaskTerminalUpdate::new(
-            claim.lease().clone(),
-            StorageTaskTerminalStatus::Succeeded,
-            StorageTaskResultCounts::try_new(1, 1, 0).unwrap(),
-        ),
-        StorageTaskEventInput::new("succeeded", "Import completed"),
-        StorageTaskCompletionPayload::Import,
-    );
+    let completion = successful_import(claim.lease().clone());
     let (completed, queries) = capture_queries(storage.complete_task(completion)).await;
     let control = storage.read_task_control().await;
     fixture.finish().await;
@@ -1569,6 +1595,11 @@ async fn protected_import_completion_locks_the_live_task_once() {
         .map(|(_, count)| count)
         .sum();
     assert_eq!(locked_reads, 1, "{queries:?}");
+    assert_eq!(
+        queries.queries_matching("hubuum_task_settlement_lock("),
+        1,
+        "{queries:?}"
+    );
     // One read for the current revision, full identity evidence and receipt.
     // A separate statement for any of those would exceed this budget.
     assert!(queries.domain_queries() <= 11, "{queries:?}");
@@ -1734,15 +1765,146 @@ async fn activation_rejects_a_reused_initiator_id_despite_matching_submitter_id(
     assert_eq!(result.unwrap_err().kind(), StorageErrorKind::NotFound);
 }
 
-fn standard_claim_request() -> hubuum_storage_core::StorageTaskClaimRequest {
-    use hubuum_storage_core::{
-        StorageTaskClaimRequest, StorageTaskLeaseDuration, TaskWorkerId, TaskWorkerKinds,
-    };
+fn standard_claim_request() -> StorageTaskClaimRequest {
+    use hubuum_storage_core::{StorageTaskLeaseDuration, TaskWorkerId};
     StorageTaskClaimRequest::new(
         TaskWorkerId::generate(),
         StorageTaskLeaseDuration::from_milliseconds(60_000).unwrap(),
     )
     .with_kinds(TaskWorkerKinds::STANDARD)
+}
+
+async fn before_worker_commit<A: Future, B: Future>(
+    held: A,
+    other: B,
+) -> Result<(A::Output, B::Output), tokio::time::error::Elapsed> {
+    use std::time::Duration;
+
+    use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint};
+
+    let pause = PostgresFaultController::pausing(PostgresFaultPoint::TransactionBeforeCommit);
+    let concurrent = async {
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            pause.wait_until_reached().await;
+            other.await
+        })
+        .await;
+        pause.resume();
+        result
+    };
+    let (held, other) = tokio::join!(pause.run(held), concurrent);
+    other.map(|other| (held, other))
+}
+
+#[rstest]
+#[case::claim_first(true)]
+#[case::completion_first(false)]
+#[tokio::test]
+async fn standard_claim_and_protected_completion_overlap(#[case] claim_first: bool) {
+    use hubuum_storage_core::{
+        StorageTaskTerminalStatus, TaskActivationOutcome, TaskExecutionStorage, TaskQueueStorage,
+        TaskReceiptOutcome, TaskRetentionStorage,
+    };
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let activate = async |request| {
+        let admission = protected_admission(&storage, request).await;
+        let TaskActivationOutcome::Activated(task) =
+            storage.activate_task_submission(admission).await.unwrap()
+        else {
+            panic!("fixture must activate the task");
+        };
+        task
+    };
+    // The scheduler reserves one internal slot. Register a spare so the second
+    // import can start even with the first task's capacity release uncommitted.
+    let [spare, first, second] = std::array::from_fn(|_| standard_claim_request());
+    assert!(storage.claim_next_task(spare).await.unwrap().is_none());
+    let request = fixture.request();
+    let lookup = request.receipt_binding().unwrap().lookup().clone();
+    let original = activate(request).await;
+    let running = storage.claim_next_task(first).await.unwrap().unwrap();
+    let queued = activate(fixture.request_with_key(
+        "native_fixture_second",
+        ProtectedTaskKey::new("e".repeat(64)).unwrap(),
+    ))
+    .await;
+
+    // Pause only after the first operation has acquired all its locks, including
+    // any taken by triggers and the nested receipt settlement function.
+    let claim = storage.claim_next_task(second);
+    let complete = storage.complete_task(successful_import(running.lease().clone()));
+    let result = if claim_first {
+        before_worker_commit(claim, complete).await
+    } else {
+        before_worker_commit(complete, claim)
+            .await
+            .map(|(completed, claimed)| (claimed, completed))
+    };
+    let renewed = match &result {
+        Ok((Ok(Some(claim)), _)) => Some(
+            storage
+                .renew_task_lease(claim.lease().clone(), second.lease_duration())
+                .await,
+        ),
+        _ => None,
+    };
+    let stale = storage
+        .renew_task_lease(running.lease().clone(), first.lease_duration())
+        .await;
+    let control = storage.read_task_control().await;
+    fixture.unregister_workers(&[spare, first, second]).await;
+    fixture.finish().await;
+
+    let (claimed, completed) =
+        result.expect("a different task's claim and completion must overlap");
+    let completed = completed.unwrap();
+    assert_eq!(completed.id(), original.id());
+    assert_eq!(claimed.unwrap().unwrap().task().id(), queued.id());
+    assert!(renewed.unwrap().unwrap());
+    assert!(!stale.unwrap());
+    assert_eq!(
+        control
+            .unwrap()
+            .receipt(lookup.identity())
+            .unwrap()
+            .outcome(),
+        &TaskReceiptOutcome::Terminal {
+            status: StorageTaskTerminalStatus::Succeeded,
+            finished_at: completed.finished_at().unwrap(),
+            remote_side_effect: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn claim_skips_an_uncommitted_activation_until_its_checkpoint_is_visible() {
+    use hubuum_storage_core::{TaskActivationOutcome, TaskExecutionStorage, TaskQueueStorage};
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let admission = protected_admission(&storage, fixture.request()).await;
+    let worker = standard_claim_request();
+    let result = before_worker_commit(
+        storage.activate_task_submission(admission),
+        storage.claim_next_task(worker),
+    )
+    .await;
+    let after = storage.claim_next_task(worker).await;
+    fixture.unregister_workers(&[worker]).await;
+    fixture.finish().await;
+
+    let (activated, during) = result.expect("poll should skip the uncommitted task");
+    let TaskActivationOutcome::Activated(original) = activated.unwrap() else {
+        panic!("fixture must activate its task");
+    };
+    assert!(during.unwrap().is_none());
+    let claimed = after.unwrap().expect("claim after activation commit");
+    assert_eq!(claimed.task().id(), original.id());
+    assert_eq!(claimed.task().attempt_count(), 1);
 }
 
 #[tokio::test]
@@ -1788,6 +1950,95 @@ async fn draining_skips_capacity_even_when_a_worker_supports_archive_queries() {
     assert!(claim.is_none());
 }
 
+#[rstest]
+#[case::standard(TaskWorkerKinds::STANDARD)]
+#[case::with_history(TaskWorkerKinds::ALL)]
+#[tokio::test]
+async fn claim_rechecks_draining_after_waiting_for_capacity(#[case] kinds: TaskWorkerKinds) {
+    use std::time::Duration;
+
+    use hubuum_storage_core::{
+        TaskActivationOutcome, TaskCapacityStorage, TaskExecutionStorage, TaskQueueStorage,
+    };
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let admission = protected_admission(&storage, fixture.request()).await;
+    let TaskActivationOutcome::Activated(task) =
+        storage.activate_task_submission(admission).await.unwrap()
+    else {
+        panic!("fixture must activate the task");
+    };
+    let before = storage.task_capacity_snapshot().await.unwrap();
+    let request = standard_claim_request().with_kinds(kinds);
+    let set_maintenance = async |state: &'static str| {
+        with_transaction(&fixture.pool, async |connection| {
+            assume_owner(connection).await?;
+            sql_query("UPDATE public.system_maintenance SET state=$1 WHERE id=1")
+                .bind::<Text, _>(state)
+                .execute(connection)
+                .await?;
+            Ok::<_, PostgresStorageError>(())
+        })
+        .await
+    };
+    let holder = integration_test_pool(1);
+    let race = with_transaction(&holder, async |connection| {
+        connection
+            .batch_execute("SAVEPOINT capacity; SELECT public.hubuum_task_capacity_lock()")
+            .await?;
+        let claim = storage.claim_next_task(request);
+        tokio::pin!(claim);
+        let waited = tokio::select! {
+            done = &mut claim => return Ok((false, done)),
+            wait = capacity_wait_precedes_task_insert(connection) => wait?,
+        };
+        // The first maintenance read has already passed. Commit the change
+        // separately while the worker is still blocked on the policy row.
+        set_maintenance("draining").await?;
+        connection
+            .batch_execute("ROLLBACK TO SAVEPOINT capacity")
+            .await?;
+        Ok::<_, PostgresStorageError>((waited, claim.await))
+    });
+    let result = tokio::time::timeout(Duration::from_secs(5), race).await;
+    // Restore maintenance even on a timeout or database error before inspecting
+    // any result. Remove the test worker if a regressed claim registered it.
+    let restored = set_maintenance("normal").await;
+    let after = storage.task_capacity_snapshot().await;
+    let state = with_transaction(&fixture.pool, async |connection| {
+        assume_owner(connection).await?;
+        let registered =
+            sql_query("DELETE FROM hubuum_control.task_workers WHERE worker_identity=$1::uuid")
+                .bind::<Text, _>(request.worker().as_string())
+                .execute(connection)
+                .await?;
+        let task = sql_query(
+            "SELECT status='queued' AND attempt_count=0 AND lease_token IS NULL
+             AND lease_expires_at IS NULL AS allowed FROM public.tasks WHERE id=$1",
+        )
+        .bind::<Integer, _>(task.id().id())
+        .get_result::<Flag>(connection)
+        .await?;
+        Ok::<_, PostgresStorageError>((registered, task.allowed))
+    })
+    .await;
+    fixture.finish().await;
+
+    restored.unwrap();
+    let (waited, claim) = result.expect("worker did not finish its poll").unwrap();
+    assert!(waited, "the worker must first block on capacity");
+    assert!(claim.unwrap().is_none());
+    let (registered, untouched) = state.unwrap();
+    assert_eq!(registered, 0);
+    assert!(untouched);
+    assert_eq!(
+        after.unwrap().scheduling().successful_claims(),
+        before.scheduling().successful_claims()
+    );
+}
+
 #[cfg(feature = "query-capture")]
 #[tokio::test]
 async fn standard_claim_checks_maintenance_capacity_and_poll_time_together() {
@@ -1807,6 +2058,11 @@ async fn standard_claim_checks_maintenance_capacity_and_poll_time_together() {
     fixture.finish().await;
 
     assert_eq!(claim.unwrap().unwrap().task().id(), task.id());
+    assert_eq!(
+        queries.queries_matching("hubuum_task_claim_lock("),
+        1,
+        "{queries:?}"
+    );
     // Retention, maintenance and capacity, due archive wait, scheduler,
     // lifecycle event and execution fence.
     assert_eq!(queries.domain_queries(), 6, "{queries:?}");
@@ -1817,7 +2073,7 @@ async fn invalid_claim_projection_rolls_back_the_lease_and_scheduler_turn() {
     use hubuum_domain::TaskId;
     use hubuum_storage_core::{
         StorageErrorKind, StorageTaskClaimRequest, StorageTaskKind, StorageTaskLeaseDuration,
-        TaskCapacityStorage, TaskExecutionStorage, TaskQueueStorage, TaskWorkerId, TaskWorkerKinds,
+        TaskCapacityStorage, TaskExecutionStorage, TaskQueueStorage, TaskWorkerId,
     };
 
     let _guard = CONTROL_TEST_LOCK.lock().await;
@@ -2017,26 +2273,45 @@ async fn protected_activation_proceeds_while_another_activation_holds_control_st
     ));
 }
 
+const CLAIM_LOCK: &str = "SELECT public.hubuum_task_claim_lock()";
+const SETTLEMENT_LOCK: &str = "SELECT public.hubuum_task_settlement_lock()";
+const ACTIVATION_LOCK: &str = "SELECT public.hubuum_task_admission_lock()";
+const RETENTION_LOCK: &str = "SELECT public.hubuum_task_retention_lock()";
+const RESTORE: &str = "SELECT public.hubuum_rotate_application_for_restore()";
+// Restore locks both authorities. Check deletion independently so a missing
+// deletion fence cannot be hidden by a wait on the retention row.
+const DELETION_WRITE: &str =
+    "SELECT id FROM hubuum_control.deletion_authority WHERE id=1 FOR NO KEY UPDATE";
+
 #[rstest]
-#[case::retention_mutation("SELECT public.hubuum_task_retention_lock()")]
-#[case::recovery("SELECT public.hubuum_rotate_application_for_restore()")]
+#[case::activation_blocks_retention(ACTIVATION_LOCK, RETENTION_LOCK)]
+#[case::activation_blocks_restore(ACTIVATION_LOCK, RESTORE)]
+#[case::claim_blocks_retention(CLAIM_LOCK, RETENTION_LOCK)]
+#[case::claim_blocks_restore(CLAIM_LOCK, RESTORE)]
+#[case::claim_blocks_deletion(CLAIM_LOCK, DELETION_WRITE)]
+#[case::settlement_blocks_retention(SETTLEMENT_LOCK, RETENTION_LOCK)]
+#[case::settlement_blocks_restore(SETTLEMENT_LOCK, RESTORE)]
+#[case::settlement_blocks_deletion(SETTLEMENT_LOCK, DELETION_WRITE)]
+#[case::settlement_blocks_settlement(SETTLEMENT_LOCK, SETTLEMENT_LOCK)]
+#[case::settlement_blocks_activation(SETTLEMENT_LOCK, ACTIVATION_LOCK)]
 #[tokio::test]
-async fn activation_control_lock_still_excludes_authority_mutation(#[case] mutation: &str) {
+async fn worker_control_locks_exclude_incompatible_writers(
+    #[case] held: &str,
+    #[case] competing: &str,
+) {
     use diesel::result::Error as DieselError;
 
     let _guard = CONTROL_TEST_LOCK.lock().await;
     let fixture = AdmissionFixture::new().await;
     let holder = integration_test_pool(1);
     let write = with_transaction(&holder, async |connection| {
-        sql_query("SELECT public.hubuum_task_admission_lock()")
-            .execute(connection)
-            .await?;
+        sql_query(held).execute(connection).await?;
         with_transaction(&fixture.pool, async |other| {
             assume_owner(other).await?;
             other
                 .batch_execute("SET LOCAL lock_timeout='150ms'; SAVEPOINT blocked_writer")
                 .await?;
-            let write = sql_query(mutation).execute(other).await;
+            let write = sql_query(competing).execute(other).await;
             other
                 .batch_execute("ROLLBACK TO SAVEPOINT blocked_writer")
                 .await?;
@@ -2049,7 +2324,7 @@ async fn activation_control_lock_still_excludes_authority_mutation(#[case] mutat
     fixture.finish().await;
     assert!(
         matches!(write, Err(DieselError::DatabaseError(_, ref info)) if info.message().contains("lock timeout")),
-        "authority mutation must wait for the activation transaction: {write:?}"
+        "{competing} must wait for {held}: {write:?}"
     );
 }
 

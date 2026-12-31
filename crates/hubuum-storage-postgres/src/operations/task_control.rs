@@ -15,7 +15,7 @@ use hubuum_storage_core::{
     StorageTaskExecutionAdmission, StorageTaskExecutionObservation, StorageTaskKind,
     StorageTaskLease, StorageTaskRemoteDispatch, StorageTaskResultCounts, StorageTaskResumeOutcome,
     StorageTaskResumeRequest, StorageTaskStatus, StorageTaskWait, StorageTaskWaitRequest,
-    StorageTaskWaitToken,
+    StorageTaskWaitToken, TaskWorkerKinds,
 };
 use hubuum_task_core::TaskStopReason;
 use serde_json::json;
@@ -197,8 +197,9 @@ pub async fn resume_task(
     runtime
         .with_transaction(async move |connection| {
             use crate::schema::tasks::dsl as tasks;
-            // Even though wake retains its reservation, keep this acquisition
-            // ordered before the row lock for the accounting trigger.
+            // A stop can turn a wake into a receipt settlement. Acquire the
+            // coordinator before capacity and the waiting task in that order.
+            super::task_retention::lock_on(connection).await?;
             diesel::sql_query("SELECT public.hubuum_task_capacity_lock()")
                 .execute(connection)
                 .await?;
@@ -238,6 +239,44 @@ pub async fn resume_task(
         .await
 }
 
+const WAITING_ARCHIVE: &str = "kind='archive_query' AND status='waiting' AND deleted_at IS NULL";
+
+pub(super) enum LeasePoll {
+    Draining,
+    ResumeArchive,
+    Ready,
+}
+
+/// Recheck maintenance in the fresh snapshot after acquiring capacity.
+/// Do not lock or change a waiting task under a lease-only guard. A new
+/// transaction must reselect it before any resume or stop decision.
+pub(super) async fn lease_poll(
+    connection: &mut PostgresConnection,
+    kinds: TaskWorkerKinds,
+    poll_at: NaiveDateTime,
+) -> Result<LeasePoll, PostgresStorageError> {
+    use crate::schema::system_maintenance::dsl as maintenance;
+    use crate::schema::tasks::dsl as tasks;
+    let cutoff = poll_at - HistoryArchiveRetrievalPoll::RECHECK_INTERVAL;
+    let due = diesel::dsl::exists(
+        tasks::tasks
+            .filter(sql::<Bool>(WAITING_ARCHIVE))
+            .filter(tasks::archive_wait_started_at.le(cutoff)),
+    );
+    let (normal, waiting) = maintenance::system_maintenance
+        .filter(maintenance::id.eq(1_i16))
+        .select((maintenance::state.eq("normal"), due))
+        .first::<(bool, bool)>(connection)
+        .await?;
+    Ok(if !normal {
+        LeasePoll::Draining
+    } else if waiting && kinds.contains(StorageTaskKind::ArchiveQuery) {
+        LeasePoll::ResumeArchive
+    } else {
+        LeasePoll::Ready
+    })
+}
+
 /// Recheck one due archive consumer before scheduling. The partial index lets
 /// an idle poll stop after the oldest eligible row, even with a large history.
 pub(super) async fn resume_due_archive_wait(
@@ -247,9 +286,7 @@ pub(super) async fn resume_due_archive_wait(
     use crate::schema::tasks::dsl as tasks;
     let cutoff = poll_at - HistoryArchiveRetrievalPoll::RECHECK_INTERVAL;
     let row = tasks::tasks
-        .filter(sql::<Bool>(
-            "kind='archive_query' AND status='waiting' AND deleted_at IS NULL",
-        ))
+        .filter(sql::<Bool>(WAITING_ARCHIVE))
         .filter(tasks::archive_wait_started_at.le(cutoff))
         .order((tasks::archive_wait_started_at.asc(), tasks::id.asc()))
         .limit(1)

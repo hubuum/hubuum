@@ -194,6 +194,7 @@ nav = [
       { "Selecting tasks during refill" = "performance/task_queue_selection.md" },
       { "Inserting protected tasks" = "performance/task_admission_insert.md" },
       { "Scaling worker processes" = "performance/task_worker_processes.md" },
+      { "Concurrent claims and completions" = "performance/task_claim_overlap.md" },
       { "API admission measurements" = "performance/api_admission.md" },
       { "Release profiles" = "performance/release_profiles.md" },
       { "Runtime measurements" = "performance/runtime_hardening.md" },

@@ -71,6 +71,30 @@ BEGIN
     RETURN result;
 END $$;
 
+-- The same probe also runs against images predating these lock modes.
+-- Settlements serialize with other writers, but ordinary claims can overlap.
+DO $probe$
+DECLARE lock_name text; phase_name text;
+BEGIN
+    FOR lock_name, phase_name IN VALUES
+        ('hubuum_task_claim_lock', 'claim_lock'),
+        ('hubuum_task_settlement_lock', 'lock')
+    LOOP
+        IF to_regprocedure(format('public.%I()', lock_name)) IS NULL THEN CONTINUE; END IF;
+        EXECUTE format('ALTER FUNCTION public.%I() SET SCHEMA task_probe', lock_name);
+        EXECUTE format($wrapper$
+            CREATE FUNCTION public.%1$I() RETURNS jsonb LANGUAGE plpgsql AS $body$
+            DECLARE t timestamptz := clock_timestamp(); result jsonb;
+            BEGIN
+                result := task_probe.%1$I();
+                INSERT INTO task_probe.marks VALUES (%2$L, NULL, t, clock_timestamp());
+                RETURN result;
+            END $body$
+        $wrapper$, lock_name, phase_name);
+        EXECUTE format('REVOKE ALL ON FUNCTION public.%I() FROM PUBLIC', lock_name);
+    END LOOP;
+END $probe$;
+
 -- Use the same transaction-local work counters as the scheduler benchmark.
 -- Include both the idle check and the queue-head search. Blocks include hits.
 CREATE VIEW task_probe.scheduler_work AS

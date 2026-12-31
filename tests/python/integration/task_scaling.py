@@ -41,6 +41,14 @@ class ScalingDeployment(ProbedRetentionDeployment):
     def environment(self, database):
         return [*super().environment(database), "--env", "HUBUUM_TASK_POLL_INTERVAL_MS=250"]
 
+    def start_drain_workers(self, processes):
+        # Register teardown and resolve role-specific arguments on one thread.
+        # Waiting for readiness serially lets early workers drain the queue
+        # while later workers retry the recovery startup gate.
+        workers = [self._worker_command(index) for index in range(processes)]
+        with ThreadPoolExecutor(max_workers=processes) as pool:
+            return list(pool.map(self._launch_worker, workers))
+
     def prepare(self):
         self.admin("source", "--migrate")
         self.admin("source", "--control-checkpoint", "/control", "--control-checkpoint-key",
@@ -219,9 +227,10 @@ def measure_workers(args, root, slots, processes):
         tokens.chmod(0o600)
         seed = submit(deployment, args.scale_binary, api.base, tokens, root, "seed",
                       recipe(args.workload, args.seed, DRAIN_CONCURRENCY))["admissions"]
-        workers = [deployment.start_worker(index) for index in range(processes)]
+        workers = deployment.start_drain_workers(processes)
         registered_us = _registered_at(deployment, processes * slots)
-        write_json(root / "registration.json", {"registered_us": registered_us})
+        startup = [read_json(deployment.root / f"startup-worker-{i}.json") for i in range(processes)]
+        write_json(root / "registration.json", {"registered_us": registered_us, "startup": startup})
         wait_for("worker drain", lambda: int(deployment.sql(
             "SELECT count(*) FROM task_probe.marks WHERE phase IN "
             "('succeeded','failed','partially_succeeded','cancelled')")) >= len(seed), timeout=600)
@@ -323,6 +332,7 @@ def main(argv=None):
               "runs": args.runs, "seed": args.seed, "count": args.count, "results": []}
     if drain:
         report["worker_processes"] = args.worker_processes
+        report["worker_start"] = "parallel"
     failures = []
     measure_case = measure_workers if drain else measure
     for run, name, slots, concurrency in measurement_cases(args):

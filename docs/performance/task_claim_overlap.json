@@ -1,0 +1,4619 @@
+{
+  "format_version": 1,
+  "base": "ca80d6dde4c39124bbf12993b85213134fb8b9ba",
+  "backlog_runs": {
+    "deployments": 22,
+    "succeeded": 110000,
+    "measured": 55000,
+    "seed_checks": {
+      "duplicate": 11000,
+      "conflict": 11000,
+      "unavailable_attempts": 0
+    },
+    "timed_percentiles": [
+      40,
+      90
+    ],
+    "database_cpus": 4,
+    "database_memory_mib": 4096,
+    "application_cpus": 2,
+    "application_memory_mib": 512,
+    "connections_per_application": 8,
+    "seed_clients": 32,
+    "policy_slots": 64,
+    "reserved_slots": 1
+  },
+  "control_migration_sha256": "37f58f3eabaa2d12331262caba1e7d66b9bf9c3fab7fabdf67dbf1fca4932980",
+  "candidate_migration_sha256": "2c9ad0908aa7945c78111cc2d44f7581f9166bfec2854983c2d3afdf5e5fdb05",
+  "candidate_patch_sha256": "bacc72406a755493878cdd4fd4f1e9be1693b10f7bcf6ff3ad5a69be0215957a",
+  "drain": {
+    "env": {
+      "format_version": 1,
+      "postgres_image": "postgres:18.7@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a",
+      "workload": "small",
+      "recipe_sha256": "88613bdcfb2c664bd36ad43a9ae5b1085c3852a5c7b86e4b2127a020f891f8c7",
+      "scale_sha256": "d76f450d251289fcf0aa46b58ce4333bfbcee67c7b2bd4a42496c1d99586f3a2",
+      "probe_sha256": "e8ca22462b8c267bdf0dfa7dae8504eff199364febf86d3cb3be56e81f34119c",
+      "startup_poll_ms": 10,
+      "runs": 1,
+      "seed": 5000,
+      "count": 0,
+      "worker_start": "parallel"
+    },
+    "images": {
+      "control": "sha256:b4a7868e5cb2a6fad866f85bfabc7c031cec019b942ab29b905352f64c0d1dbc",
+      "overlap": "sha256:eeefedd48bf371b45c756e64ee0d96d48a0a28b1bc529c732e9249dfd59bea15"
+    },
+    "deployments": [
+      {
+        "processes": 1,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 43.14,
+        "whole_drain_per_s": 42.25,
+        "by_process": [
+          2500
+        ],
+        "leases": {
+          "mean": 0.766,
+          "peak": 1,
+          "oldest_us": 43482,
+          "empty_fraction": 0.2345,
+          "concurrent_fraction": 0.0
+        },
+        "backlog": {
+          "mean": 1771.827,
+          "peak": 3000,
+          "oldest_us": 111400566,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 44367308,
+          "p50_us": 17169,
+          "p95_us": 23389,
+          "max_us": 43482
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 36036320,
+          "p50_us": 13867,
+          "p95_us": 19197,
+          "max_us": 40302
+        },
+        "label": "control",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 49055832,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 1,
+        "window_us": 57953808,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 7032550,
+            "mean_hold_us": 2813.02,
+            "hold_p95_us": 3334,
+            "hold_max_us": 5094,
+            "mean_call_us": 211.4,
+            "call_p95_us": 64,
+            "mean_phase_us": {
+              "pre_selection": 718.61,
+              "selection": 550.54,
+              "lease_update": 460.76,
+              "pre_fence": 981.82,
+              "fence": 40.34,
+              "post_fence": 60.95
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 12313,
+                "p50": 5,
+                "p95": 5,
+                "max": 11
+              },
+              "task_blocks": {
+                "total": 306424,
+                "p50": 118,
+                "p95": 155,
+                "max": 168
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 7561040,
+              "p50_us": 2837,
+              "p95_us": 3661,
+              "max_us": 25141
+            }
+          },
+          "empty_poll": {
+            "count": 226,
+            "compatible_calls": 0,
+            "observed_us": 280306,
+            "mean_hold_us": 1240.29,
+            "hold_p95_us": 1577,
+            "hold_max_us": 2683,
+            "mean_call_us": 1216.63,
+            "call_p95_us": 4419,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 226,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 452,
+                "p50": 2,
+                "p95": 2,
+                "max": 2
+              },
+              "task_blocks": {
+                "total": 2502,
+                "p50": 11,
+                "p95": 16,
+                "max": 25
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 8014752,
+            "mean_hold_us": 3206.08,
+            "hold_p95_us": 3821,
+            "hold_max_us": 5556,
+            "mean_call_us": 126.32,
+            "call_p95_us": 58,
+            "mean_phase_us": {
+              "pre_terminal": 2079.48,
+              "post_terminal": 1126.6
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 8330988,
+              "p50_us": 3232,
+              "p95_us": 3929,
+              "max_us": 24128
+            }
+          },
+          "other": {
+            "count": 521,
+            "compatible_calls": 0,
+            "observed_us": 2335282,
+            "mean_hold_us": 4482.31,
+            "hold_p95_us": 20811,
+            "hold_max_us": 29915,
+            "mean_call_us": 468.04,
+            "call_p95_us": 3003,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.3048,
+        "sweep_count": 173,
+        "sweep_hold_us": 14037635,
+        "sweep_phases_us": {
+          "open_us": 716265,
+          "select_us": 906927,
+          "initial_us": 9909786,
+          "activate_us": 54,
+          "prepare_us": 2489044,
+          "protect_us": 36,
+          "purge_us": 8,
+          "complete_us": 15515
+        },
+        "startup_attempts": [
+          1
+        ],
+        "registration_after_first_poll_us": 103048,
+        "concurrency": {
+          "union_hold_us": 17662890,
+          "union_hold_fraction": 0.3048,
+          "claim_span_us": 5236018,
+          "completion_span_us": 8014752,
+          "claim_completion_overlap_us": 0,
+          "claim_completion_overlap_fraction": 0.0,
+          "compatible_claim_hold_us": 0,
+          "compatible_claim_calls": 0
+        }
+      },
+      {
+        "processes": 2,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 99.4,
+        "whole_drain_per_s": 99.15,
+        "by_process": [
+          1283,
+          1217
+        ],
+        "leases": {
+          "mean": 2.294,
+          "peak": 3,
+          "oldest_us": 44226,
+          "empty_fraction": 0.0001,
+          "concurrent_fraction": 0.8785
+        },
+        "backlog": {
+          "mean": 1741.77,
+          "peak": 2998,
+          "oldest_us": 49752365,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 57703520,
+          "p50_us": 22789,
+          "p95_us": 27615,
+          "max_us": 44226
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 46139284,
+          "p50_us": 18222,
+          "p95_us": 22119,
+          "max_us": 39930
+        },
+        "label": "control",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 19892131,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 10,
+        "window_us": 25149950,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2499,
+            "compatible_calls": 0,
+            "observed_us": 8007493,
+            "mean_hold_us": 3204.28,
+            "hold_p95_us": 3676,
+            "hold_max_us": 8173,
+            "mean_call_us": 969.78,
+            "call_p95_us": 3963,
+            "mean_phase_us": {
+              "pre_selection": 913.89,
+              "selection": 561.2,
+              "lease_update": 515.58,
+              "pre_fence": 1091.05,
+              "fence": 44.7,
+              "post_fence": 77.86
+            },
+            "scheduler_work": {
+              "calls": 2499,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 12859,
+                "p50": 5,
+                "p95": 7,
+                "max": 9
+              },
+              "task_blocks": {
+                "total": 278163,
+                "p50": 104,
+                "p95": 160,
+                "max": 168
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2499,
+              "total_us": 10430981,
+              "p50_us": 3904,
+              "p95_us": 7139,
+              "max_us": 15400
+            }
+          },
+          "empty_poll": {
+            "count": 97,
+            "compatible_calls": 0,
+            "observed_us": 138861,
+            "mean_hold_us": 1431.56,
+            "hold_p95_us": 1810,
+            "hold_max_us": 2273,
+            "mean_call_us": 2188.57,
+            "call_p95_us": 6103,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 97,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 229,
+                "p50": 2,
+                "p95": 3,
+                "max": 4
+              },
+              "task_blocks": {
+                "total": 1183,
+                "p50": 12,
+                "p95": 19,
+                "max": 20
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 9375837,
+            "mean_hold_us": 3750.42,
+            "hold_p95_us": 4283,
+            "hold_max_us": 9208,
+            "mean_call_us": 875.28,
+            "call_p95_us": 3374,
+            "mean_phase_us": {
+              "pre_terminal": 2485.39,
+              "post_terminal": 1265.03
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 11564236,
+              "p50_us": 4082,
+              "p95_us": 7205,
+              "max_us": 16092
+            }
+          },
+          "other": {
+            "count": 425,
+            "compatible_calls": 0,
+            "observed_us": 633266,
+            "mean_hold_us": 1490.04,
+            "hold_p95_us": 2800,
+            "hold_max_us": 7014,
+            "mean_call_us": 1782.95,
+            "call_p95_us": 4453,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.7219,
+        "sweep_count": 141,
+        "sweep_hold_us": 14273002,
+        "sweep_phases_us": {
+          "open_us": 3306273,
+          "select_us": 970830,
+          "initial_us": 8817325,
+          "activate_us": 37,
+          "prepare_us": 1163464,
+          "protect_us": 23,
+          "purge_us": 6,
+          "complete_us": 15044
+        },
+        "startup_attempts": [
+          2,
+          1
+        ],
+        "registration_after_first_poll_us": 406266,
+        "concurrency": {
+          "union_hold_us": 18155457,
+          "union_hold_fraction": 0.7219,
+          "claim_span_us": 5723677,
+          "completion_span_us": 9375837,
+          "claim_completion_overlap_us": 0,
+          "claim_completion_overlap_fraction": 0.0,
+          "compatible_claim_hold_us": 0,
+          "compatible_claim_calls": 0
+        }
+      },
+      {
+        "processes": 4,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 111.43,
+        "whole_drain_per_s": 111.14,
+        "by_process": [
+          626,
+          625,
+          635,
+          614
+        ],
+        "leases": {
+          "mean": 4.721,
+          "peak": 7,
+          "oldest_us": 280086,
+          "empty_fraction": 0.0004,
+          "concurrent_fraction": 0.9953
+        },
+        "backlog": {
+          "mean": 1725.911,
+          "peak": 2996,
+          "oldest_us": 44483988,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 105981866,
+          "p50_us": 40993,
+          "p95_us": 51972,
+          "max_us": 280086
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 54845974,
+          "p50_us": 20671,
+          "p95_us": 25759,
+          "max_us": 244842
+        },
+        "label": "control",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 15188583,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 199,
+        "window_us": 22435438,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2499,
+            "compatible_calls": 0,
+            "observed_us": 9069068,
+            "mean_hold_us": 3629.08,
+            "hold_p95_us": 4285,
+            "hold_max_us": 170650,
+            "mean_call_us": 19453.11,
+            "call_p95_us": 28482,
+            "mean_phase_us": {
+              "pre_selection": 1027.6,
+              "selection": 714.71,
+              "lease_update": 526.85,
+              "pre_fence": 1144.28,
+              "fence": 47.46,
+              "post_fence": 168.17
+            },
+            "scheduler_work": {
+              "calls": 2499,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 30044,
+                "p50": 12,
+                "p95": 18,
+                "max": 36
+              },
+              "task_blocks": {
+                "total": 386371,
+                "p50": 160,
+                "p95": 183,
+                "max": 196
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2499,
+              "total_us": 57682384,
+              "p50_us": 22492,
+              "p95_us": 32116,
+              "max_us": 262521
+            }
+          },
+          "empty_poll": {
+            "count": 22,
+            "compatible_calls": 0,
+            "observed_us": 37013,
+            "mean_hold_us": 1682.41,
+            "hold_p95_us": 1966,
+            "hold_max_us": 2163,
+            "mean_call_us": 17558.0,
+            "call_p95_us": 23780,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 22,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 192,
+                "p50": 7,
+                "p95": 18,
+                "max": 20
+              },
+              "task_blocks": {
+                "total": 445,
+                "p50": 21,
+                "p95": 28,
+                "max": 28
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 10252078,
+            "mean_hold_us": 4101.35,
+            "hold_p95_us": 4751,
+            "hold_max_us": 13100,
+            "mean_call_us": 16353.01,
+            "call_p95_us": 25479,
+            "mean_phase_us": {
+              "pre_terminal": 2748.72,
+              "post_terminal": 1352.63
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 51135892,
+              "p50_us": 20173,
+              "p95_us": 29702,
+              "max_us": 258056
+            }
+          },
+          "other": {
+            "count": 321,
+            "compatible_calls": 0,
+            "observed_us": 1000110,
+            "mean_hold_us": 3115.61,
+            "hold_p95_us": 5735,
+            "hold_max_us": 30447,
+            "mean_call_us": 20478.39,
+            "call_p95_us": 28769,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.9074,
+        "sweep_count": 106,
+        "sweep_hold_us": 18899079,
+        "sweep_phases_us": {
+          "open_us": 2592396,
+          "select_us": 2851302,
+          "initial_us": 8395219,
+          "activate_us": 42,
+          "prepare_us": 5048403,
+          "protect_us": 18,
+          "purge_us": 5,
+          "complete_us": 11694
+        },
+        "startup_attempts": [
+          1,
+          1,
+          3,
+          10
+        ],
+        "registration_after_first_poll_us": 2491442,
+        "concurrency": {
+          "union_hold_us": 20358269,
+          "union_hold_fraction": 0.9074,
+          "claim_span_us": 6501089,
+          "completion_span_us": 10252078,
+          "claim_completion_overlap_us": 0,
+          "claim_completion_overlap_fraction": 0.0,
+          "compatible_claim_hold_us": 0,
+          "compatible_claim_calls": 0
+        }
+      },
+      {
+        "processes": 8,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 110.85,
+        "whole_drain_per_s": 107.8,
+        "by_process": [
+          313,
+          310,
+          310,
+          311,
+          316,
+          312,
+          315,
+          313
+        ],
+        "leases": {
+          "mean": 8.902,
+          "peak": 15,
+          "oldest_us": 142573,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "backlog": {
+          "mean": 1718.49,
+          "peak": 2990,
+          "oldest_us": 46139778,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 200874115,
+          "p50_us": 81903,
+          "p95_us": 112276,
+          "max_us": 142573
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 56903066,
+          "p50_us": 21730,
+          "p95_us": 31509,
+          "max_us": 53297
+        },
+        "label": "control",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 11181483,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 678,
+        "window_us": 22553744,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2498,
+            "compatible_calls": 0,
+            "observed_us": 9223131,
+            "mean_hold_us": 3692.21,
+            "hold_p95_us": 4497,
+            "hold_max_us": 10588,
+            "mean_call_us": 56365.14,
+            "call_p95_us": 89141,
+            "mean_phase_us": {
+              "pre_selection": 1100.67,
+              "selection": 728.41,
+              "lease_update": 529.13,
+              "pre_fence": 1193.72,
+              "fence": 49.41,
+              "post_fence": 90.87
+            },
+            "scheduler_work": {
+              "calls": 2498,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 59482,
+                "p50": 23,
+                "p95": 37,
+                "max": 57
+              },
+              "task_blocks": {
+                "total": 367138,
+                "p50": 147,
+                "p95": 169,
+                "max": 187
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2498,
+              "total_us": 150023252,
+              "p50_us": 62712,
+              "p95_us": 92821,
+              "max_us": 120094
+            }
+          },
+          "empty_poll": {
+            "count": 1,
+            "compatible_calls": 0,
+            "observed_us": 2078,
+            "mean_hold_us": 2078.0,
+            "hold_p95_us": 2078,
+            "hold_max_us": 2078,
+            "mean_call_us": 60221.0,
+            "call_p95_us": 60221,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 1,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 29,
+                "p50": 29,
+                "p95": 29,
+                "max": 29
+              },
+              "task_blocks": {
+                "total": 28,
+                "p50": 28,
+                "p95": 28,
+                "max": 28
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 10426053,
+            "mean_hold_us": 4170.47,
+            "hold_p95_us": 4908,
+            "hold_max_us": 14497,
+            "mean_call_us": 53417.95,
+            "call_p95_us": 85693,
+            "mean_phase_us": {
+              "pre_terminal": 2797.52,
+              "post_terminal": 1372.95
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 143971049,
+              "p50_us": 59893,
+              "p95_us": 89732,
+              "max_us": 120221
+            }
+          },
+          "other": {
+            "count": 220,
+            "compatible_calls": 0,
+            "observed_us": 1445099,
+            "mean_hold_us": 6568.63,
+            "hold_p95_us": 29663,
+            "hold_max_us": 32346,
+            "mean_call_us": 55243.87,
+            "call_p95_us": 76313,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.9354,
+        "sweep_count": 70,
+        "sweep_hold_us": 20663498,
+        "sweep_phases_us": {
+          "open_us": 1629663,
+          "select_us": 3921835,
+          "initial_us": 5667744,
+          "activate_us": 21,
+          "prepare_us": 9436811,
+          "protect_us": 10,
+          "purge_us": 0,
+          "complete_us": 7414
+        },
+        "startup_attempts": [
+          2,
+          1,
+          1,
+          1,
+          2,
+          3,
+          27,
+          21
+        ],
+        "registration_after_first_poll_us": 8044509,
+        "concurrency": {
+          "union_hold_us": 21096361,
+          "union_hold_fraction": 0.9354,
+          "claim_span_us": 6473662,
+          "completion_span_us": 10426053,
+          "claim_completion_overlap_us": 0,
+          "claim_completion_overlap_fraction": 0.0,
+          "compatible_claim_hold_us": 0,
+          "compatible_claim_calls": 0
+        }
+      },
+      {
+        "processes": 8,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 172.53,
+        "whole_drain_per_s": 162.35,
+        "by_process": [
+          317,
+          299,
+          314,
+          313,
+          325,
+          309,
+          305,
+          318
+        ],
+        "leases": {
+          "mean": 13.593,
+          "peak": 15,
+          "oldest_us": 186360,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "backlog": {
+          "mean": 1730.088,
+          "peak": 2987,
+          "oldest_us": 35789595,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 196693234,
+          "p50_us": 84865,
+          "p95_us": 130478,
+          "max_us": 186360
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 71024173,
+          "p50_us": 27760,
+          "p95_us": 34147,
+          "max_us": 50577
+        },
+        "label": "overlap",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 5253504,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 1077,
+        "window_us": 14490300,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 2500,
+            "observed_us": 10913896,
+            "mean_hold_us": 4365.29,
+            "hold_p95_us": 6495,
+            "hold_max_us": 13325,
+            "mean_call_us": 396.05,
+            "call_p95_us": 573,
+            "mean_phase_us": {
+              "pre_selection": 1429.15,
+              "selection": 841.81,
+              "lease_update": 549.28,
+              "pre_fence": 1348.21,
+              "fence": 56.86,
+              "post_fence": 139.98
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 174319,
+                "p50": 68,
+                "p95": 96,
+                "max": 130
+              },
+              "task_blocks": {
+                "total": 529877,
+                "p50": 213,
+                "p95": 240,
+                "max": 258
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 11903336,
+              "p50_us": 4420,
+              "p95_us": 7258,
+              "max_us": 15361
+            }
+          },
+          "empty_poll": {
+            "count": 43,
+            "compatible_calls": 43,
+            "observed_us": 107086,
+            "mean_hold_us": 2490.37,
+            "hold_p95_us": 6452,
+            "hold_max_us": 9658,
+            "mean_call_us": 924.42,
+            "call_p95_us": 5046,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 43,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 1599,
+                "p50": 34,
+                "p95": 57,
+                "max": 67
+              },
+              "task_blocks": {
+                "total": 2008,
+                "p50": 47,
+                "p95": 58,
+                "max": 59
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 12665886,
+            "mean_hold_us": 5066.45,
+            "hold_p95_us": 5912,
+            "hold_max_us": 16120,
+            "mean_call_us": 45201.18,
+            "call_p95_us": 97268,
+            "mean_phase_us": {
+              "pre_terminal": 3256.32,
+              "post_terminal": 1810.12
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 125669061,
+              "p50_us": 56225,
+              "p95_us": 102348,
+              "max_us": 157009
+            }
+          },
+          "other": {
+            "count": 104,
+            "compatible_calls": 0,
+            "observed_us": 286038,
+            "mean_hold_us": 2750.37,
+            "hold_p95_us": 6403,
+            "hold_max_us": 7181,
+            "mean_call_us": 90704.76,
+            "call_p95_us": 135018,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.8938,
+        "sweep_count": 35,
+        "sweep_hold_us": 14044782,
+        "sweep_phases_us": {
+          "open_us": 887703,
+          "select_us": 3071302,
+          "initial_us": 3085521,
+          "activate_us": 8,
+          "prepare_us": 6995293,
+          "protect_us": 6,
+          "purge_us": 2,
+          "complete_us": 4947
+        },
+        "startup_attempts": [
+          27,
+          3,
+          3,
+          1,
+          1,
+          2,
+          14,
+          2
+        ],
+        "registration_after_first_poll_us": 8085996,
+        "concurrency": {
+          "union_hold_us": 14268540,
+          "union_hold_fraction": 0.9847,
+          "claim_span_us": 7340360,
+          "completion_span_us": 12665886,
+          "claim_completion_overlap_us": 6869050,
+          "claim_completion_overlap_fraction": 0.474,
+          "compatible_claim_hold_us": 11020982,
+          "compatible_claim_calls": 2543
+        }
+      },
+      {
+        "processes": 4,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 170.15,
+        "whole_drain_per_s": 164.15,
+        "by_process": [
+          623,
+          624,
+          613,
+          640
+        ],
+        "leases": {
+          "mean": 5.64,
+          "peak": 7,
+          "oldest_us": 60682,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "backlog": {
+          "mean": 1740.288,
+          "peak": 2995,
+          "oldest_us": 35271012,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 82906944,
+          "p50_us": 32144,
+          "p95_us": 41271,
+          "max_us": 60682
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 64022275,
+          "p50_us": 25066,
+          "p95_us": 30821,
+          "max_us": 51337
+        },
+        "label": "overlap",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 11003111,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 155,
+        "window_us": 14692954,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 2500,
+            "observed_us": 9663161,
+            "mean_hold_us": 3864.92,
+            "hold_p95_us": 4956,
+            "hold_max_us": 15414,
+            "mean_call_us": 121.09,
+            "call_p95_us": 110,
+            "mean_phase_us": {
+              "pre_selection": 1260.56,
+              "selection": 603.23,
+              "lease_update": 536.05,
+              "pre_fence": 1275.54,
+              "fence": 52.72,
+              "post_fence": 136.83
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 17712,
+                "p50": 7,
+                "p95": 13,
+                "max": 25
+              },
+              "task_blocks": {
+                "total": 303534,
+                "p50": 109,
+                "p95": 165,
+                "max": 184
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 9965032,
+              "p50_us": 3770,
+              "p95_us": 5445,
+              "max_us": 15495
+            }
+          },
+          "empty_poll": {
+            "count": 53,
+            "compatible_calls": 53,
+            "observed_us": 131277,
+            "mean_hold_us": 2476.92,
+            "hold_p95_us": 4790,
+            "hold_max_us": 8739,
+            "mean_call_us": 255.6,
+            "call_p95_us": 1477,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 53,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 173,
+                "p50": 3,
+                "p95": 7,
+                "max": 11
+              },
+              "task_blocks": {
+                "total": 745,
+                "p50": 14,
+                "p95": 21,
+                "max": 25
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 11506127,
+            "mean_hold_us": 4602.37,
+            "hold_p95_us": 5233,
+            "hold_max_us": 14968,
+            "mean_call_us": 2951.5,
+            "call_p95_us": 9900,
+            "mean_phase_us": {
+              "pre_terminal": 3059.09,
+              "post_terminal": 1543.28
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 18884669,
+              "p50_us": 6172,
+              "p95_us": 14507,
+              "max_us": 33029
+            }
+          },
+          "other": {
+            "count": 231,
+            "compatible_calls": 0,
+            "observed_us": 389266,
+            "mean_hold_us": 1685.13,
+            "hold_p95_us": 3075,
+            "hold_max_us": 3528,
+            "mean_call_us": 12398.35,
+            "call_p95_us": 33469,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.8096,
+        "sweep_count": 77,
+        "sweep_hold_us": 12405154,
+        "sweep_phases_us": {
+          "open_us": 2099767,
+          "select_us": 1285406,
+          "initial_us": 6523364,
+          "activate_us": 22,
+          "prepare_us": 2485338,
+          "protect_us": 20,
+          "purge_us": 5,
+          "complete_us": 11232
+        },
+        "startup_attempts": [
+          2,
+          1,
+          7,
+          2
+        ],
+        "registration_after_first_poll_us": 1796022,
+        "concurrency": {
+          "union_hold_us": 14065074,
+          "union_hold_fraction": 0.9573,
+          "claim_span_us": 6510914,
+          "completion_span_us": 11506127,
+          "claim_completion_overlap_us": 5131985,
+          "claim_completion_overlap_fraction": 0.3493,
+          "compatible_claim_hold_us": 9794438,
+          "compatible_claim_calls": 2553
+        }
+      },
+      {
+        "processes": 2,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 103.07,
+        "whole_drain_per_s": 102.57,
+        "by_process": [
+          1213,
+          1287
+        ],
+        "leases": {
+          "mean": 2.333,
+          "peak": 3,
+          "oldest_us": 47562,
+          "empty_fraction": 0.0001,
+          "concurrent_fraction": 0.9152
+        },
+        "backlog": {
+          "mean": 1745.559,
+          "peak": 2998,
+          "oldest_us": 48231211,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 56623472,
+          "p50_us": 22190,
+          "p95_us": 27901,
+          "max_us": 47562
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 45772408,
+          "p50_us": 17933,
+          "p95_us": 22672,
+          "max_us": 39986
+        },
+        "label": "overlap",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 19163720,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 9,
+        "window_us": 24256268,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2499,
+            "compatible_calls": 2499,
+            "observed_us": 8159628,
+            "mean_hold_us": 3264.06,
+            "hold_p95_us": 3692,
+            "hold_max_us": 14011,
+            "mean_call_us": 147.11,
+            "call_p95_us": 159,
+            "mean_phase_us": {
+              "pre_selection": 896.64,
+              "selection": 637.88,
+              "lease_update": 521.56,
+              "pre_fence": 1079.82,
+              "fence": 44.87,
+              "post_fence": 83.29
+            },
+            "scheduler_work": {
+              "calls": 2499,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 13546,
+                "p50": 5,
+                "p95": 7,
+                "max": 11
+              },
+              "task_blocks": {
+                "total": 324286,
+                "p50": 144,
+                "p95": 161,
+                "max": 165
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2499,
+              "total_us": 8524512,
+              "p50_us": 3262,
+              "p95_us": 4322,
+              "max_us": 14068
+            }
+          },
+          "empty_poll": {
+            "count": 95,
+            "compatible_calls": 95,
+            "observed_us": 218436,
+            "mean_hold_us": 2299.33,
+            "hold_p95_us": 4474,
+            "hold_max_us": 5174,
+            "mean_call_us": 103.22,
+            "call_p95_us": 61,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 95,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 219,
+                "p50": 2,
+                "p95": 3,
+                "max": 4
+              },
+              "task_blocks": {
+                "total": 1662,
+                "p50": 18,
+                "p95": 24,
+                "max": 25
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 9356245,
+            "mean_hold_us": 3742.53,
+            "hold_p95_us": 4249,
+            "hold_max_us": 15580,
+            "mean_call_us": 597.9,
+            "call_p95_us": 2970,
+            "mean_phase_us": {
+              "pre_terminal": 2460.99,
+              "post_terminal": 1281.54
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 10851064,
+              "p50_us": 3934,
+              "p95_us": 6748,
+              "max_us": 16027
+            }
+          },
+          "other": {
+            "count": 408,
+            "compatible_calls": 0,
+            "observed_us": 1004177,
+            "mean_hold_us": 2461.22,
+            "hold_p95_us": 6122,
+            "hold_max_us": 9728,
+            "mean_call_us": 1938.32,
+            "call_p95_us": 7069,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.4271,
+        "sweep_count": 135,
+        "sweep_hold_us": 13874029,
+        "sweep_phases_us": {
+          "open_us": 3182579,
+          "select_us": 937250,
+          "initial_us": 8245992,
+          "activate_us": 51,
+          "prepare_us": 1494162,
+          "protect_us": 15,
+          "purge_us": 5,
+          "complete_us": 13975
+        },
+        "startup_attempts": [
+          1,
+          2
+        ],
+        "registration_after_first_poll_us": 409081,
+        "concurrency": {
+          "union_hold_us": 16101011,
+          "union_hold_fraction": 0.6638,
+          "claim_span_us": 5918100,
+          "completion_span_us": 9356245,
+          "claim_completion_overlap_us": 1562560,
+          "claim_completion_overlap_fraction": 0.0644,
+          "compatible_claim_hold_us": 8378064,
+          "compatible_claim_calls": 2594
+        }
+      },
+      {
+        "processes": 1,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 41.7,
+        "whole_drain_per_s": 41.54,
+        "by_process": [
+          2500
+        ],
+        "leases": {
+          "mean": 0.765,
+          "peak": 1,
+          "oldest_us": 52644,
+          "empty_fraction": 0.2353,
+          "concurrent_fraction": 0.0
+        },
+        "backlog": {
+          "mean": 1780.416,
+          "peak": 3000,
+          "oldest_us": 113664184,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 45835981,
+          "p50_us": 18023,
+          "p95_us": 23260,
+          "max_us": 52644
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 37329910,
+          "p50_us": 14707,
+          "p95_us": 19145,
+          "max_us": 42777
+        },
+        "label": "overlap",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 49160666,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 1,
+        "window_us": 59950065,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 2500,
+            "observed_us": 7073071,
+            "mean_hold_us": 2829.23,
+            "hold_p95_us": 3311,
+            "hold_max_us": 5381,
+            "mean_call_us": 213.26,
+            "call_p95_us": 50,
+            "mean_phase_us": {
+              "pre_selection": 746.69,
+              "selection": 534.78,
+              "lease_update": 460.12,
+              "pre_fence": 982.97,
+              "fence": 40.84,
+              "post_fence": 63.84
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 12298,
+                "p50": 5,
+                "p95": 5,
+                "max": 11
+              },
+              "task_blocks": {
+                "total": 293275,
+                "p50": 116,
+                "p95": 156,
+                "max": 169
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 7606223,
+              "p50_us": 2842,
+              "p95_us": 3497,
+              "max_us": 26361
+            }
+          },
+          "empty_poll": {
+            "count": 235,
+            "compatible_calls": 235,
+            "observed_us": 370088,
+            "mean_hold_us": 1574.84,
+            "hold_p95_us": 3743,
+            "hold_max_us": 5236,
+            "mean_call_us": 840.43,
+            "call_p95_us": 2759,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 235,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 474,
+                "p50": 2,
+                "p95": 2,
+                "max": 6
+              },
+              "task_blocks": {
+                "total": 2729,
+                "p50": 11,
+                "p95": 17,
+                "max": 26
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 8189192,
+            "mean_hold_us": 3275.86,
+            "hold_p95_us": 3895,
+            "hold_max_us": 5482,
+            "mean_call_us": 126.57,
+            "call_p95_us": 68,
+            "mean_phase_us": {
+              "pre_terminal": 2133.31,
+              "post_terminal": 1142.54
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 8506071,
+              "p50_us": 3312,
+              "p95_us": 4066,
+              "max_us": 31113
+            }
+          },
+          "other": {
+            "count": 544,
+            "compatible_calls": 0,
+            "observed_us": 2242912,
+            "mean_hold_us": 4123.0,
+            "hold_p95_us": 21033,
+            "hold_max_us": 31211,
+            "mean_call_us": 406.3,
+            "call_p95_us": 2482,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.174,
+        "sweep_count": 181,
+        "sweep_hold_us": 14318472,
+        "sweep_phases_us": {
+          "open_us": 764372,
+          "select_us": 945283,
+          "initial_us": 10199581,
+          "activate_us": 55,
+          "prepare_us": 2393545,
+          "protect_us": 26,
+          "purge_us": 13,
+          "complete_us": 15597
+        },
+        "startup_attempts": [
+          1
+        ],
+        "registration_after_first_poll_us": 85944,
+        "concurrency": {
+          "union_hold_us": 17758477,
+          "union_hold_fraction": 0.2962,
+          "claim_span_us": 5206357,
+          "completion_span_us": 8189192,
+          "claim_completion_overlap_us": 0,
+          "claim_completion_overlap_fraction": 0.0,
+          "compatible_claim_hold_us": 7443159,
+          "compatible_claim_calls": 2735
+        }
+      },
+      {
+        "processes": 1,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 40.67,
+        "whole_drain_per_s": 41.03,
+        "by_process": [
+          2500
+        ],
+        "leases": {
+          "mean": 0.768,
+          "peak": 1,
+          "oldest_us": 44965,
+          "empty_fraction": 0.2321,
+          "concurrent_fraction": 0.0
+        },
+        "backlog": {
+          "mean": 1777.408,
+          "peak": 3000,
+          "oldest_us": 115022328,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 47207015,
+          "p50_us": 18704,
+          "p95_us": 23243,
+          "max_us": 44965
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 38570175,
+          "p50_us": 15298,
+          "p95_us": 19066,
+          "max_us": 41550
+        },
+        "label": "overlap-repeat",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 49143140,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 1,
+        "window_us": 61469370,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 2500,
+            "observed_us": 7200060,
+            "mean_hold_us": 2880.02,
+            "hold_p95_us": 3362,
+            "hold_max_us": 5785,
+            "mean_call_us": 120.57,
+            "call_p95_us": 52,
+            "mean_phase_us": {
+              "pre_selection": 776.12,
+              "selection": 530.9,
+              "lease_update": 460.17,
+              "pre_fence": 1002.03,
+              "fence": 40.77,
+              "post_fence": 70.03
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 12294,
+                "p50": 5,
+                "p95": 5,
+                "max": 13
+              },
+              "task_blocks": {
+                "total": 282853,
+                "p50": 111,
+                "p95": 157,
+                "max": 169
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 7501492,
+              "p50_us": 2874,
+              "p95_us": 3518,
+              "max_us": 34161
+            }
+          },
+          "empty_poll": {
+            "count": 241,
+            "compatible_calls": 241,
+            "observed_us": 398690,
+            "mean_hold_us": 1654.32,
+            "hold_p95_us": 3703,
+            "hold_max_us": 5221,
+            "mean_call_us": 739.55,
+            "call_p95_us": 419,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 241,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 487,
+                "p50": 2,
+                "p95": 2,
+                "max": 5
+              },
+              "task_blocks": {
+                "total": 2878,
+                "p50": 12,
+                "p95": 18,
+                "max": 25
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 8397471,
+            "mean_hold_us": 3359.34,
+            "hold_p95_us": 4012,
+            "hold_max_us": 9273,
+            "mean_call_us": 95.4,
+            "call_p95_us": 69,
+            "mean_phase_us": {
+              "pre_terminal": 2193.42,
+              "post_terminal": 1165.91
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 8636840,
+              "p50_us": 3388,
+              "p95_us": 4138,
+              "max_us": 31370
+            }
+          },
+          "other": {
+            "count": 562,
+            "compatible_calls": 0,
+            "observed_us": 1507735,
+            "mean_hold_us": 2682.8,
+            "hold_p95_us": 20736,
+            "hold_max_us": 29461,
+            "mean_call_us": 427.03,
+            "call_p95_us": 2891,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.1611,
+        "sweep_count": 187,
+        "sweep_hold_us": 14065250,
+        "sweep_phases_us": {
+          "open_us": 781399,
+          "select_us": 919972,
+          "initial_us": 10656389,
+          "activate_us": 46,
+          "prepare_us": 1690317,
+          "protect_us": 31,
+          "purge_us": 17,
+          "complete_us": 17079
+        },
+        "startup_attempts": [
+          1
+        ],
+        "registration_after_first_poll_us": 73097,
+        "concurrency": {
+          "union_hold_us": 17372485,
+          "union_hold_fraction": 0.2826,
+          "claim_span_us": 5259750,
+          "completion_span_us": 8397471,
+          "claim_completion_overlap_us": 0,
+          "claim_completion_overlap_fraction": 0.0,
+          "compatible_claim_hold_us": 7598750,
+          "compatible_claim_calls": 2741
+        }
+      },
+      {
+        "processes": 2,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 100.59,
+        "whole_drain_per_s": 101.53,
+        "by_process": [
+          1263,
+          1237
+        ],
+        "leases": {
+          "mean": 2.338,
+          "peak": 3,
+          "oldest_us": 55903,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 0.9125
+        },
+        "backlog": {
+          "mean": 1715.099,
+          "peak": 2998,
+          "oldest_us": 48330957,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 58093881,
+          "p50_us": 22354,
+          "p95_us": 30384,
+          "max_us": 55903
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 46549776,
+          "p50_us": 17969,
+          "p95_us": 24301,
+          "max_us": 50062
+        },
+        "label": "overlap-repeat",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 18766703,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 11,
+        "window_us": 24852583,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2499,
+            "compatible_calls": 2499,
+            "observed_us": 8218875,
+            "mean_hold_us": 3288.47,
+            "hold_p95_us": 3869,
+            "hold_max_us": 12934,
+            "mean_call_us": 290.05,
+            "call_p95_us": 333,
+            "mean_phase_us": {
+              "pre_selection": 905.59,
+              "selection": 638.94,
+              "lease_update": 519.92,
+              "pre_fence": 1087.71,
+              "fence": 46.48,
+              "post_fence": 89.83
+            },
+            "scheduler_work": {
+              "calls": 2499,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 15499,
+                "p50": 6,
+                "p95": 9,
+                "max": 32
+              },
+              "task_blocks": {
+                "total": 331636,
+                "p50": 123,
+                "p95": 167,
+                "max": 192
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2499,
+              "total_us": 8942710,
+              "p50_us": 3261,
+              "p95_us": 4677,
+              "max_us": 37740
+            }
+          },
+          "empty_poll": {
+            "count": 96,
+            "compatible_calls": 96,
+            "observed_us": 229970,
+            "mean_hold_us": 2395.52,
+            "hold_p95_us": 4670,
+            "hold_max_us": 6924,
+            "mean_call_us": 462.0,
+            "call_p95_us": 1368,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 96,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 300,
+                "p50": 2,
+                "p95": 8,
+                "max": 13
+              },
+              "task_blocks": {
+                "total": 1322,
+                "p50": 14,
+                "p95": 22,
+                "max": 31
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 9327994,
+            "mean_hold_us": 3730.99,
+            "hold_p95_us": 4320,
+            "hold_max_us": 12457,
+            "mean_call_us": 886.65,
+            "call_p95_us": 3486,
+            "mean_phase_us": {
+              "pre_terminal": 2463.08,
+              "post_terminal": 1267.91
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 11544105,
+              "p50_us": 3952,
+              "p95_us": 7278,
+              "max_us": 36337
+            }
+          },
+          "other": {
+            "count": 411,
+            "compatible_calls": 0,
+            "observed_us": 1719567,
+            "mean_hold_us": 4183.86,
+            "hold_p95_us": 21515,
+            "hold_max_us": 32959,
+            "mean_call_us": 2146.42,
+            "call_p95_us": 7099,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.4445,
+        "sweep_count": 136,
+        "sweep_hold_us": 14995661,
+        "sweep_phases_us": {
+          "open_us": 3217937,
+          "select_us": 954991,
+          "initial_us": 8511224,
+          "activate_us": 36,
+          "prepare_us": 2296992,
+          "protect_us": 27,
+          "purge_us": 9,
+          "complete_us": 14445
+        },
+        "startup_attempts": [
+          2,
+          1
+        ],
+        "registration_after_first_poll_us": 394962,
+        "concurrency": {
+          "union_hold_us": 16670328,
+          "union_hold_fraction": 0.6708,
+          "claim_span_us": 5954822,
+          "completion_span_us": 9327994,
+          "claim_completion_overlap_us": 1695928,
+          "claim_completion_overlap_fraction": 0.0682,
+          "compatible_claim_hold_us": 8448845,
+          "compatible_claim_calls": 2595
+        }
+      },
+      {
+        "processes": 4,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 167.6,
+        "whole_drain_per_s": 163.77,
+        "by_process": [
+          635,
+          626,
+          609,
+          630
+        ],
+        "leases": {
+          "mean": 5.625,
+          "peak": 7,
+          "oldest_us": 69622,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "backlog": {
+          "mean": 1738.226,
+          "peak": 2995,
+          "oldest_us": 34850963,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 83905810,
+          "p50_us": 32049,
+          "p95_us": 42525,
+          "max_us": 69622
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 63656976,
+          "p50_us": 25076,
+          "p95_us": 30087,
+          "max_us": 48083
+        },
+        "label": "overlap-repeat",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 11033848,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 136,
+        "window_us": 14916206,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 2500,
+            "observed_us": 9963555,
+            "mean_hold_us": 3985.25,
+            "hold_p95_us": 5299,
+            "hold_max_us": 13564,
+            "mean_call_us": 207.09,
+            "call_p95_us": 915,
+            "mean_phase_us": {
+              "pre_selection": 1288.58,
+              "selection": 710.61,
+              "lease_update": 545.74,
+              "pre_fence": 1259.27,
+              "fence": 53.0,
+              "post_fence": 128.04
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 24216,
+                "p50": 8,
+                "p95": 20,
+                "max": 63
+              },
+              "task_blocks": {
+                "total": 397003,
+                "p50": 165,
+                "p95": 187,
+                "max": 216
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 10480836,
+              "p50_us": 3892,
+              "p95_us": 6522,
+              "max_us": 13629
+            }
+          },
+          "empty_poll": {
+            "count": 55,
+            "compatible_calls": 55,
+            "observed_us": 156195,
+            "mean_hold_us": 2839.91,
+            "hold_p95_us": 4860,
+            "hold_max_us": 7786,
+            "mean_call_us": 204.73,
+            "call_p95_us": 1059,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 55,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 254,
+                "p50": 3,
+                "p95": 11,
+                "max": 15
+              },
+              "task_blocks": {
+                "total": 1083,
+                "p50": 21,
+                "p95": 28,
+                "max": 29
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 11475004,
+            "mean_hold_us": 4589.47,
+            "hold_p95_us": 5222,
+            "hold_max_us": 16224,
+            "mean_call_us": 3510.06,
+            "call_p95_us": 11782,
+            "mean_phase_us": {
+              "pre_terminal": 3038.01,
+              "post_terminal": 1551.46
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 20248834,
+              "p50_us": 6234,
+              "p95_us": 16514,
+              "max_us": 42472
+            }
+          },
+          "other": {
+            "count": 228,
+            "compatible_calls": 0,
+            "observed_us": 637229,
+            "mean_hold_us": 2794.86,
+            "hold_p95_us": 6206,
+            "hold_max_us": 7270,
+            "mean_call_us": 14018.86,
+            "call_p95_us": 36531,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.812,
+        "sweep_count": 76,
+        "sweep_hold_us": 13057120,
+        "sweep_phases_us": {
+          "open_us": 2105106,
+          "select_us": 1529260,
+          "initial_us": 6590875,
+          "activate_us": 24,
+          "prepare_us": 2820520,
+          "protect_us": 13,
+          "purge_us": 4,
+          "complete_us": 11318
+        },
+        "startup_attempts": [
+          1,
+          1,
+          2,
+          6
+        ],
+        "registration_after_first_poll_us": 1504092,
+        "concurrency": {
+          "union_hold_us": 14348153,
+          "union_hold_fraction": 0.9619,
+          "claim_span_us": 6741674,
+          "completion_span_us": 11475004,
+          "claim_completion_overlap_us": 5314899,
+          "claim_completion_overlap_fraction": 0.3563,
+          "compatible_claim_hold_us": 10119750,
+          "compatible_claim_calls": 2555
+        }
+      },
+      {
+        "processes": 8,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 173.8,
+        "whole_drain_per_s": 161.29,
+        "by_process": [
+          306,
+          308,
+          319,
+          315,
+          317,
+          329,
+          304,
+          302
+        ],
+        "leases": {
+          "mean": 13.567,
+          "peak": 15,
+          "oldest_us": 179500,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "backlog": {
+          "mean": 1725.788,
+          "peak": 2987,
+          "oldest_us": 36111639,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 195340750,
+          "p50_us": 81741,
+          "p95_us": 135772,
+          "max_us": 179500
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 70715597,
+          "p50_us": 27569,
+          "p95_us": 34483,
+          "max_us": 47155
+        },
+        "label": "overlap-repeat",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 5510555,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 1026,
+        "window_us": 14384540,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 2500,
+            "observed_us": 11092249,
+            "mean_hold_us": 4438.1,
+            "hold_p95_us": 6938,
+            "hold_max_us": 18415,
+            "mean_call_us": 335.59,
+            "call_p95_us": 494,
+            "mean_phase_us": {
+              "pre_selection": 1491.87,
+              "selection": 834.53,
+              "lease_update": 555.37,
+              "pre_fence": 1347.48,
+              "fence": 55.93,
+              "post_fence": 152.91
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 193473,
+                "p50": 74,
+                "p95": 118,
+                "max": 149
+              },
+              "task_blocks": {
+                "total": 544565,
+                "p50": 214,
+                "p95": 254,
+                "max": 290
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 11934207,
+              "p50_us": 4366,
+              "p95_us": 7484,
+              "max_us": 18683
+            }
+          },
+          "empty_poll": {
+            "count": 42,
+            "compatible_calls": 42,
+            "observed_us": 95303,
+            "mean_hold_us": 2269.12,
+            "hold_p95_us": 4640,
+            "hold_max_us": 5619,
+            "mean_call_us": 1335.76,
+            "call_p95_us": 6436,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 42,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 1942,
+                "p50": 40,
+                "p95": 80,
+                "max": 91
+              },
+              "task_blocks": {
+                "total": 2151,
+                "p50": 49,
+                "p95": 72,
+                "max": 79
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 12507983,
+            "mean_hold_us": 5003.42,
+            "hold_p95_us": 5969,
+            "hold_max_us": 15237,
+            "mean_call_us": 44846.65,
+            "call_p95_us": 101389,
+            "mean_phase_us": {
+              "pre_terminal": 3243.81,
+              "post_terminal": 1759.6
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 124625153,
+              "p50_us": 53748,
+              "p95_us": 106559,
+              "max_us": 148200
+            }
+          },
+          "other": {
+            "count": 99,
+            "compatible_calls": 0,
+            "observed_us": 281751,
+            "mean_hold_us": 2845.97,
+            "hold_p95_us": 6752,
+            "hold_max_us": 11090,
+            "mean_call_us": 93439.03,
+            "call_p95_us": 159869,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.8891,
+        "sweep_count": 33,
+        "sweep_hold_us": 13563332,
+        "sweep_phases_us": {
+          "open_us": 852530,
+          "select_us": 3151741,
+          "initial_us": 2914688,
+          "activate_us": 10,
+          "prepare_us": 6640149,
+          "protect_us": 9,
+          "purge_us": 0,
+          "complete_us": 4205
+        },
+        "startup_attempts": [
+          13,
+          1,
+          9,
+          4,
+          3,
+          25,
+          3,
+          1
+        ],
+        "registration_after_first_poll_us": 8152988,
+        "concurrency": {
+          "union_hold_us": 14159878,
+          "union_hold_fraction": 0.9844,
+          "claim_span_us": 7363704,
+          "completion_span_us": 12507983,
+          "claim_completion_overlap_us": 6818355,
+          "claim_completion_overlap_fraction": 0.474,
+          "compatible_claim_hold_us": 11187552,
+          "compatible_claim_calls": 2542
+        }
+      },
+      {
+        "processes": 8,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 110.85,
+        "whole_drain_per_s": 106.49,
+        "by_process": [
+          315,
+          313,
+          312,
+          313,
+          315,
+          311,
+          312,
+          309
+        ],
+        "leases": {
+          "mean": 8.775,
+          "peak": 15,
+          "oldest_us": 131354,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 0.9998
+        },
+        "backlog": {
+          "mean": 1726.176,
+          "peak": 2990,
+          "oldest_us": 46834480,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 197991333,
+          "p50_us": 81016,
+          "p95_us": 111152,
+          "max_us": 131354
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 56633748,
+          "p50_us": 21671,
+          "p95_us": 29294,
+          "max_us": 51858
+        },
+        "label": "control-repeat",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 5608774,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 1338,
+        "window_us": 22553913,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2497,
+            "compatible_calls": 0,
+            "observed_us": 9200376,
+            "mean_hold_us": 3684.57,
+            "hold_p95_us": 4763,
+            "hold_max_us": 12734,
+            "mean_call_us": 57463.44,
+            "call_p95_us": 88952,
+            "mean_phase_us": {
+              "pre_selection": 1116.91,
+              "selection": 714.96,
+              "lease_update": 528.93,
+              "pre_fence": 1182.47,
+              "fence": 49.5,
+              "post_fence": 91.8
+            },
+            "scheduler_work": {
+              "calls": 2497,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 56999,
+                "p50": 23,
+                "p95": 33,
+                "max": 50
+              },
+              "task_blocks": {
+                "total": 364642,
+                "p50": 148,
+                "p95": 167,
+                "max": 180
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2497,
+              "total_us": 152686579,
+              "p50_us": 62139,
+              "p95_us": 92719,
+              "max_us": 116131
+            }
+          },
+          "empty_poll": {
+            "count": 2,
+            "compatible_calls": 0,
+            "observed_us": 3978,
+            "mean_hold_us": 1989.0,
+            "hold_p95_us": 2019,
+            "hold_max_us": 2019,
+            "mean_call_us": 49165.0,
+            "call_p95_us": 51817,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 2,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 31,
+                "p50": 15,
+                "p95": 16,
+                "max": 16
+              },
+              "task_blocks": {
+                "total": 47,
+                "p50": 23,
+                "p95": 24,
+                "max": 24
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 10415403,
+            "mean_hold_us": 4166.3,
+            "hold_p95_us": 4877,
+            "hold_max_us": 13501,
+            "mean_call_us": 52376.73,
+            "call_p95_us": 84343,
+            "mean_phase_us": {
+              "pre_terminal": 2792.91,
+              "post_terminal": 1373.39
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 141357585,
+              "p50_us": 59077,
+              "p95_us": 88622,
+              "max_us": 111378
+            }
+          },
+          "other": {
+            "count": 221,
+            "compatible_calls": 0,
+            "observed_us": 1492088,
+            "mean_hold_us": 6751.53,
+            "hold_p95_us": 29671,
+            "hold_max_us": 32231,
+            "mean_call_us": 55708.93,
+            "call_p95_us": 72419,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.9361,
+        "sweep_count": 71,
+        "sweep_hold_us": 21245179,
+        "sweep_phases_us": {
+          "open_us": 1622135,
+          "select_us": 4076728,
+          "initial_us": 5912591,
+          "activate_us": 20,
+          "prepare_us": 9625833,
+          "protect_us": 8,
+          "purge_us": 1,
+          "complete_us": 7863
+        },
+        "startup_attempts": [
+          52,
+          1,
+          1,
+          3,
+          3,
+          1,
+          6,
+          12
+        ],
+        "registration_after_first_poll_us": 14237739,
+        "concurrency": {
+          "union_hold_us": 21111845,
+          "union_hold_fraction": 0.9361,
+          "claim_span_us": 6411443,
+          "completion_span_us": 10415403,
+          "claim_completion_overlap_us": 0,
+          "claim_completion_overlap_fraction": 0.0,
+          "compatible_claim_hold_us": 0,
+          "compatible_claim_calls": 0
+        }
+      },
+      {
+        "processes": 4,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 113.68,
+        "whole_drain_per_s": 112.12,
+        "by_process": [
+          613,
+          627,
+          632,
+          628
+        ],
+        "leases": {
+          "mean": 4.814,
+          "peak": 7,
+          "oldest_us": 83934,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 0.9984
+        },
+        "backlog": {
+          "mean": 1729.064,
+          "peak": 2995,
+          "oldest_us": 44188869,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 105749129,
+          "p50_us": 42143,
+          "p95_us": 54209,
+          "max_us": 83934
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 53777892,
+          "p50_us": 21046,
+          "p95_us": 26782,
+          "max_us": 50973
+        },
+        "label": "control-repeat",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 14565020,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 289,
+        "window_us": 21991148,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 9091813,
+            "mean_hold_us": 3636.73,
+            "hold_p95_us": 4311,
+            "hold_max_us": 15072,
+            "mean_call_us": 19140.49,
+            "call_p95_us": 28637,
+            "mean_phase_us": {
+              "pre_selection": 1072.86,
+              "selection": 713.69,
+              "lease_update": 528.64,
+              "pre_fence": 1184.19,
+              "fence": 47.83,
+              "post_fence": 89.51
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 31875,
+                "p50": 12,
+                "p95": 19,
+                "max": 51
+              },
+              "task_blocks": {
+                "total": 395742,
+                "p50": 162,
+                "p95": 187,
+                "max": 198
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 56943049,
+              "p50_us": 22872,
+              "p95_us": 32369,
+              "max_us": 61435
+            }
+          },
+          "empty_poll": {
+            "count": 14,
+            "compatible_calls": 0,
+            "observed_us": 24280,
+            "mean_hold_us": 1734.29,
+            "hold_p95_us": 1959,
+            "hold_max_us": 1959,
+            "mean_call_us": 14824.86,
+            "call_p95_us": 28271,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 14,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 115,
+                "p50": 7,
+                "p95": 17,
+                "max": 17
+              },
+              "task_blocks": {
+                "total": 300,
+                "p50": 22,
+                "p95": 28,
+                "max": 28
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 10443719,
+            "mean_hold_us": 4177.35,
+            "hold_p95_us": 4759,
+            "hold_max_us": 16116,
+            "mean_call_us": 16611.14,
+            "call_p95_us": 26338,
+            "mean_phase_us": {
+              "pre_terminal": 2801.63,
+              "post_terminal": 1375.72
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 51971237,
+              "p50_us": 20815,
+              "p95_us": 30525,
+              "max_us": 61387
+            }
+          },
+          "other": {
+            "count": 331,
+            "compatible_calls": 0,
+            "observed_us": 999901,
+            "mean_hold_us": 3020.85,
+            "hold_p95_us": 5907,
+            "hold_max_us": 30588,
+            "mean_call_us": 19033.42,
+            "call_p95_us": 27359,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.9349,
+        "sweep_count": 109,
+        "sweep_hold_us": 18354234,
+        "sweep_phases_us": {
+          "open_us": 2588381,
+          "select_us": 2491209,
+          "initial_us": 7940503,
+          "activate_us": 38,
+          "prepare_us": 5322344,
+          "protect_us": 22,
+          "purge_us": 5,
+          "complete_us": 11732
+        },
+        "startup_attempts": [
+          1,
+          2,
+          13,
+          1
+        ],
+        "registration_after_first_poll_us": 3267198,
+        "concurrency": {
+          "union_hold_us": 20559713,
+          "union_hold_fraction": 0.9349,
+          "claim_span_us": 6409653,
+          "completion_span_us": 10443719,
+          "claim_completion_overlap_us": 0,
+          "claim_completion_overlap_fraction": 0.0,
+          "compatible_claim_hold_us": 0,
+          "compatible_claim_calls": 0
+        }
+      },
+      {
+        "processes": 2,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 97.41,
+        "whole_drain_per_s": 96.92,
+        "by_process": [
+          1318,
+          1182
+        ],
+        "leases": {
+          "mean": 2.272,
+          "peak": 3,
+          "oldest_us": 44144,
+          "empty_fraction": 0.0063,
+          "concurrent_fraction": 0.8639
+        },
+        "backlog": {
+          "mean": 1754.828,
+          "peak": 2999,
+          "oldest_us": 50771347,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 58323134,
+          "p50_us": 22799,
+          "p95_us": 28614,
+          "max_us": 44144
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 46464313,
+          "p50_us": 18215,
+          "p95_us": 22694,
+          "max_us": 39771
+        },
+        "label": "control-repeat",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 20376651,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 8,
+        "window_us": 25665704,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 8093101,
+            "mean_hold_us": 3237.24,
+            "hold_p95_us": 3714,
+            "hold_max_us": 13676,
+            "mean_call_us": 1263.6,
+            "call_p95_us": 4613,
+            "mean_phase_us": {
+              "pre_selection": 926.27,
+              "selection": 583.14,
+              "lease_update": 519.1,
+              "pre_fence": 1089.44,
+              "fence": 45.34,
+              "post_fence": 73.96
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 13803,
+                "p50": 5,
+                "p95": 8,
+                "max": 21
+              },
+              "task_blocks": {
+                "total": 321575,
+                "p50": 130,
+                "p95": 148,
+                "max": 158
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 11252093,
+              "p50_us": 3983,
+              "p95_us": 7794,
+              "max_us": 22384
+            }
+          },
+          "empty_poll": {
+            "count": 98,
+            "compatible_calls": 0,
+            "observed_us": 151156,
+            "mean_hold_us": 1542.41,
+            "hold_p95_us": 1942,
+            "hold_max_us": 7019,
+            "mean_call_us": 2036.97,
+            "call_p95_us": 5919,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 98,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 253,
+                "p50": 2,
+                "p95": 4,
+                "max": 6
+              },
+              "task_blocks": {
+                "total": 1076,
+                "p50": 11,
+                "p95": 15,
+                "max": 27
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 9387169,
+            "mean_hold_us": 3754.71,
+            "hold_p95_us": 4329,
+            "hold_max_us": 15696,
+            "mean_call_us": 988.81,
+            "call_p95_us": 3744,
+            "mean_phase_us": {
+              "pre_terminal": 2482.1,
+              "post_terminal": 1272.61
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 11858821,
+              "p50_us": 4095,
+              "p95_us": 7570,
+              "max_us": 19634
+            }
+          },
+          "other": {
+            "count": 435,
+            "compatible_calls": 0,
+            "observed_us": 697338,
+            "mean_hold_us": 1603.08,
+            "hold_p95_us": 3498,
+            "hold_max_us": 7553,
+            "mean_call_us": 1954.0,
+            "call_p95_us": 6027,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.7141,
+        "sweep_count": 145,
+        "sweep_hold_us": 14658885,
+        "sweep_phases_us": {
+          "open_us": 3507009,
+          "select_us": 982099,
+          "initial_us": 8839203,
+          "activate_us": 43,
+          "prepare_us": 1315688,
+          "protect_us": 14,
+          "purge_us": 9,
+          "complete_us": 14820
+        },
+        "startup_attempts": [
+          2,
+          1
+        ],
+        "registration_after_first_poll_us": 380284,
+        "concurrency": {
+          "union_hold_us": 18328764,
+          "union_hold_fraction": 0.7141,
+          "claim_span_us": 5777434,
+          "completion_span_us": 9387169,
+          "claim_completion_overlap_us": 0,
+          "claim_completion_overlap_fraction": 0.0,
+          "compatible_claim_hold_us": 0,
+          "compatible_claim_calls": 0
+        }
+      },
+      {
+        "processes": 1,
+        "slots_per_process": 2,
+        "completed": 2500,
+        "completed_per_s": 40.48,
+        "whole_drain_per_s": 40.8,
+        "by_process": [
+          2500
+        ],
+        "leases": {
+          "mean": 0.767,
+          "peak": 1,
+          "oldest_us": 50335,
+          "empty_fraction": 0.2329,
+          "concurrent_fraction": 0.0
+        },
+        "backlog": {
+          "mean": 1783.082,
+          "peak": 3000,
+          "oldest_us": 115873896,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 47378087,
+          "p50_us": 19110,
+          "p95_us": 23482,
+          "max_us": 50335
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 38659986,
+          "p50_us": 15598,
+          "p95_us": 19432,
+          "max_us": 46882
+        },
+        "label": "control-repeat",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 49656227,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 1,
+        "window_us": 61764976,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 7229447,
+            "mean_hold_us": 2891.78,
+            "hold_p95_us": 3352,
+            "hold_max_us": 5435,
+            "mean_call_us": 218.52,
+            "call_p95_us": 63,
+            "mean_phase_us": {
+              "pre_selection": 784.6,
+              "selection": 527.47,
+              "lease_update": 478.3,
+              "pre_fence": 992.4,
+              "fence": 41.15,
+              "post_fence": 67.86
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 12297,
+                "p50": 5,
+                "p95": 5,
+                "max": 13
+              },
+              "task_blocks": {
+                "total": 292456,
+                "p50": 112,
+                "p95": 155,
+                "max": 168
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 7775759,
+              "p50_us": 2928,
+              "p95_us": 3552,
+              "max_us": 30909
+            }
+          },
+          "empty_poll": {
+            "count": 241,
+            "compatible_calls": 0,
+            "observed_us": 301150,
+            "mean_hold_us": 1249.59,
+            "hold_p95_us": 1538,
+            "hold_max_us": 2555,
+            "mean_call_us": 1027.8,
+            "call_p95_us": 3142,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 241,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 485,
+                "p50": 2,
+                "p95": 2,
+                "max": 5
+              },
+              "task_blocks": {
+                "total": 2889,
+                "p50": 12,
+                "p95": 17,
+                "max": 25
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 8418670,
+            "mean_hold_us": 3367.22,
+            "hold_p95_us": 3879,
+            "hold_max_us": 5631,
+            "mean_call_us": 120.02,
+            "call_p95_us": 62,
+            "mean_phase_us": {
+              "pre_terminal": 2208.33,
+              "post_terminal": 1158.89
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 8718101,
+              "p50_us": 3433,
+              "p95_us": 4088,
+              "max_us": 31330
+            }
+          },
+          "other": {
+            "count": 564,
+            "compatible_calls": 0,
+            "observed_us": 1688514,
+            "mean_hold_us": 2993.82,
+            "hold_p95_us": 20596,
+            "hold_max_us": 29336,
+            "mean_call_us": 378.79,
+            "call_p95_us": 2694,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.2856,
+        "sweep_count": 187,
+        "sweep_hold_us": 14237162,
+        "sweep_phases_us": {
+          "open_us": 814392,
+          "select_us": 907276,
+          "initial_us": 10649989,
+          "activate_us": 48,
+          "prepare_us": 1848277,
+          "protect_us": 21,
+          "purge_us": 14,
+          "complete_us": 17145
+        },
+        "startup_attempts": [
+          1
+        ],
+        "registration_after_first_poll_us": 84844,
+        "concurrency": {
+          "union_hold_us": 17637781,
+          "union_hold_fraction": 0.2856,
+          "claim_span_us": 5267944,
+          "completion_span_us": 8418670,
+          "claim_completion_overlap_us": 0,
+          "claim_completion_overlap_fraction": 0.0,
+          "compatible_claim_hold_us": 0,
+          "compatible_claim_calls": 0
+        }
+      },
+      {
+        "processes": 1,
+        "slots_per_process": 8,
+        "completed": 2500,
+        "completed_per_s": 138.4,
+        "whole_drain_per_s": 137.68,
+        "by_process": [
+          2500
+        ],
+        "leases": {
+          "mean": 5.66,
+          "peak": 7,
+          "oldest_us": 86111,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "backlog": {
+          "mean": 1739.327,
+          "peak": 2995,
+          "oldest_us": 37483709,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 102050445,
+          "p50_us": 34053,
+          "p95_us": 69485,
+          "max_us": 86111
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 79768838,
+          "p50_us": 24836,
+          "p95_us": 59068,
+          "max_us": 76335
+        },
+        "label": "fixed-1",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 14594315,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 0,
+        "window_us": 18063180,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 2500,
+            "observed_us": 12022098,
+            "mean_hold_us": 4809.43,
+            "hold_p95_us": 7135,
+            "hold_max_us": 47222,
+            "mean_call_us": 133.76,
+            "call_p95_us": 78,
+            "mean_phase_us": {
+              "pre_selection": 1666.48,
+              "selection": 682.84,
+              "lease_update": 533.69,
+              "pre_fence": 1670.6,
+              "fence": 48.92,
+              "post_fence": 206.91
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 21784,
+                "p50": 8,
+                "p95": 16,
+                "max": 44
+              },
+              "task_blocks": {
+                "total": 392318,
+                "p50": 161,
+                "p95": 186,
+                "max": 203
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 12357983,
+              "p50_us": 3744,
+              "p95_us": 7744,
+              "max_us": 47415
+            }
+          },
+          "empty_poll": {
+            "count": 62,
+            "compatible_calls": 62,
+            "observed_us": 305002,
+            "mean_hold_us": 4919.39,
+            "hold_p95_us": 26891,
+            "hold_max_us": 42869,
+            "mean_call_us": 193.13,
+            "call_p95_us": 74,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 62,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 257,
+                "p50": 3,
+                "p95": 10,
+                "max": 17
+              },
+              "task_blocks": {
+                "total": 1120,
+                "p50": 18,
+                "p95": 24,
+                "max": 33
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 14326277,
+            "mean_hold_us": 5717.54,
+            "hold_p95_us": 15426,
+            "hold_max_us": 51021,
+            "mean_call_us": 3195.11,
+            "call_p95_us": 10627,
+            "mean_phase_us": {
+              "pre_terminal": 3775.32,
+              "post_terminal": 1942.22
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 22281607,
+              "p50_us": 5969,
+              "p95_us": 27212,
+              "max_us": 61736
+            }
+          },
+          "other": {
+            "count": 126,
+            "compatible_calls": 0,
+            "observed_us": 434503,
+            "mean_hold_us": 3448.44,
+            "hold_p95_us": 6333,
+            "hold_max_us": 46041,
+            "mean_call_us": 14794.83,
+            "call_p95_us": 55064,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.8172,
+        "sweep_count": 42,
+        "sweep_hold_us": 7560452,
+        "sweep_phases_us": {
+          "open_us": 261132,
+          "select_us": 932613,
+          "initial_us": 4615375,
+          "activate_us": 16,
+          "prepare_us": 1720140,
+          "protect_us": 11,
+          "purge_us": 0,
+          "complete_us": 31165
+        },
+        "startup_attempts": [
+          1
+        ],
+        "registration_after_first_poll_us": 115045,
+        "concurrency": {
+          "union_hold_us": 17296866,
+          "union_hold_fraction": 0.9576,
+          "claim_span_us": 7856898,
+          "completion_span_us": 14326277,
+          "claim_completion_overlap_us": 6131364,
+          "claim_completion_overlap_fraction": 0.3394,
+          "compatible_claim_hold_us": 12327100,
+          "compatible_claim_calls": 2562
+        }
+      },
+      {
+        "processes": 2,
+        "slots_per_process": 4,
+        "completed": 2500,
+        "completed_per_s": 171.44,
+        "whole_drain_per_s": 170.01,
+        "by_process": [
+          1211,
+          1289
+        ],
+        "leases": {
+          "mean": 5.625,
+          "peak": 7,
+          "oldest_us": 65200,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "backlog": {
+          "mean": 1738.096,
+          "peak": 2995,
+          "oldest_us": 34147568,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 82029336,
+          "p50_us": 31432,
+          "p95_us": 42455,
+          "max_us": 65200
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 62317360,
+          "p50_us": 24346,
+          "p95_us": 30337,
+          "max_us": 45532
+        },
+        "label": "fixed-2",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 11376565,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 26,
+        "window_us": 14582700,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 2500,
+            "observed_us": 9915025,
+            "mean_hold_us": 3964.72,
+            "hold_p95_us": 5312,
+            "hold_max_us": 20958,
+            "mean_call_us": 189.22,
+            "call_p95_us": 773,
+            "mean_phase_us": {
+              "pre_selection": 1297.58,
+              "selection": 701.48,
+              "lease_update": 543.05,
+              "pre_fence": 1245.82,
+              "fence": 51.12,
+              "post_fence": 125.67
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 22814,
+                "p50": 8,
+                "p95": 17,
+                "max": 37
+              },
+              "task_blocks": {
+                "total": 385502,
+                "p50": 160,
+                "p95": 185,
+                "max": 207
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 10384858,
+              "p50_us": 3807,
+              "p95_us": 6361,
+              "max_us": 21032
+            }
+          },
+          "empty_poll": {
+            "count": 53,
+            "compatible_calls": 53,
+            "observed_us": 154467,
+            "mean_hold_us": 2914.47,
+            "hold_p95_us": 5180,
+            "hold_max_us": 13175,
+            "mean_call_us": 351.75,
+            "call_p95_us": 1591,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 53,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 240,
+                "p50": 4,
+                "p95": 8,
+                "max": 22
+              },
+              "task_blocks": {
+                "total": 979,
+                "p50": 18,
+                "p95": 27,
+                "max": 31
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 11254537,
+            "mean_hold_us": 4501.89,
+            "hold_p95_us": 5140,
+            "hold_max_us": 20461,
+            "mean_call_us": 3382.9,
+            "call_p95_us": 11581,
+            "mean_phase_us": {
+              "pre_terminal": 2978.3,
+              "post_terminal": 1523.59
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 19711976,
+              "p50_us": 6180,
+              "p95_us": 16313,
+              "max_us": 40906
+            }
+          },
+          "other": {
+            "count": 210,
+            "compatible_calls": 0,
+            "observed_us": 634139,
+            "mean_hold_us": 3019.71,
+            "hold_p95_us": 6210,
+            "hold_max_us": 6724,
+            "mean_call_us": 11391.92,
+            "call_p95_us": 35683,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.8153,
+        "sweep_count": 70,
+        "sweep_hold_us": 10673426,
+        "sweep_phases_us": {
+          "open_us": 2107392,
+          "select_us": 1218395,
+          "initial_us": 5085280,
+          "activate_us": 17,
+          "prepare_us": 2253377,
+          "protect_us": 13,
+          "purge_us": 5,
+          "complete_us": 8947
+        },
+        "startup_attempts": [
+          1,
+          2
+        ],
+        "registration_after_first_poll_us": 451048,
+        "concurrency": {
+          "union_hold_us": 14009936,
+          "union_hold_fraction": 0.9607,
+          "claim_span_us": 6667856,
+          "completion_span_us": 11254537,
+          "claim_completion_overlap_us": 5279621,
+          "claim_completion_overlap_fraction": 0.362,
+          "compatible_claim_hold_us": 10069492,
+          "compatible_claim_calls": 2553
+        }
+      },
+      {
+        "processes": 8,
+        "slots_per_process": 1,
+        "completed": 2500,
+        "completed_per_s": 163.8,
+        "whole_drain_per_s": 152.24,
+        "by_process": [
+          330,
+          294,
+          300,
+          316,
+          307,
+          330,
+          300,
+          323
+        ],
+        "leases": {
+          "mean": 5.62,
+          "peak": 7,
+          "oldest_us": 56982,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "backlog": {
+          "mean": 1742.483,
+          "peak": 2995,
+          "oldest_us": 36840312,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 85770211,
+          "p50_us": 33369,
+          "p95_us": 42279,
+          "max_us": 56982
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 66037879,
+          "p50_us": 25915,
+          "p95_us": 31613,
+          "max_us": 40728
+        },
+        "label": "fixed-8",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 11062601,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 192,
+        "window_us": 15262793,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 2500,
+            "observed_us": 10162748,
+            "mean_hold_us": 4065.33,
+            "hold_p95_us": 5583,
+            "hold_max_us": 12493,
+            "mean_call_us": 154.77,
+            "call_p95_us": 504,
+            "mean_phase_us": {
+              "pre_selection": 1324.74,
+              "selection": 724.98,
+              "lease_update": 527.05,
+              "pre_fence": 1304.95,
+              "fence": 53.13,
+              "post_fence": 130.49
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 22854,
+                "p50": 8,
+                "p95": 17,
+                "max": 35
+              },
+              "task_blocks": {
+                "total": 401627,
+                "p50": 164,
+                "p95": 188,
+                "max": 205
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 10550257,
+              "p50_us": 3949,
+              "p95_us": 6224,
+              "max_us": 12561
+            }
+          },
+          "empty_poll": {
+            "count": 56,
+            "compatible_calls": 56,
+            "observed_us": 149877,
+            "mean_hold_us": 2676.38,
+            "hold_p95_us": 4934,
+            "hold_max_us": 7312,
+            "mean_call_us": 171.14,
+            "call_p95_us": 1435,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 56,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 257,
+                "p50": 4,
+                "p95": 10,
+                "max": 12
+              },
+              "task_blocks": {
+                "total": 1028,
+                "p50": 18,
+                "p95": 29,
+                "max": 31
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 11738026,
+            "mean_hold_us": 4695.38,
+            "hold_p95_us": 5345,
+            "hold_max_us": 13406,
+            "mean_call_us": 3197.56,
+            "call_p95_us": 10448,
+            "mean_phase_us": {
+              "pre_terminal": 3124.89,
+              "post_terminal": 1570.48
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 19732332,
+              "p50_us": 6467,
+              "p95_us": 15336,
+              "max_us": 27899
+            }
+          },
+          "other": {
+            "count": 250,
+            "compatible_calls": 0,
+            "observed_us": 492109,
+            "mean_hold_us": 1968.44,
+            "hold_p95_us": 3719,
+            "hold_max_us": 4188,
+            "mean_call_us": 12680.17,
+            "call_p95_us": 36997,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.8013,
+        "sweep_count": 83,
+        "sweep_hold_us": 13801386,
+        "sweep_phases_us": {
+          "open_us": 2223064,
+          "select_us": 1391219,
+          "initial_us": 7316315,
+          "activate_us": 23,
+          "prepare_us": 2857774,
+          "protect_us": 14,
+          "purge_us": 6,
+          "complete_us": 12971
+        },
+        "startup_attempts": [
+          7,
+          1,
+          1,
+          4,
+          9,
+          8,
+          4,
+          1
+        ],
+        "registration_after_first_poll_us": 3190893,
+        "concurrency": {
+          "union_hold_us": 14600911,
+          "union_hold_fraction": 0.9566,
+          "claim_span_us": 6851476,
+          "completion_span_us": 11738026,
+          "claim_completion_overlap_us": 5340636,
+          "claim_completion_overlap_fraction": 0.3499,
+          "compatible_claim_hold_us": 10312625,
+          "compatible_claim_calls": 2556
+        }
+      },
+      {
+        "processes": 8,
+        "slots_per_process": 1,
+        "completed": 2500,
+        "completed_per_s": 156.54,
+        "whole_drain_per_s": 148.07,
+        "by_process": [
+          331,
+          296,
+          330,
+          304,
+          315,
+          318,
+          305,
+          301
+        ],
+        "leases": {
+          "mean": 5.64,
+          "peak": 7,
+          "oldest_us": 60599,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "backlog": {
+          "mean": 1739.403,
+          "peak": 2995,
+          "oldest_us": 37396885,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 90093562,
+          "p50_us": 34831,
+          "p95_us": 45693,
+          "max_us": 60599
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 68941563,
+          "p50_us": 27026,
+          "p95_us": 33467,
+          "max_us": 46099
+        },
+        "label": "fixed-8-repeat",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 9673103,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 438,
+        "window_us": 15970039,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 2500,
+            "observed_us": 10351961,
+            "mean_hold_us": 4140.52,
+            "hold_p95_us": 5721,
+            "hold_max_us": 14655,
+            "mean_call_us": 241.81,
+            "call_p95_us": 1260,
+            "mean_phase_us": {
+              "pre_selection": 1370.84,
+              "selection": 726.43,
+              "lease_update": 525.46,
+              "pre_fence": 1324.2,
+              "fence": 54.2,
+              "post_fence": 139.38
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 22030,
+                "p50": 8,
+                "p95": 16,
+                "max": 36
+              },
+              "task_blocks": {
+                "total": 395932,
+                "p50": 161,
+                "p95": 185,
+                "max": 206
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 10955832,
+              "p50_us": 4021,
+              "p95_us": 6795,
+              "max_us": 16461
+            }
+          },
+          "empty_poll": {
+            "count": 58,
+            "compatible_calls": 58,
+            "observed_us": 162984,
+            "mean_hold_us": 2810.07,
+            "hold_p95_us": 5177,
+            "hold_max_us": 5871,
+            "mean_call_us": 385.26,
+            "call_p95_us": 2025,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 58,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 227,
+                "p50": 3,
+                "p95": 9,
+                "max": 9
+              },
+              "task_blocks": {
+                "total": 1033,
+                "p50": 18,
+                "p95": 25,
+                "max": 26
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 12125756,
+            "mean_hold_us": 4851.67,
+            "hold_p95_us": 5647,
+            "hold_max_us": 9817,
+            "mean_call_us": 3609.13,
+            "call_p95_us": 12730,
+            "mean_phase_us": {
+              "pre_terminal": 3237.54,
+              "post_terminal": 1614.14
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 21151999,
+              "p50_us": 6568,
+              "p95_us": 17385,
+              "max_us": 36261
+            }
+          },
+          "other": {
+            "count": 254,
+            "compatible_calls": 0,
+            "observed_us": 790086,
+            "mean_hold_us": 3110.57,
+            "hold_p95_us": 6351,
+            "hold_max_us": 15049,
+            "mean_call_us": 12626.57,
+            "call_p95_us": 36114,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.8088,
+        "sweep_count": 84,
+        "sweep_hold_us": 14220365,
+        "sweep_phases_us": {
+          "open_us": 2193716,
+          "select_us": 1373180,
+          "initial_us": 7445365,
+          "activate_us": 22,
+          "prepare_us": 3196021,
+          "protect_us": 19,
+          "purge_us": 6,
+          "complete_us": 12036
+        },
+        "startup_attempts": [
+          2,
+          1,
+          9,
+          1,
+          16,
+          6,
+          3,
+          1
+        ],
+        "registration_after_first_poll_us": 4864936,
+        "concurrency": {
+          "union_hold_us": 15288506,
+          "union_hold_fraction": 0.9573,
+          "claim_span_us": 6924202,
+          "completion_span_us": 12125756,
+          "claim_completion_overlap_us": 5482761,
+          "claim_completion_overlap_fraction": 0.3433,
+          "compatible_claim_hold_us": 10514945,
+          "compatible_claim_calls": 2558
+        }
+      },
+      {
+        "processes": 2,
+        "slots_per_process": 4,
+        "completed": 2500,
+        "completed_per_s": 167.13,
+        "whole_drain_per_s": 165.42,
+        "by_process": [
+          1244,
+          1256
+        ],
+        "leases": {
+          "mean": 5.628,
+          "peak": 7,
+          "oldest_us": 195436,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "backlog": {
+          "mean": 1732.571,
+          "peak": 2995,
+          "oldest_us": 34589206,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 84152545,
+          "p50_us": 31402,
+          "p95_us": 40469,
+          "max_us": 195436
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 64120206,
+          "p50_us": 24226,
+          "p95_us": 29523,
+          "max_us": 179666
+        },
+        "label": "fixed-2-repeat",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 11610622,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 24,
+        "window_us": 14958350,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2501,
+            "compatible_calls": 2501,
+            "observed_us": 10057520,
+            "mean_hold_us": 4021.59,
+            "hold_p95_us": 5324,
+            "hold_max_us": 136830,
+            "mean_call_us": 241.97,
+            "call_p95_us": 774,
+            "mean_phase_us": {
+              "pre_selection": 1309.77,
+              "selection": 702.86,
+              "lease_update": 541.03,
+              "pre_fence": 1230.3,
+              "fence": 50.81,
+              "post_fence": 186.82
+            },
+            "scheduler_work": {
+              "calls": 2501,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 21158,
+                "p50": 7,
+                "p95": 15,
+                "max": 43
+              },
+              "task_blocks": {
+                "total": 390975,
+                "p50": 160,
+                "p95": 183,
+                "max": 201
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2501,
+              "total_us": 10663160,
+              "p50_us": 3799,
+              "p95_us": 6347,
+              "max_us": 152423
+            }
+          },
+          "empty_poll": {
+            "count": 54,
+            "compatible_calls": 54,
+            "observed_us": 148075,
+            "mean_hold_us": 2742.13,
+            "hold_p95_us": 4950,
+            "hold_max_us": 5234,
+            "mean_call_us": 293.91,
+            "call_p95_us": 2150,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 54,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 216,
+                "p50": 3,
+                "p95": 10,
+                "max": 13
+              },
+              "task_blocks": {
+                "total": 975,
+                "p50": 18,
+                "p95": 24,
+                "max": 28
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 11332904,
+            "mean_hold_us": 4533.2,
+            "hold_p95_us": 5128,
+            "hold_max_us": 66386,
+            "mean_call_us": 3479.74,
+            "call_p95_us": 10476,
+            "mean_phase_us": {
+              "pre_terminal": 2967.56,
+              "post_terminal": 1565.64
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 20032339,
+              "p50_us": 6079,
+              "p95_us": 15071,
+              "max_us": 171686
+            }
+          },
+          "other": {
+            "count": 208,
+            "compatible_calls": 0,
+            "observed_us": 640316,
+            "mean_hold_us": 3078.44,
+            "hold_p95_us": 6004,
+            "hold_max_us": 7100,
+            "mean_call_us": 9833.59,
+            "call_p95_us": 28999,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.8004,
+        "sweep_count": 69,
+        "sweep_hold_us": 10850472,
+        "sweep_phases_us": {
+          "open_us": 2131363,
+          "select_us": 1176969,
+          "initial_us": 5432788,
+          "activate_us": 25,
+          "prepare_us": 2099336,
+          "protect_us": 14,
+          "purge_us": 3,
+          "complete_us": 9974
+        },
+        "startup_attempts": [
+          1,
+          2
+        ],
+        "registration_after_first_poll_us": 416677,
+        "concurrency": {
+          "union_hold_us": 14280022,
+          "union_hold_fraction": 0.9547,
+          "claim_span_us": 6782260,
+          "completion_span_us": 11332904,
+          "claim_completion_overlap_us": 5319599,
+          "claim_completion_overlap_fraction": 0.3556,
+          "compatible_claim_hold_us": 10205595,
+          "compatible_claim_calls": 2555
+        }
+      },
+      {
+        "processes": 1,
+        "slots_per_process": 8,
+        "completed": 2500,
+        "completed_per_s": 135.61,
+        "whole_drain_per_s": 134.66,
+        "by_process": [
+          2500
+        ],
+        "leases": {
+          "mean": 5.638,
+          "peak": 7,
+          "oldest_us": 104677,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "backlog": {
+          "mean": 1745.496,
+          "peak": 2995,
+          "oldest_us": 38555862,
+          "empty_fraction": 0.0,
+          "concurrent_fraction": 1.0
+        },
+        "active_lease_us": {
+          "count": 2500,
+          "total_us": 103985279,
+          "p50_us": 35829,
+          "p95_us": 67505,
+          "max_us": 104677
+        },
+        "claim_to_completion_lock": {
+          "count": 2500,
+          "total_us": 80772505,
+          "p50_us": 25069,
+          "p95_us": 56396,
+          "max_us": 80444
+        },
+        "label": "fixed-1-repeat",
+        "seed_checks": {
+          "duplicate": 500,
+          "conflict": 500,
+          "unavailable_attempts": 0
+        },
+        "registered_before_us": 14932263,
+        "policy_sha256": "2c62ccc1e8b7639b447ec45e09dcd4731fdecc806be68760531aec517298909a",
+        "completions_at_registration": 0,
+        "window_us": 18435129,
+        "terminal_count": 5000,
+        "operations": {
+          "claim": {
+            "count": 2500,
+            "compatible_calls": 2500,
+            "observed_us": 12403572,
+            "mean_hold_us": 4960.98,
+            "hold_p95_us": 13858,
+            "hold_max_us": 44609,
+            "mean_call_us": 144.06,
+            "call_p95_us": 79,
+            "mean_phase_us": {
+              "pre_selection": 1831.26,
+              "selection": 674.1,
+              "lease_update": 533.81,
+              "pre_fence": 1697.6,
+              "fence": 48.98,
+              "post_fence": 175.22
+            },
+            "scheduler_work": {
+              "calls": 2500,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 22963,
+                "p50": 8,
+                "p95": 18,
+                "max": 40
+              },
+              "task_blocks": {
+                "total": 389256,
+                "p50": 160,
+                "p95": 184,
+                "max": 198
+              }
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 12762590,
+              "p50_us": 3741,
+              "p95_us": 14150,
+              "max_us": 44654
+            }
+          },
+          "empty_poll": {
+            "count": 64,
+            "compatible_calls": 64,
+            "observed_us": 292508,
+            "mean_hold_us": 4570.44,
+            "hold_p95_us": 13261,
+            "hold_max_us": 42058,
+            "mean_call_us": 214.25,
+            "call_p95_us": 94,
+            "mean_phase_us": {},
+            "scheduler_work": {
+              "calls": 64,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 257,
+                "p50": 3,
+                "p95": 8,
+                "max": 10
+              },
+              "task_blocks": {
+                "total": 1198,
+                "p50": 18,
+                "p95": 25,
+                "max": 28
+              }
+            }
+          },
+          "completion": {
+            "count": 2500,
+            "compatible_calls": 0,
+            "observed_us": 13982362,
+            "mean_hold_us": 5592.86,
+            "hold_p95_us": 14344,
+            "hold_max_us": 46390,
+            "mean_call_us": 3692.25,
+            "call_p95_us": 13394,
+            "mean_phase_us": {
+              "pre_terminal": 3669.13,
+              "post_terminal": 1923.72
+            },
+            "start_to_commit_us": {
+              "count": 2500,
+              "total_us": 23212774,
+              "p50_us": 6276,
+              "p95_us": 26738,
+              "max_us": 58648
+            }
+          },
+          "other": {
+            "count": 129,
+            "compatible_calls": 0,
+            "observed_us": 462103,
+            "mean_hold_us": 3582.19,
+            "hold_p95_us": 13999,
+            "hold_max_us": 34683,
+            "mean_call_us": 17213.67,
+            "call_p95_us": 48236,
+            "mean_phase_us": {}
+          }
+        },
+        "writer_fraction": 0.7835,
+        "sweep_count": 42,
+        "sweep_hold_us": 7403479,
+        "sweep_phases_us": {
+          "open_us": 332000,
+          "select_us": 1072315,
+          "initial_us": 4035494,
+          "activate_us": 9,
+          "prepare_us": 1957056,
+          "protect_us": 11,
+          "purge_us": 2,
+          "complete_us": 6592
+        },
+        "startup_attempts": [
+          1
+        ],
+        "registration_after_first_poll_us": 111547,
+        "concurrency": {
+          "union_hold_us": 17312405,
+          "union_hold_fraction": 0.9391,
+          "claim_span_us": 7824619,
+          "completion_span_us": 13982362,
+          "claim_completion_overlap_us": 5912452,
+          "claim_completion_overlap_fraction": 0.3207,
+          "compatible_claim_hold_us": 12696080,
+          "compatible_claim_calls": 2564
+        }
+      }
+    ]
+  },
+  "shared": {
+    "environment": {
+      "profile": "lifecycle-shared-v1",
+      "postgres_image": "postgres:18.7@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a",
+      "workload_sha256": "31364792b0e337bbb04df30c9b5c9e3efe621c6ee09911e1aa40f27c626e22eb",
+      "application_limits": {
+        "cpu": 2,
+        "memory_bytes": 536870912,
+        "pool": 8
+      },
+      "database_limits": {
+        "cpu": 4,
+        "memory_bytes": 4294967296
+      },
+      "refill_max_batch": 1000,
+      "steady_seconds": 360,
+      "p6_acceptance": false,
+      "measurement_valid": false
+    },
+    "runs": [
+      {
+        "seed": {
+          "fresh": 10000,
+          "fresh_p95_ms": 344,
+          "fresh_max_ms": 573,
+          "http_503": 0,
+          "per_1000": 0.0,
+          "duplicates": 100,
+          "conflicts": 100,
+          "elapsed_ms": 68521
+        },
+        "refill": {
+          "fresh": 14240,
+          "fresh_p95_ms": 1355,
+          "fresh_max_ms": 4732,
+          "http_503": 517,
+          "per_1000": 36.31,
+          "duplicates": 146,
+          "conflicts": 146
+        },
+        "admitted": 24240,
+        "full_drain": true,
+        "observer_ms": 512376,
+        "wal_bytes": 1173805200,
+        "last_refill_ms": 375689,
+        "label": "control",
+        "task_probe_sha256": "e8ca22462b8c267bdf0dfa7dae8504eff199364febf86d3cb3be56e81f34119c",
+        "image": "hubuum-server:task-785-workers",
+        "observed_transitions": {
+          "activation_lock": 49440,
+          "fence": 24240,
+          "lease": 24240,
+          "lock": 129760,
+          "prepared": 24240,
+          "purged": 24240,
+          "ready": 24240,
+          "retired": 24240,
+          "selection": 28230,
+          "succeeded": 24240,
+          "task_insert": 24240
+        },
+        "refill_window": {
+          "mean_pct": 82.5,
+          "original_completed": 633,
+          "refill_completed": 11992,
+          "refill_503_responses": 476,
+          "fresh": {
+            "lower": 13312,
+            "upper": 14240
+          },
+          "retired": {
+            "lower": 15607,
+            "upper": 15740
+          },
+          "committed": {
+            "prepared": 13367,
+            "ready": 13352,
+            "succeeded": 12626,
+            "purged": 13406,
+            "retired": 15708
+          },
+          "completed_per_s": 52.604,
+          "activation_lock_us": {
+            "total": 115168518,
+            "p50": 4200,
+            "p95": 25074,
+            "max": 1333479
+          },
+          "activation_slot_us": {
+            "total": 105197277,
+            "p50": 0,
+            "p95": 32662,
+            "max": 1341895
+          },
+          "activations": 13211,
+          "api_hold_us": 157221586,
+          "api_sessions": 726,
+          "api_session_phases_us": {
+            "open_us": 35867886,
+            "select_us": 19771,
+            "covered_us": 30529715,
+            "capture_us": 36101571,
+            "publish_us": 41132517,
+            "published_us": 13433729,
+            "close_us": 136397
+          },
+          "api_captures": 638,
+          "api_capture_bytes": 4702154248,
+          "api_capture_phases_us": {
+            "setup_us": 166635,
+            "query_us": 22368483,
+            "decode_us": 13591925,
+            "finish_us": 6707
+          },
+          "worker_hold_us": 73133067,
+          "expiry": {
+            "detail": {
+              "eligible": 13470,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 11645
+            },
+            "receipt": {
+              "eligible": 15641,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 10892
+            }
+          },
+          "polls": {
+            "claim": {
+              "calls": 12626,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 214275,
+                "p50": 17,
+                "p95": 26,
+                "max": 86
+              },
+              "task_blocks": {
+                "total": 1957713,
+                "p50": 158,
+                "p95": 194,
+                "max": 258
+              },
+              "reversed_clocks": 0,
+              "total_us": 9115734,
+              "p50_us": 702,
+              "p95_us": 837,
+              "p99_us": 1604,
+              "over_1024_entries_us": 0,
+              "over_5ms": 1,
+              "over_5ms_and_1024": 0
+            },
+            "empty_poll": {
+              "calls": 3292,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 9056,
+                "p50": 2,
+                "p95": 6,
+                "max": 18
+              },
+              "task_blocks": {
+                "total": 50733,
+                "p50": 15,
+                "p95": 26,
+                "max": 41
+              },
+              "reversed_clocks": 0,
+              "total_us": 1276215,
+              "p50_us": 368,
+              "p95_us": 472,
+              "p99_us": 1060,
+              "over_1024_entries_us": 0,
+              "over_5ms": 0,
+              "over_5ms_and_1024": 0
+            }
+          },
+          "selection": {
+            "over_5ms": 1,
+            "sum_over_5ms_us": 5263,
+            "total_us": 9115734,
+            "capacity_wait_us": 363934,
+            "p95_us": 837
+          },
+          "concurrency": {
+            "union_hold_us": 182113076,
+            "union_hold_fraction": 0.7588,
+            "claim_span_us": 33852610,
+            "completion_span_us": 53900781,
+            "claim_completion_overlap_us": 0,
+            "claim_completion_overlap_fraction": 0.0,
+            "compatible_claim_hold_us": 0,
+            "compatible_claim_calls": 0
+          },
+          "writer_hold_us": 182113076,
+          "writer_fraction": 0.7588,
+          "operations": {
+            "claim": {
+              "observed_us": 47769029,
+              "compatible_calls": 0,
+              "commits": 12626,
+              "mean_call_us": 13604.65,
+              "mean_hold_us": 3783.39,
+              "median_hold_us": 3570,
+              "p95_hold_us": 4970,
+              "mean_phase_us": {
+                "pre_selection": 1102.2,
+                "selection": 721.98,
+                "lease_update": 561.8,
+                "pre_fence": 1230.63,
+                "fence": 53.22,
+                "post_fence": 113.54
+              }
+            },
+            "empty_poll": {
+              "observed_us": 5925660,
+              "compatible_calls": 0,
+              "commits": 3292,
+              "mean_call_us": 12560.87,
+              "mean_hold_us": 1800.02,
+              "median_hold_us": 1654,
+              "p95_hold_us": 2608
+            },
+            "completion": {
+              "observed_us": 53900781,
+              "compatible_calls": 0,
+              "commits": 12626,
+              "mean_call_us": 12846.31,
+              "mean_hold_us": 4269.36,
+              "median_hold_us": 4027,
+              "p95_hold_us": 6055,
+              "mean_phase_us": {
+                "pre_terminal": 2873.44,
+                "post_terminal": 1395.91
+              }
+            },
+            "admission": {
+              "observed_us": 58571045,
+              "compatible_calls": 0,
+              "commits": 13367,
+              "mean_call_us": 31417.95,
+              "mean_hold_us": 4381.76,
+              "median_hold_us": 3706,
+              "p95_hold_us": 5178,
+              "mean_phase_us": {
+                "pre_insert": 984.2,
+                "task_insert": 2115.27,
+                "pre_receipt": 374.62,
+                "relock": 49.14,
+                "post_relock": 858.55
+              }
+            },
+            "cleanup": {
+              "observed_us": 9141269,
+              "compatible_calls": 0,
+              "commits": 337,
+              "mean_call_us": 6916.64,
+              "mean_hold_us": 27125.43,
+              "median_hold_us": 41019,
+              "p95_hold_us": 44312
+            },
+            "other": {
+              "observed_us": 6805292,
+              "compatible_calls": 0,
+              "commits": 502,
+              "mean_call_us": 11913.84,
+              "mean_hold_us": 13556.36,
+              "median_hold_us": 12630,
+              "p95_hold_us": 25382
+            }
+          }
+        }
+      },
+      {
+        "seed": {
+          "fresh": 10000,
+          "fresh_p95_ms": 367,
+          "fresh_max_ms": 651,
+          "http_503": 0,
+          "per_1000": 0.0,
+          "duplicates": 100,
+          "conflicts": 100,
+          "elapsed_ms": 71796
+        },
+        "refill": {
+          "fresh": 14300,
+          "fresh_p95_ms": 1287,
+          "fresh_max_ms": 5019,
+          "http_503": 387,
+          "per_1000": 27.06,
+          "duplicates": 149,
+          "conflicts": 149
+        },
+        "admitted": 24300,
+        "full_drain": true,
+        "observer_ms": 498343,
+        "wal_bytes": 1157939112,
+        "last_refill_ms": 361798,
+        "label": "overlap",
+        "task_probe_sha256": "e8ca22462b8c267bdf0dfa7dae8504eff199364febf86d3cb3be56e81f34119c",
+        "image": "hubuum-server:task-785-overlap",
+        "observed_transitions": {
+          "activation_lock": 49376,
+          "claim_lock": 30683,
+          "fence": 24300,
+          "lease": 24300,
+          "lock": 101268,
+          "prepared": 24300,
+          "purged": 24300,
+          "ready": 24300,
+          "retired": 24300,
+          "selection": 30208,
+          "succeeded": 24300,
+          "task_insert": 24300
+        },
+        "refill_window": {
+          "mean_pct": 78.029,
+          "original_completed": 0,
+          "refill_completed": 12913,
+          "refill_503_responses": 387,
+          "fresh": {
+            "lower": 14053,
+            "upper": 14299
+          },
+          "retired": {
+            "lower": 16157,
+            "upper": 16583
+          },
+          "committed": {
+            "prepared": 14184,
+            "ready": 14154,
+            "succeeded": 12913,
+            "purged": 12907,
+            "retired": 16248
+          },
+          "completed_per_s": 53.804,
+          "activation_lock_us": {
+            "total": 57187070,
+            "p50": 579,
+            "p95": 15603,
+            "max": 353951
+          },
+          "activation_slot_us": {
+            "total": 104671774,
+            "p50": 0,
+            "p95": 27143,
+            "max": 377768
+          },
+          "activations": 14048,
+          "api_hold_us": 171660528,
+          "api_sessions": 782,
+          "api_session_phases_us": {
+            "open_us": 39100449,
+            "select_us": 19539,
+            "covered_us": 24856695,
+            "capture_us": 42414882,
+            "publish_us": 51846865,
+            "published_us": 13248935,
+            "close_us": 173163
+          },
+          "api_captures": 706,
+          "api_capture_bytes": 4970715116,
+          "api_capture_phases_us": {
+            "setup_us": 244474,
+            "query_us": 27307282,
+            "decode_us": 14895845,
+            "finish_us": 7036
+          },
+          "worker_hold_us": 58210919,
+          "expiry": {
+            "detail": {
+              "eligible": 13262,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 12596
+            },
+            "receipt": {
+              "eligible": 16492,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 10443
+            }
+          },
+          "polls": {
+            "claim": {
+              "calls": 12915,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 226590,
+                "p50": 18,
+                "p95": 29,
+                "max": 93
+              },
+              "task_blocks": {
+                "total": 1841734,
+                "p50": 143,
+                "p95": 187,
+                "max": 258
+              },
+              "reversed_clocks": 0,
+              "total_us": 9335967,
+              "p50_us": 705,
+              "p95_us": 854,
+              "p99_us": 1431,
+              "over_1024_entries_us": 0,
+              "over_5ms": 1,
+              "over_5ms_and_1024": 0
+            },
+            "empty_poll": {
+              "calls": 5540,
+              "over_1024_entries": 0,
+              "task_entries": {
+                "total": 19899,
+                "p50": 2,
+                "p95": 6,
+                "max": 130
+              },
+              "task_blocks": {
+                "total": 80542,
+                "p50": 8,
+                "p95": 25,
+                "max": 284
+              },
+              "reversed_clocks": 0,
+              "total_us": 2255083,
+              "p50_us": 377,
+              "p95_us": 570,
+              "p99_us": 1097,
+              "over_1024_entries_us": 0,
+              "over_5ms": 0,
+              "over_5ms_and_1024": 0
+            }
+          },
+          "selection": {
+            "over_5ms": 1,
+            "sum_over_5ms_us": 6620,
+            "total_us": 9335967,
+            "capacity_wait_us": 377953,
+            "p95_us": 854
+          },
+          "concurrency": {
+            "union_hold_us": 176244352,
+            "union_hold_fraction": 0.7344,
+            "claim_span_us": 36702644,
+            "completion_span_us": 58628665,
+            "claim_completion_overlap_us": 14388417,
+            "claim_completion_overlap_fraction": 0.06,
+            "compatible_claim_hold_us": 66988776,
+            "compatible_claim_calls": 18455
+          },
+          "writer_hold_us": 139392048,
+          "writer_fraction": 0.5808,
+          "operations": {
+            "claim": {
+              "observed_us": 52445434,
+              "compatible_calls": 12915,
+              "commits": 12915,
+              "mean_call_us": 4017.56,
+              "mean_hold_us": 4060.82,
+              "median_hold_us": 3640,
+              "p95_hold_us": 5442,
+              "mean_phase_us": {
+                "pre_selection": 1218.95,
+                "selection": 722.88,
+                "lease_update": 560.61,
+                "pre_fence": 1272.07,
+                "fence": 56.1,
+                "post_fence": 230.2
+              }
+            },
+            "empty_poll": {
+              "observed_us": 14543342,
+              "compatible_calls": 5540,
+              "commits": 5540,
+              "mean_call_us": 2227.77,
+              "mean_hold_us": 2625.15,
+              "median_hold_us": 2116,
+              "p95_hold_us": 5478
+            },
+            "completion": {
+              "observed_us": 58628665,
+              "compatible_calls": 0,
+              "commits": 12913,
+              "mean_call_us": 10773.67,
+              "mean_hold_us": 4540.24,
+              "median_hold_us": 4183,
+              "p95_hold_us": 6466,
+              "mean_phase_us": {
+                "pre_terminal": 3003.35,
+                "post_terminal": 1536.89
+              }
+            },
+            "admission": {
+              "observed_us": 65332150,
+              "compatible_calls": 0,
+              "commits": 14184,
+              "mean_call_us": 33984.45,
+              "mean_hold_us": 4606.05,
+              "median_hold_us": 3909,
+              "p95_hold_us": 5721,
+              "mean_phase_us": {
+                "pre_insert": 1032.06,
+                "task_insert": 2265.65,
+                "pre_receipt": 372.99,
+                "relock": 57.42,
+                "post_relock": 877.94
+              }
+            },
+            "cleanup": {
+              "observed_us": 8938352,
+              "compatible_calls": 0,
+              "commits": 307,
+              "mean_call_us": 5662.27,
+              "mean_hold_us": 29115.15,
+              "median_hold_us": 41412,
+              "p95_hold_us": 45734
+            },
+            "other": {
+              "observed_us": 6492881,
+              "compatible_calls": 0,
+              "commits": 453,
+              "mean_call_us": 9225.68,
+              "mean_hold_us": 14333.07,
+              "median_hold_us": 17013,
+              "p95_hold_us": 25886
+            }
+          }
+        }
+      }
+    ]
+  }
+}

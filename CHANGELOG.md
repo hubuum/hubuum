@@ -763,12 +763,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
-- PostgreSQL workers make fewer database calls while claiming tasks and
-  recording completion. Recovery now finds pending receipts in a single
-  join. Rebuild databases created with earlier Project 3 development
-  builds to install the revised offline migration. Checkpoint publication
-  shares unchanged receipt data in memory. Existing checkpoint files
-  remain compatible (#785).
+- PostgreSQL workers can claim a queued task while another worker finishes
+  an import. Both operations make fewer database calls. Recovery now
+  finds pending receipts in a single join. Rebuild databases created
+  with earlier Project 3 development builds to install the revised
+  offline migration. Checkpoint publication shares unchanged receipt
+  data in memory. Existing checkpoint files remain compatible (#785).
 
 - The PostgreSQL transaction that creates a fresh protected import now
   needs four queries instead of seven. It takes the capacity lock during

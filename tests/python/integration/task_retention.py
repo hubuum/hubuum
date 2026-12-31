@@ -608,17 +608,26 @@ set -eu
         launcher.chmod(0o700)
         return launcher.resolve()
 
-    def start_worker(self, index=0):
-        self.role = "worker"
+    def _worker_command(self, index):
         name = self.name + f"-worker-{index}"
         self.containers.append(name)
         self.application_containers.append(name)
-        self.docker("run", "--detach", "--name", name, "--network", self.name,
-                    "--publish", "127.0.0.1::8080",
-                    *self.environment("source"), *self.application_command(name, f"worker-{index}"))
+        self.role = "worker"
+        try:
+            return name, ["run", "--detach", "--name", name, "--network", self.name,
+                          "--publish", "127.0.0.1::8080", *self.environment("source"),
+                          *self.application_command(name, f"worker-{index}")]
+        finally:
+            self.role = "api"
+
+    def _launch_worker(self, worker):
+        name, command = worker
+        self.docker(*command)
         self.wait_for_startup(name, "/metrics")
-        self.role = "api"
         return name
+
+    def start_worker(self, index=0):
+        return self._launch_worker(self._worker_command(index))
 
     def wait_for_startup(self, name, path):
         started = attempt_started = time.monotonic()

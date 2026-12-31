@@ -2678,6 +2678,36 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.hubuum_task_retention_lock() FROM PUBLIC;
 
+-- A lease changes a queued task, never its receipt. KEY SHARE fences it
+-- against the full FOR UPDATE coordinator (recovery, purge, policy changes
+-- and admission). Capacity still serializes scheduler turns. The header
+-- is validated, but its revision cannot authorize a write in this mode.
+CREATE FUNCTION public.hubuum_task_claim_lock() RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+    PERFORM 1 FROM hubuum_control.deletion_authority WHERE id=1 FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Deletion authority is unavailable'; END IF;
+    PERFORM 1 FROM hubuum_control.task_retention_control WHERE id=1 FOR KEY SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Task retention authority is unavailable'; END IF;
+    RETURN public.hubuum_task_retention_read();
+END $$;
+REVOKE ALL ON FUNCTION public.hubuum_task_claim_lock() FROM PUBLIC;
+
+-- Settlement changes only non-key fields of the coordinator. It must
+-- serialize with every other writer and with activation (FOR SHARE), but
+-- can coexist with the lease of a different task. A caller already holding
+-- FOR UPDATE retains its stronger lock through commit.
+CREATE FUNCTION public.hubuum_task_settlement_lock() RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+    PERFORM 1 FROM hubuum_control.deletion_authority WHERE id=1 FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Deletion authority is unavailable'; END IF;
+    PERFORM 1 FROM hubuum_control.task_retention_control WHERE id=1 FOR NO KEY UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Task retention authority is unavailable'; END IF;
+    RETURN public.hubuum_task_retention_read();
+END $$;
+REVOKE ALL ON FUNCTION public.hubuum_task_settlement_lock() FROM PUBLIC;
+
 -- Activation changes only its exact task row. Shared control locks keep the
 -- generation, policy and recovery authority stable without serializing unrelated
 -- activations. Receipt/retention mutations retain the exclusive control lock.
@@ -2880,7 +2910,7 @@ RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog A
 DECLARE c hubuum_control.task_retention_control; t public.tasks; previous hubuum_control.task_receipts;
     next JSONB := canonical::jsonb; bytes INTEGER := octet_length(canonical); expiry TIMESTAMPTZ;
 BEGIN
-    PERFORM public.hubuum_task_retention_lock();
+    PERFORM public.hubuum_task_settlement_lock();
     SELECT * INTO STRICT c FROM hubuum_control.task_retention_control WHERE id=1;
     IF c.revision<>expected_revision THEN RAISE EXCEPTION 'Task receipt authority changed' USING ERRCODE='40001'; END IF;
     SELECT * INTO STRICT t FROM public.tasks WHERE id=task FOR UPDATE;

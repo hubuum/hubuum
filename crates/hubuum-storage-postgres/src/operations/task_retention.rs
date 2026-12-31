@@ -126,6 +126,30 @@ pub(crate) async fn lock_on(
     decode(row.material)
 }
 
+/// Fence the lease against recovery. A concurrent settlement may advance
+/// the revision, so the caller cannot use this header to change a receipt.
+pub(super) async fn lock_claim_on(
+    connection: &mut PostgresConnection,
+) -> Result<(), PostgresStorageError> {
+    let row = diesel::sql_query("SELECT public.hubuum_task_claim_lock() AS material")
+        .get_result::<MaterialRow>(connection)
+        .await?;
+    decode::<ControlHeader>(row.material)?;
+    Ok(())
+}
+
+/// Take before the live task lock. The receipt writer reads the current
+/// revision again after recording the terminal transition.
+pub(super) async fn lock_settlement_on(
+    connection: &mut PostgresConnection,
+) -> Result<(), PostgresStorageError> {
+    let row = diesel::sql_query("SELECT public.hubuum_task_settlement_lock() AS material")
+        .get_result::<MaterialRow>(connection)
+        .await?;
+    decode::<ControlHeader>(row.material)?;
+    Ok(())
+}
+
 pub(crate) async fn task_identity_on(
     connection: &mut PostgresConnection,
     task_id: i32,

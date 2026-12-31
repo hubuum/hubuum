@@ -3,7 +3,7 @@
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
-from itertools import accumulate, pairwise
+from itertools import accumulate, chain, pairwise
 import json
 from statistics import median
 
@@ -123,17 +123,31 @@ def comparison(baseline, candidate):
     return {"baseline": baseline["image"], "candidate": candidate["image"], "medians": changes}
 
 
+def _union_us(intervals):
+    """Measure wall time once even if several transactions overlap."""
+    covered = 0
+    previous = None
+    for left, right in sorted(intervals):
+        if previous is not None:
+            left = max(previous, left)
+        if left < right:
+            covered += right - left
+            previous = right
+    return covered
+
+
 def claim_occupancy(polls, locks, start, end):
     """Include unsuccessful polls, even those that straddle either boundary."""
-    held = empty = 0
+    holds = []
+    empty = 0
     for poll in polls:
         lock = locks[poll["xid"]]
         require(lock["end_us"] <= poll["start_us"] <= poll["end_us"] <= poll["commit_us"],
                 "Incomplete scheduler timing")
-        held += max(0, min(end, poll["commit_us"]) - max(start, lock["end_us"]))
+        holds.append((max(start, lock["end_us"]), min(end, poll["commit_us"])))
         if poll["task"] is None and start <= poll["commit_us"] <= end:
             empty += 1
-    return {"hold_fraction": round(held / (end - start), 4), "empty_polls": empty}
+    return {"hold_fraction": round(_union_us(holds) / (end - start), 4), "empty_polls": empty}
 
 
 def _duration_summary(values):
@@ -229,8 +243,25 @@ class _ReversedLockClock(ValueError):
     """A wall-clock step prevents timing a lock in this window."""
 
 
+def _retention_locks(rows):
+    """A compatible lock may guard a poll or a lease, never a receipt change."""
+    locks = [row for row in rows if row["phase"] in ("lock", "claim_lock")]
+    compatible = {row["xid"] for row in locks if row["phase"] == "claim_lock"}
+    if compatible:
+        require(all(row["phase"] in ("claim_lock", "selection", "lease", "fence")
+                    for row in rows if row["xid"] in compatible),
+                "Unexpected transition or mixed lock modes under a compatible claim lock")
+    return locks
+
+
 def retention_lock_summary(marks, start_us, end_us):
-    """Clip exclusive holds to [start, end), but time whole operations by commit."""
+    """Clip holds to [start, end), but time whole operations by commit.
+
+    The headline fraction covers serialized writers. Per-operation time
+    sums all transactions, while occupancy fractions count overlapping
+    holds only once. Claim spans start at successful scheduler entry,
+    excluding the capacity wait that can precede selection.
+    """
     require(type(start_us) is type(end_us) is int and start_us < end_us, "Invalid retention lock window")
     transactions = defaultdict(list)
     for row in marks:
@@ -240,9 +271,13 @@ def retention_lock_summary(marks, start_us, end_us):
 
     timings = {op: defaultdict(list) for op in ("claim", "empty_poll", "completion", "admission", "cleanup", "other")}
     polls = {"claim": [], "empty_poll": []}
-    observed = defaultdict(int)
+    holds = defaultdict(list)
+    compatible_us = defaultdict(int)
+    compatible_calls = defaultdict(int)
+    claim_spans = []
+    writer_us = 0
     for rows in transactions.values():
-        locks = [r for r in rows if r["phase"] == "lock"]
+        locks = _retention_locks(rows)
         if not locks:  # activation_lock is shared and can overlap other readers.
             continue
         commit = locks[0]["commit_us"]
@@ -258,8 +293,18 @@ def retention_lock_summary(marks, start_us, end_us):
         lock = min(locks, key=lambda r: (r["start_us"], r["end_us"]))
         acquired = lock["end_us"]
         op, phases = _retention_operation(rows, acquired, commit)
-        observed[op] += max(0, min(end_us, commit) - max(start_us, acquired))
+        left, right = max(start_us, acquired), min(end_us, commit)
+        if left < right:
+            holds[op].append((left, right))
+            if lock["phase"] == "claim_lock":
+                compatible_us[op] += right - left
+            else:
+                writer_us += right - left
+            if op == "claim":
+                claim_spans.append((max(start_us, acquired + phases["pre_selection"]), right))
         if start_us <= commit < end_us:
+            if lock["phase"] == "claim_lock":
+                compatible_calls[op] += 1
             if op in polls:
                 polls[op].append(next(row for row in rows if row["phase"] == "selection"))
             timings[op]["call"].append(acquired - lock["start_us"])
@@ -268,20 +313,33 @@ def retention_lock_summary(marks, start_us, end_us):
                 timings[op][name].append(duration)
 
     window = end_us - start_us
-    total = sum(observed.values())
-    require(total <= window, "Exclusive retention holds exceed the observation window")
+    require(writer_us <= window, "Serialized retention holds exceed the observation window")
     by_operation = {}
     for op, samples in timings.items():
         by_operation[op] = {
-            "observed_hold_us": observed[op], "hold_fraction": round(observed[op] / window, 4),
+            "observed_hold_us": sum(right - left for left, right in holds[op]),
+            "hold_fraction": round(_union_us(holds[op]) / window, 4),
+            "compatible_hold_us": compatible_us[op], "compatible_calls": compatible_calls[op],
             "call": _duration_summary(samples["call"]), "hold": _duration_summary(samples["hold"]),
             "phases": {k: _duration_summary(v) for k, v in samples.items()
                        if k not in ("call", "hold") and len(v) == len(samples["hold"])},
         }
         if op in polls and (work := _scheduler_work(polls[op])) is not None:
             by_operation[op]["scheduler_work"] = work
-    return {"window_us": window, "observed_hold_us": total, "hold_fraction": round(total / window, 4),
-            "by_operation": by_operation}
+    union = _union_us(chain.from_iterable(holds.values()))
+    claims = _union_us(claim_spans)
+    completions = _union_us(holds["completion"])
+    overlap = claims + completions - _union_us(chain(claim_spans, holds["completion"]))
+    return {"window_us": window, "observed_hold_us": writer_us, "hold_fraction": round(writer_us / window, 4),
+            "by_operation": by_operation,
+            "concurrency": {
+                "union_hold_us": union, "union_hold_fraction": round(union / window, 4),
+                "claim_span_us": claims, "completion_span_us": completions,
+                "claim_completion_overlap_us": overlap,
+                "claim_completion_overlap_fraction": round(overlap / window, 4),
+                "compatible_claim_hold_us": sum(compatible_us.values()),
+                "compatible_claim_calls": sum(compatible_calls.values()),
+            }}
 
 
 def _first_locks(rows):
@@ -329,7 +387,7 @@ def _task_trace(admissions, marks):
             events[phase][task] = row
         require(events[phase].keys() == tasks.keys(), f"Missing {phase} transition")
 
-    locks = _first_locks(by_phase["lock"])
+    locks = _first_locks(_retention_locks(marks))
     for i, chosen in events["selection"].items():
         lease, fence = events["lease"][i], events["fence"][i]
         lock = locks.get(chosen["xid"])
@@ -357,7 +415,7 @@ def worker_drain(seed, marks, registered_us, processes, slots):
             "Invalid worker configuration")
     tasks, by_phase, events, locks = _task_trace(seed, marks)
     require(by_phase.keys().isdisjoint({"purged", "retired"}), "Expiry during worker drain")
-    require(by_phase.keys() <= events.keys() | {"lock", "activation_lock", "task_insert"},
+    require(by_phase.keys() <= events.keys() | {"lock", "claim_lock", "activation_lock", "task_insert"},
             "Unexpected or unsuccessful worker transition")
     for poll in by_phase["selection"]:
         require(poll["xid"] in locks and type(poll.get("start_us")) is type(poll.get("end_us")) is int
@@ -725,9 +783,9 @@ def _shared_marks(root, count, drained):
                 "Missing retention lock trace")
         return None
     marks = read_json(path)
-    locked = {m["xid"] for m in marks if m["phase"] == "lock"}
+    locked = {m["xid"] for m in _retention_locks(marks)}
     require(all(m["xid"] in locked for m in marks if m["phase"] not in ("ready", "activation_lock")),
-            "Missing exclusive retention lock")
+            "Missing retention lock for worker or receipt transaction")
     tasks = set()
     for phases in (("prepared",), ("lease",), ("succeeded", "failed", "partially_succeeded", "cancelled")):
         rows = [m for m in marks if m["phase"] in phases]

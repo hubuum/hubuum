@@ -5,6 +5,7 @@ use hubuum_storage_core::{
 };
 use hubuum_storage_core::{StorageBackupTaskContent, TaskOutputMetadata};
 
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -36,6 +37,7 @@ use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
 
 use super::database_now;
 use super::schema_evolution::mark_schema_work_failed_on;
+use super::task_control::LeasePoll;
 use super::task_rows::TaskRow;
 
 const DATABASE_UTC_NOW_SQL: &str = "clock_timestamp() AT TIME ZONE 'UTC'";
@@ -143,89 +145,30 @@ pub async fn claim_next_task(
     request: StorageTaskClaimRequest,
 ) -> Result<Option<StorageTaskClaim>, PostgresStorageError> {
     let lease_milliseconds = validate_lease_duration(request.lease_duration())?;
-    let claim = runtime
-        .with_transaction(async move |connection| {
-            super::task_retention::lock_on(connection).await?;
-            if request.kinds().contains(StorageTaskKind::ArchiveQuery) {
-                let Some(poll_at) = lock_archive_poll(connection).await? else {
-                    return Ok(None);
-                };
-                super::task_control::resume_due_archive_wait(connection, poll_at).await?;
-            } else if !maintenance_is_normal(connection).await? {
-                return Ok(None);
-            }
-            let worker =
-                Uuid::parse_str(&request.worker().as_string()).expect("typed worker identity");
-            let supported: Vec<_> = request
-                .kinds()
-                .iter()
-                .map(StorageTaskKind::as_str)
-                .collect();
-            // Older workers leave this unset. Each poll advertises the destination
-            // opened by this process, including an empty value for hot-only workers.
-            if request.kinds().contains(StorageTaskKind::HistoryExpiry) {
-                if let Some(destination) = request.warm_archive_destination() {
-                    super::task_control::resume_due_warm_wait(connection, destination).await?;
-                }
-                diesel::sql_query("SELECT set_config('hubuum.history_warm_archive_destination',$1,true),
-                        set_config('hubuum.history_warm_migration_source',$2,true)")
-                    .bind::<Text,_>(request.warm_archive_destination().map(String::from).unwrap_or_default())
-                    .bind::<Text,_>(request.warm_migration_source().map(String::from).unwrap_or_default())
-                    .execute(connection).await?;
-            }
-            let claim_token = Uuid::new_v4();
-            // The materialized candidate runs once. Its lock, scheduler turn,
-            // task lease and worker binding commit with the lifecycle event.
-            let row = diesel::sql_query(
-                "WITH candidate AS MATERIALIZED (SELECT public.hubuum_schedule_task($1,$2,$3) AS id) \
-                 UPDATE public.tasks AS task SET status='validating', \
-                 started_at=coalesce(task.started_at,statement_timestamp() AT TIME ZONE 'UTC'), \
-                 lease_token=$4, \
-                 lease_expires_at=(clock_timestamp() AT TIME ZONE 'UTC')+$3*interval '1 millisecond', \
-                 attempt_count=task.attempt_count+1, updated_at=statement_timestamp() AT TIME ZONE 'UTC' \
-                 FROM candidate WHERE task.id=candidate.id RETURNING task.*,
-                 task.logical_identity #>> '{subject,identity,identity}' AS stable_identity",
-            )
-            .bind::<SqlUuid, _>(worker)
-            .bind::<Array<Text>, _>(supported)
-            .bind::<BigInt, _>(lease_milliseconds)
-            .bind::<SqlUuid, _>(claim_token)
-            .get_result::<TaskRow>(connection)
-            .await
-            .optional()?;
-            let Some(row) = row else { return Ok(None); };
-            let (row, retired) = if stored_task_kind(&row)? == StorageTaskKind::HistoryExpiry {
-                // Reader validation shares the claim transaction. Corrupt or
-                // unsupported continuation cannot become a failed task whose
-                // terminal cleanup would discard the original checkpoint.
-                super::history_expiry_task::claim_continuation(connection, row, claim_token).await?
-            } else { (row, None) };
-            append_task_lifecycle_event(
-                connection,
-                &row,
-                StorageTaskEventInput::new(
-                    StorageTaskStatus::Validating.as_str(),
-                    "Task claimed for validation",
-                ),
-                &worker_provenance(&row)?,
-            )
-            .await?;
-            let fence = record_task_execution_claim(connection, row.id, claim_token).await?;
-            // A malformed projection must roll back the scheduler turn, event,
-            // fence and lease together. No worker can renew a rejected claim.
-            let token = row.lease_token.ok_or_else(|| {
-                PostgresStorageError::database("Claimed task did not include a backend claim token")
-            })?;
-            let task = row.into_storage()?;
-            let lease = StorageTaskLease::new(task.id(), StorageTaskClaimToken::new(token.to_string()))
-                .with_execution_fence(fence);
-            let lease = match retired {
-                Some(source) => lease.with_retired_warm_source(source),
-                None => lease,
-            };
-            crate::validate_persisted("task claim", StorageTaskClaim::try_new(task, lease)).map(Some)
-        })
-        .await?;
+    // Finish a lease-only transaction before retrying with the stronger
+    // coordinator. Never upgrade while holding capacity or a task row.
+    let claim = match try_lease(runtime, request, lease_milliseconds).await? {
+        ControlFlow::Break(result) => result,
+        ControlFlow::Continue(()) => {
+            runtime
+                .with_transaction(async move |connection| {
+                    super::task_retention::lock_on(connection).await?;
+                    let Some(poll_at) = lock_claim_capacity(connection).await? else {
+                        return Ok(None);
+                    };
+                    // Maintenance may have started while capacity was busy.
+                    // Recheck before a wake can settle a stopped task.
+                    if !maintenance_is_normal(connection).await? {
+                        return Ok(None);
+                    }
+                    if request.kinds().contains(StorageTaskKind::ArchiveQuery) {
+                        super::task_control::resume_due_archive_wait(connection, poll_at).await?;
+                    }
+                    schedule_and_lease(connection, request, lease_milliseconds).await
+                })
+                .await?
+        }
+    };
 
     if let Some(claim) = &claim {
         let task = claim.task();
@@ -241,6 +184,127 @@ pub async fn claim_next_task(
         );
     }
     Ok(claim)
+}
+
+/// A normal poll can only lease a queued row. Resuming a due wait can
+/// instead terminalize a task and change its receipt. History workers
+/// also restore continuations, so they always use the full coordinator.
+async fn try_lease(
+    runtime: &PostgresRuntime,
+    request: StorageTaskClaimRequest,
+    lease_milliseconds: i64,
+) -> Result<ControlFlow<Option<StorageTaskClaim>>, PostgresStorageError> {
+    if request.kinds().contains(StorageTaskKind::HistoryExpiry) {
+        return Ok(ControlFlow::Continue(()));
+    }
+    runtime
+        .with_transaction(async move |connection| {
+            super::task_retention::lock_claim_on(connection).await?;
+            let Some(poll_at) = lock_claim_capacity(connection).await? else {
+                return Ok(ControlFlow::Break(None));
+            };
+            match super::task_control::lease_poll(connection, request.kinds(), poll_at).await? {
+                LeasePoll::Draining => Ok(ControlFlow::Break(None)),
+                LeasePoll::ResumeArchive => Ok(ControlFlow::Continue(())),
+                LeasePoll::Ready => schedule_and_lease(connection, request, lease_milliseconds)
+                    .await
+                    .map(ControlFlow::Break),
+            }
+        })
+        .await
+}
+
+async fn schedule_and_lease(
+    connection: &mut PostgresConnection,
+    request: StorageTaskClaimRequest,
+    lease_milliseconds: i64,
+) -> Result<Option<StorageTaskClaim>, PostgresStorageError> {
+    let worker = Uuid::parse_str(&request.worker().as_string()).expect("typed worker identity");
+    let supported: Vec<_> = request
+        .kinds()
+        .iter()
+        .map(StorageTaskKind::as_str)
+        .collect();
+    // Older workers leave this unset. Each poll advertises the destination
+    // opened by this process, including an empty value for hot-only workers.
+    if request.kinds().contains(StorageTaskKind::HistoryExpiry) {
+        if let Some(destination) = request.warm_archive_destination() {
+            super::task_control::resume_due_warm_wait(connection, destination).await?;
+        }
+        diesel::sql_query(
+            "SELECT set_config('hubuum.history_warm_archive_destination',$1,true),
+                set_config('hubuum.history_warm_migration_source',$2,true)",
+        )
+        .bind::<Text, _>(
+            request
+                .warm_archive_destination()
+                .map(String::from)
+                .unwrap_or_default(),
+        )
+        .bind::<Text, _>(
+            request
+                .warm_migration_source()
+                .map(String::from)
+                .unwrap_or_default(),
+        )
+        .execute(connection)
+        .await?;
+    }
+    let claim_token = Uuid::new_v4();
+    // The materialized candidate runs once. Its lock, scheduler turn,
+    // task lease and worker binding commit with the lifecycle event.
+    let row = diesel::sql_query(
+        "WITH candidate AS MATERIALIZED (SELECT public.hubuum_schedule_task($1,$2,$3) AS id) \
+         UPDATE public.tasks AS task SET status='validating', \
+         started_at=coalesce(task.started_at,statement_timestamp() AT TIME ZONE 'UTC'), \
+         lease_token=$4, \
+         lease_expires_at=(clock_timestamp() AT TIME ZONE 'UTC')+$3*interval '1 millisecond', \
+         attempt_count=task.attempt_count+1, updated_at=statement_timestamp() AT TIME ZONE 'UTC' \
+         FROM candidate WHERE task.id=candidate.id RETURNING task.*,
+         task.logical_identity #>> '{subject,identity,identity}' AS stable_identity",
+    )
+    .bind::<SqlUuid, _>(worker)
+    .bind::<Array<Text>, _>(supported)
+    .bind::<BigInt, _>(lease_milliseconds)
+    .bind::<SqlUuid, _>(claim_token)
+    .get_result::<TaskRow>(connection)
+    .await
+    .optional()?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let (row, retired) = if stored_task_kind(&row)? == StorageTaskKind::HistoryExpiry {
+        // Reader validation shares the claim transaction. Corrupt or
+        // unsupported continuation cannot become a failed task whose
+        // terminal cleanup would discard the original checkpoint.
+        super::history_expiry_task::claim_continuation(connection, row, claim_token).await?
+    } else {
+        (row, None)
+    };
+    append_task_lifecycle_event(
+        connection,
+        &row,
+        StorageTaskEventInput::new(
+            StorageTaskStatus::Validating.as_str(),
+            "Task claimed for validation",
+        ),
+        &worker_provenance(&row)?,
+    )
+    .await?;
+    let fence = record_task_execution_claim(connection, row.id, claim_token).await?;
+    // A malformed projection must roll back the scheduler turn, event,
+    // fence and lease together. No worker can renew a rejected claim.
+    let token = row.lease_token.ok_or_else(|| {
+        PostgresStorageError::database("Claimed task did not include a backend claim token")
+    })?;
+    let task = row.into_storage()?;
+    let lease = StorageTaskLease::new(task.id(), StorageTaskClaimToken::new(token.to_string()))
+        .with_execution_fence(fence);
+    let lease = match retired {
+        Some(source) => lease.with_retired_warm_source(source),
+        None => lease,
+    };
+    crate::validate_persisted("task claim", StorageTaskClaim::try_new(task, lease)).map(Some)
 }
 
 /// Persist the admitted image with the backend token while the claiming
@@ -517,70 +581,7 @@ pub async fn complete_task(
             stored_kind.as_str()
         )));
     }
-    let row = match payload {
-        StorageTaskCompletionPayload::ArchiveQuery(output) => {
-            if update.status != StorageTaskStatus::Succeeded {
-                return Err(PostgresStorageError::invalid_input(
-                    "Only a successful archive task can publish a result",
-                ));
-            }
-            finalize_task(
-                runtime,
-                claimed,
-                update,
-                event,
-                Some(TaskArtifact::ArchiveQuery(output)),
-            )
-            .await?
-        }
-        StorageTaskCompletionPayload::Import
-        | StorageTaskCompletionPayload::HistoryExpiry
-        | StorageTaskCompletionPayload::Reindex
-        | StorageTaskCompletionPayload::SchemaValidation => {
-            finalize_task(runtime, claimed, update, event, None).await?
-        }
-        StorageTaskCompletionPayload::SchemaProfiling(artifact) => {
-            finalize_task(
-                runtime,
-                claimed,
-                update,
-                event,
-                Some(TaskArtifact::SchemaProfiling(claimed.id, artifact)),
-            )
-            .await?
-        }
-        StorageTaskCompletionPayload::Export(artifact) => {
-            finalize_task(
-                runtime,
-                claimed,
-                update,
-                event,
-                Some(TaskArtifact::Export(artifact)),
-            )
-            .await?
-        }
-        StorageTaskCompletionPayload::Backup(artifact) => {
-            finalize_task(
-                runtime,
-                claimed,
-                update,
-                event,
-                Some(TaskArtifact::Backup(artifact)),
-            )
-            .await?
-        }
-        StorageTaskCompletionPayload::RemoteCall(artifact) => {
-            let output = remote_call_artifact(claimed.id, artifact);
-            finalize_task(
-                runtime,
-                claimed,
-                update,
-                event,
-                Some(TaskArtifact::RemoteCall(output)),
-            )
-            .await?
-        }
-    };
+    let row = finalize_task(runtime, claimed, update, event, payload).await?;
     record_task_terminal(runtime, &row);
     row.into_storage()
 }
@@ -701,15 +702,45 @@ async fn finalize_task(
     claimed: ClaimedTask,
     update: TaskStateUpdate,
     event: StorageTaskEventInput,
-    artifact: Option<TaskArtifact>,
+    payload: StorageTaskCompletionPayload,
 ) -> Result<TaskRow, PostgresStorageError> {
+    let import = matches!(payload, StorageTaskCompletionPayload::Import);
+    let artifact = match payload {
+        StorageTaskCompletionPayload::ArchiveQuery(output) => {
+            if update.status != StorageTaskStatus::Succeeded {
+                return Err(PostgresStorageError::invalid_input(
+                    "Only a successful archive task can publish a result",
+                ));
+            }
+            Some(TaskArtifact::ArchiveQuery(output))
+        }
+        StorageTaskCompletionPayload::Import
+        | StorageTaskCompletionPayload::HistoryExpiry
+        | StorageTaskCompletionPayload::Reindex
+        | StorageTaskCompletionPayload::SchemaValidation => None,
+        StorageTaskCompletionPayload::SchemaProfiling(output) => {
+            Some(TaskArtifact::SchemaProfiling(claimed.id, output))
+        }
+        StorageTaskCompletionPayload::Export(output) => Some(TaskArtifact::Export(output)),
+        StorageTaskCompletionPayload::Backup(output) => Some(TaskArtifact::Backup(output)),
+        StorageTaskCompletionPayload::RemoteCall(output) => Some(TaskArtifact::RemoteCall(
+            remote_call_artifact(claimed.id, output),
+        )),
+    };
     let archive_permit = match &artifact {
         Some(TaskArtifact::ArchiveQuery(output)) => Some(output.permit().clone()),
         _ => None,
     };
     let publishes_archive = archive_permit.is_some();
     let finish = async move |connection: &mut PostgresConnection| {
-        super::task_retention::lock_on(connection).await?;
+        // Import completion publishes no artifact and only releases its
+        // own capacity. Still serialize the receipt revision and recheck
+        // the execution fence, live lease and stop state under that lock.
+        if import {
+            super::task_retention::lock_settlement_on(connection).await?;
+        } else {
+            super::task_retention::lock_on(connection).await?;
+        }
         require_claimed_execution(connection, claimed).await?;
         super::task_control::lock_reindex_cleanup(connection, &[claimed.id]).await?;
         // Finalization locks the live task and checks for a stop. Only artifact
@@ -1274,10 +1305,9 @@ fn active_statuses() -> [&'static str; 2] {
     ]
 }
 
-/// Standard workers check for waiting archive consumers on every poll.
 /// Take capacity only after the maintenance check passes, and sample the
 /// clock after the lock wait. The due-row query gets a fresh snapshot.
-async fn lock_archive_poll(
+async fn lock_claim_capacity(
     connection: &mut PostgresConnection,
 ) -> Result<Option<NaiveDateTime>, PostgresStorageError> {
     #[derive(QueryableByName)]
@@ -1301,7 +1331,7 @@ async fn lock_archive_poll(
     .get_result::<Poll>(connection)
     .await?;
     if poll.allowed != poll.poll_at.is_some() {
-        return Err(PostgresStorageError::database("Invalid archive poll clock"));
+        return Err(PostgresStorageError::database("Invalid task poll clock"));
     }
     Ok(poll.poll_at)
 }

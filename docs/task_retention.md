@@ -414,8 +414,31 @@ wait up to 10 ms and full groups proceed immediately. The batching delay
 does not renew a protection deadline. Their exact-ticket activations may
 overlap while that session stays locked. PostgreSQL activation holds shared
 deletion and retention authority locks through its transaction, plus the exact
-task row lock. Receipt changes, retention policy/hold changes and recovery retain
-exclusive authority locks, so concurrency does not weaken the generation fence.
+task row lock. A worker can only lease a protected task after its exact
+activation commits.
+
+PostgreSQL takes the deletion authority lock before the retention control
+row. The following modes let a worker lease one task while another worker
+finishes an import. All receipt writers still take turns.
+
+| Operation | Retention control row | Can run alongside |
+| --- | --- | --- |
+| Ordinary claim | `FOR KEY SHARE` | Activation and import completion |
+| Exact activation | `FOR SHARE` | Other activations and ordinary claims |
+| Import completion | `FOR NO KEY UPDATE` | Ordinary claims |
+| Admission, other completions, recovery, purge, policy and hold changes | `FOR UPDATE` | None of the above |
+
+The capacity lock still serializes scheduler turns. A claim cannot use the
+retention revision it reads to change a receipt. If a waiting archive task
+is due, the worker ends its poll and rechecks the task under the full lock
+in a new transaction. A stop during that check can settle a receipt.
+History expiry workers take the full lock from the start. The lease, worker
+binding, event and execution fence still commit together. Completion checks
+the execution fence, lease and stop state before committing the terminal
+outcome and any receipt change.
+
+### Checkpoint publication
+
 Before returning HTTP 503 for a busy repository, an admission batch waits up to
 one second to acquire the cross-replica publication lock. Each attempt reopens
 the repository and checks its key; an acquired session verifies current recovery
