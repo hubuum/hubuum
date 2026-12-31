@@ -1,8 +1,58 @@
 //! Productive mutations for the signed history-expiry restore contract.
 use super::*;
+use crate::services::deletion_recovery;
 use hubuum_domain::RelationLabel;
+use std::path::Path;
 
 impl RestoreContractFixture {
+    /// Own the same process lock and registration as an online history worker.
+    /// The crash fixture stops inside the callback, before either can be released.
+    pub async fn with_isolated_history_worker(
+        context: &impl StorageContext,
+        directory: &Path,
+        key: &Path,
+        work: impl AsyncFnOnce(StorageExecutionScope),
+    ) -> Result<(), ApiError> {
+        let options = serde_json::from_value(json!({"directory": directory, "key": key}))
+            .map_err(|_| ApiError::InternalServerError("Invalid recovery fixture paths".into()))?;
+        let lifetime = deletion_recovery::require_runtime_permit(context, &options)
+            .await?
+            .into_runtime_lifetime();
+        let storage = storage_handle(context);
+        let registration = storage
+            .register_history_runtime(lifetime.isolation_domain())
+            .await?;
+        let application = storage
+            .capture_application_execution(Some(registration.owner()))
+            .await?;
+        work(StorageExecutionScope::default().with_application_access(application)).await;
+        storage.unregister_runtime(registration).await?;
+        lifetime.release();
+        Ok(())
+    }
+
+    /// Reconcile the database against the last *existing* independent evidence.
+    /// Keep the replacement quarantined so the test can inspect it before replay.
+    pub async fn recover_without_replay(
+        &self,
+        directory: &Path,
+        key: &Path,
+    ) -> Result<(), ApiError> {
+        deletion_recovery::recover(&self.storage, directory, key)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn reapply_recovered_control(
+        &self,
+        directory: &Path,
+        key: &Path,
+    ) -> Result<(), ApiError> {
+        deletion_recovery::reapply(&self.storage, directory, key)
+            .await
+            .map(|_| ())
+    }
+
     pub async fn move_class(&self, id: ClassId, destination: CollectionId) -> Result<(), ApiError> {
         let classes = self.storage.class_store();
         let class = classes.resolve_class(StorageClassSelector::Id(id)).await?;

@@ -1,4 +1,7 @@
 //! Prepare the bounded, private result of a claimed archive query.
+#[cfg(test)]
+mod contract;
+
 use super::*;
 use crate::models::{Collection, NewTaskEventRecord, TaskKind, TaskResultCounts, TaskStatus};
 use crate::services::artifacts::{TaskOutput, TaskPublication, error as artifact_error};
@@ -41,6 +44,16 @@ impl ArchiveTaskDocument<'_> {
         capture: HistoryArchiveCapture,
         prepared: &PreparedArchiveRead,
     ) -> Result<Vec<u8>, StorageError> {
+        if capture.read_budget_root().is_some()
+            || prepared
+                .row
+                .as_ref()
+                .is_some_and(|row| row.grouped.is_some())
+        {
+            return Err(StorageError::unavailable(
+                "Grouped reads cannot produce task output",
+            ));
+        }
         let document = ArchiveTaskDocument {
             capture_id: capture.id(),
             selection: capture.selection(),
@@ -48,10 +61,10 @@ impl ArchiveTaskDocument<'_> {
             captured_at: capture.captured_at(),
             coverage: prepared.outcome.coverage(),
             row: prepared.row.as_ref().map(|row| ArchiveCollectionVersion {
-                version: row.identity().version(),
-                valid_from: row.valid_from(),
-                valid_to: row.valid_to(),
-                collection: Collection::from(row.collection().clone()),
+                version: row.value.identity().version(),
+                valid_from: row.value.valid_from(),
+                valid_to: row.value.valid_to(),
+                collection: Collection::from(row.value.collection().clone()),
             }),
         };
         history_archive_encoded_bytes(&document, RESULT_BYTES)

@@ -1,11 +1,22 @@
 //! Collection archive queries preserve their registered execution and historical scope.
 mod output;
+mod path;
 mod submission;
 mod worker;
 pub(crate) use output::{ArchiveDownloadBody, ArchiveTaskDocument};
 pub use output::{ArchiveTaskDownload, StagedArchiveTaskResult};
+pub use path::{HistoryArchiveDependencies, HistoryArchivePath};
 pub use submission::{ArchiveTaskReference, ArchiveTaskSubmission};
 pub(crate) use worker::{execute_task, poll_provider};
+
+#[cfg(test)]
+pub(crate) static ARCHIVE_EXAMPLES: std::sync::LazyLock<serde_json::Value> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!(
+            "../../../docs/contracts/history-archive/examples.json"
+        ))
+        .unwrap()
+    });
 
 #[cfg(unix)]
 mod migration;
@@ -34,16 +45,17 @@ use hubuum_domain::{
 use hubuum_storage_core::{
     AuthorizationDataStorage, ExecutionStorage, HistoryArchiveAuthorization, HistoryArchiveCapture,
     HistoryArchiveCaptureRequest, HistoryArchiveCatalogGeneration, HistoryArchiveCoverageState,
-    HistoryArchiveExecutionOwner, HistoryArchiveExecutionPermit, HistoryArchivePoint,
-    HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock, HistoryArchiveRetrievalRequest,
-    HistoryArchiveRow, HistoryArchiveSelection, HistoryArchiveStorage, HistoryLifecycleStorage,
-    HistoryProducerContext, LogicalIdentityStorage, StorageAuthorizationResource,
-    StorageAuthorizationResourceKey, StorageAuthorizationResourcesQuery,
-    StorageBackupHistorySection, StorageError, StorageErrorKind, StorageIdentityResourceKind,
-    StorageIdentitySubject, StorageIdentityTarget, StorageRecordIdentity,
+    HistoryArchiveDescriptor, HistoryArchiveExecutionOwner, HistoryArchiveExecutionPermit,
+    HistoryArchivePoint, HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock,
+    HistoryArchiveRetrievalRequest, HistoryArchiveRow, HistoryArchiveSelection,
+    HistoryArchiveStorage, HistoryLifecycleStorage, HistoryProducerContext, LogicalIdentityStorage,
+    StorageAuthorizationResource, StorageAuthorizationResourceKey,
+    StorageAuthorizationResourcesQuery, StorageBackupHistorySection, StorageError,
+    StorageErrorKind, StorageIdentityResourceKind, StorageIdentitySubject, StorageIdentityTarget,
+    StorageRecordIdentity,
 };
 use hubuum_storage_core::{
-    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as ATTEMPT_BYTES, HistoryArchiveReadOutcome,
+    HistoryArchiveReadGroup, HistoryArchiveReadOutcome,
     HistoryArchiveReadWindow as ArchiveReadWindow, HistoryArchiveReceiptScope,
     HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState,
@@ -257,6 +269,7 @@ pub struct HistoryArchiveRequest {
     family: StorageBackupHistorySection,
     point: HistoryArchivePoint,
     available_until: DateTime<Utc>,
+    read_group: Option<HistoryArchiveReadGroup>,
 }
 impl HistoryArchiveRequest {
     pub const fn collection(
@@ -269,7 +282,20 @@ impl HistoryArchiveRequest {
             family: StorageBackupHistorySection::CollectionHistory,
             point,
             available_until,
+            read_group: None,
         }
+    }
+    /// The returned capture owns the cumulative allowance for its members.
+    #[must_use]
+    pub const fn start_read_group(mut self) -> Self {
+        self.read_group = Some(HistoryArchiveReadGroup::start());
+        self
+    }
+
+    /// A member retains its own selection, authorization and source checks.
+    pub fn join_read_group(mut self, root: Uuid) -> Result<Self, ApiError> {
+        self.read_group = Some(HistoryArchiveReadGroup::join(root)?);
+        Ok(self)
     }
     /// Other families remain explicitly unsupported, never complete-empty.
     pub const fn with_family(mut self, family: StorageBackupHistorySection) -> Self {
@@ -337,15 +363,11 @@ async fn collection_resource(
         .ok_or_else(|| ApiError::ServiceUnavailable("Collection identity unavailable".into()))
 }
 
-async fn authorize<S: AuthzSubject + ?Sized>(
-    context: &AppContext,
-    subject: &S,
-    scopes: Option<&TokenScope>,
+async fn live_collection_name(
+    storage: &StorageHandle,
     collection: CollectionId,
     resource: ResourceIdentity,
-    captured: Option<&HistoryArchiveAuthorization>,
-) -> Result<(), ApiError> {
-    let storage = storage_handle(context);
+) -> Result<String, ApiError> {
     let current_name = storage
         .load_authorization_resources(StorageAuthorizationResourcesQuery::new([
             StorageAuthorizationResourceKey::Collection(collection),
@@ -370,6 +392,18 @@ async fn authorize<S: AuthzSubject + ?Sized>(
     {
         return Err(ApiError::NotFound("History request unavailable".into()));
     }
+    Ok(current_name)
+}
+
+async fn authorize<S: AuthzSubject + ?Sized>(
+    context: &AppContext,
+    subject: &S,
+    scopes: Option<&TokenScope>,
+    collection: CollectionId,
+    resource: ResourceIdentity,
+    captured: Option<&HistoryArchiveAuthorization>,
+) -> Result<(), ApiError> {
+    let current_name = live_collection_name(&storage_handle(context), collection, resource).await?;
     authorize_history_snapshot(
         context,
         subject,
@@ -532,6 +566,10 @@ impl HistoryArchiveQuery {
                     request.available_until,
                 )
                 .for_retained_read();
+                let capture_request = match request.read_group {
+                    Some(group) => capture_request.with_read_group(group),
+                    None => capture_request,
+                };
                 let capture = match storage
                     .capture_history_archive(capture_request.clone(), &permit)
                     .await
@@ -776,10 +814,7 @@ impl HistoryArchiveQuery {
         &mut self,
         capture: &HistoryArchiveCapture,
     ) -> Result<(), ApiError> {
-        if self.read_window.is_some()
-            || capture.archive().is_none()
-            || capture.coverage(Utc::now()) != HistoryArchiveCoverageState::Complete
-        {
+        if self.read_window.is_some() || !capture.can_read_retained(Utc::now()) {
             return Ok(());
         }
         if let Some(subscription) = self
@@ -879,6 +914,53 @@ impl HistoryArchiveQuery {
             .await
     }
 
+    /// Discover the enrolled source using the query's own producer and reader.
+    /// A fixture-wide permit cannot inspect a different execution's capture.
+    #[cfg(all(test, unix, feature = "integration-test-support"))]
+    pub(crate) async fn retrieval_source_for_test<S: AuthzSubject + ?Sized>(
+        &self,
+        context: &AppContext,
+        subject: &S,
+    ) -> Result<hubuum_storage_core::HistoryArchiveRetrievalSource, ApiError> {
+        use hubuum_artifacts::{ArtifactLimits, ArtifactManifest};
+        use hubuum_storage_core::HistoryArchiveRetrievalSource;
+
+        let scope = self
+            .permit
+            .reenter_scope(&self.storage.current_execution_scope())?;
+        self.storage
+            .run_in_scope(scope, async {
+                let capture = self.checked(context, subject, None).await?;
+                assert!(capture.can_read_retained(Utc::now()));
+                let location = capture.archive().expect("retained fixture").location();
+                let reader = self
+                    .archive_reader
+                    .as_ref()
+                    .expect("selected archive reader");
+                if capture.read_budget_root().is_some() {
+                    self.storage
+                        .reserve_history_archive_read(
+                            self.id,
+                            self.principal,
+                            u64::from(ArtifactLimits::format_ceiling().manifest_bytes()),
+                            &self.permit,
+                        )
+                        .await?;
+                }
+                let bytes = reader.published_manifest(location).await.unwrap();
+                let manifest = ArtifactManifest::decode(
+                    &bytes,
+                    location.identity(),
+                    ArtifactLimits::format_ceiling(),
+                )
+                .unwrap();
+                let source = HistoryArchiveRetrievalSource::new(manifest);
+                assert_eq!(source.reference(), location);
+                Ok(source)
+            })
+            .await
+    }
+
     /// Withdraw this capture from every shared provider block it requested.
     pub async fn withdraw_retrieval<S: AuthzSubject + ?Sized>(
         &self,
@@ -949,110 +1031,127 @@ impl HistoryArchiveQuery {
         subject: &crate::models::PrincipalID,
         scopes: Option<&TokenScope>,
     ) -> Result<PreparedArchiveRead, ApiError> {
-        let mut capture = self.checked(context, subject, scopes).await?;
+        let capture = self.checked(context, subject, scopes).await?;
         self.bind_current_subscription(&capture).await?;
         use HistoryArchiveReadOutcome::{Coverage, MissingPinnedArtifact};
-        let mut outcome = Coverage(capture.coverage(Utc::now()));
+        let now = Utc::now();
+        let mut outcome = Coverage(capture.coverage(now));
         let mut row = None;
         let mut charged = 0;
-        if outcome.coverage() == HistoryArchiveCoverageState::Complete {
-            if capture.archive().is_some() {
-                let reservation = if let Some(window) = self.read_window {
-                    self.resumed_capture(HistoryArchiveRetrievalAccess::ReserveRead, window)
-                        .await
-                } else {
-                    self.storage
-                        .reserve_history_archive_read(
-                            self.id,
-                            self.principal,
-                            ATTEMPT_BYTES as u64,
-                            &self.permit,
-                        )
-                        .await
-                };
-                capture = match reservation {
-                    Ok(capture) => capture,
-                    Err(error)
-                        if error.kind() == StorageErrorKind::InputTooLarge
-                            && error.api_request_rejection().is_none()
-                            && error.task_capacity_rejection().is_none() =>
-                    {
-                        return Ok(PreparedArchiveRead {
-                            query: self,
-                            row: None,
-                            outcome: Coverage(HistoryArchiveCoverageState::BudgetLimited),
-                            charged_read_bytes: 0,
-                        });
-                    }
-                    Err(error) => return Err(error.into()),
-                };
-                let descriptor = capture.archive().expect("captured pin");
-                let store = self.archive_reader.as_ref().ok_or_else(|| {
-                    ApiError::ServiceUnavailable("Captured archive destination unavailable".into())
-                })?;
-                let mut budget = ByteLimit::new(ATTEMPT_BYTES).start();
-                let read = async {
-                    let (_, record) = RetainedHistorySegment::open_for_lookup(
-                        store.as_ref(),
-                        descriptor.location(),
-                        &mut budget,
-                    )
-                    .await?
-                    .read(
-                        descriptor.format_version(),
-                        &SegmentScope::new(
-                            StorageBackupHistorySection::CollectionHistory,
-                            self.resource,
-                        ),
-                        self.resource,
-                        HistoryArchivePoint::Exact {
-                            version: descriptor.identity().version(),
-                        },
-                    )
-                    .await?;
-                    let record = record.ok_or_else(|| {
-                        ArtifactError::Corrupt("Pinned archive version missing".into())
-                    })?;
-                    let (interval, dependencies, payload) = record.into_parts();
-                    capture
-                        .resolve_retained_row(
-                            StorageRecordIdentity::new(interval.resource(), interval.version()),
-                            interval.valid_from()..interval.valid_to(),
-                            &dependencies,
-                            payload,
-                        )
-                        .map_err(|_| {
-                            ArtifactError::Corrupt(
-                                "Pinned archive differs from captured version".into(),
-                            )
-                        })
-                }
-                .await;
-                charged = budget.used();
-                match read {
-                    Ok(value) => row = Some(value),
-                    Err(ArtifactError::Limit(_)) => {
-                        outcome = Coverage(HistoryArchiveCoverageState::BudgetLimited)
-                    }
-                    Err(ArtifactError::Corrupt(_)) => {
-                        outcome = Coverage(HistoryArchiveCoverageState::Corrupt)
-                    }
-                    Err(ArtifactError::NotFound) => {
-                        outcome = if store
-                            .confirm_missing_publication(descriptor.location())
-                            .await
-                            .unwrap_or(false)
-                        {
-                            MissingPinnedArtifact
-                        } else {
-                            Coverage(HistoryArchiveCoverageState::Unavailable)
-                        };
-                    }
-                    Err(_) => outcome = Coverage(HistoryArchiveCoverageState::Unavailable),
-                }
+        if capture.can_read_retained(now) {
+            let reservation = if let Some(window) = self.read_window {
+                self.resumed_capture(HistoryArchiveRetrievalAccess::ReserveRead, window)
+                    .await
             } else {
-                row = capture.hot().cloned();
+                self.storage
+                    .reserve_history_archive_read(
+                        self.id,
+                        self.principal,
+                        capture.read_attempt_bytes() as u64,
+                        &self.permit,
+                    )
+                    .await
+            };
+            match reservation {
+                Ok(reserved)
+                    if reserved.id() == capture.id()
+                        && reserved.principal() == capture.principal()
+                        && reserved.read_budget_root() == capture.read_budget_root()
+                        && reserved.archive() == capture.archive()
+                        && reserved.coverage(now) == outcome.coverage() => {}
+                Ok(_) => return Err(archive_unavailable()),
+                Err(error)
+                    if error.kind() == StorageErrorKind::InputTooLarge
+                        && error.api_request_rejection().is_none()
+                        && error.task_capacity_rejection().is_none() =>
+                {
+                    return Ok(PreparedArchiveRead {
+                        query: self,
+                        row: None,
+                        outcome: Coverage(HistoryArchiveCoverageState::BudgetLimited),
+                        charged_read_bytes: 0,
+                    });
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let descriptor = capture.archive().ok_or_else(archive_unavailable)?;
+            let store = self.archive_reader.as_ref().ok_or_else(|| {
+                ApiError::ServiceUnavailable("Captured archive destination unavailable".into())
+            })?;
+            let mut budget = ByteLimit::new(capture.read_attempt_bytes()).start();
+            let read = async {
+                let (_, record) = RetainedHistorySegment::open_for_lookup(
+                    store.as_ref(),
+                    descriptor.location(),
+                    &mut budget,
+                )
+                .await?
+                .read(
+                    descriptor.format_version(),
+                    &SegmentScope::new(
+                        StorageBackupHistorySection::CollectionHistory,
+                        self.resource,
+                    ),
+                    self.resource,
+                    HistoryArchivePoint::Exact {
+                        version: descriptor.identity().version(),
+                    },
+                )
+                .await?;
+                let record = record.ok_or_else(|| {
+                    ArtifactError::Corrupt("Pinned archive version missing".into())
+                })?;
+                let (interval, dependencies, payload) = record.into_parts();
+                capture
+                    .resolve_retained_row(
+                        StorageRecordIdentity::new(interval.resource(), interval.version()),
+                        interval.valid_from()..interval.valid_to(),
+                        &dependencies,
+                        payload,
+                    )
+                    .map_err(|_| {
+                        ArtifactError::Corrupt(
+                            "Pinned archive differs from captured version".into(),
+                        )
+                    })
             }
+            .await;
+            charged = budget.used();
+            match read {
+                Ok(value) => {
+                    row = Some(PreparedRow {
+                        value,
+                        grouped: capture
+                            .read_budget_root()
+                            .map(|_| Box::new(descriptor.clone())),
+                    });
+                }
+                Err(ArtifactError::Limit(_)) => {
+                    outcome = Coverage(HistoryArchiveCoverageState::BudgetLimited)
+                }
+                Err(ArtifactError::Corrupt(_)) => {
+                    outcome = Coverage(HistoryArchiveCoverageState::Corrupt)
+                }
+                Err(ArtifactError::NotFound) => {
+                    outcome = if store
+                        .confirm_missing_publication(descriptor.location())
+                        .await
+                        .unwrap_or(false)
+                    {
+                        MissingPinnedArtifact
+                    } else {
+                        Coverage(HistoryArchiveCoverageState::Unavailable)
+                    };
+                }
+                Err(_) => outcome = Coverage(HistoryArchiveCoverageState::Unavailable),
+            }
+        } else if outcome.coverage() == HistoryArchiveCoverageState::Complete
+            && capture.archive().is_none()
+        {
+            row = capture.hot().cloned().map(|value| PreparedRow {
+                value,
+                grouped: None,
+            });
         }
         let latest = self.checked(context, subject, scopes).await?;
         if latest.coverage(Utc::now()) == HistoryArchiveCoverageState::Expired {
@@ -1088,9 +1187,16 @@ pub struct HistoryArchiveResult {
     task_joined: ArchiveReadTaskJoined,
 }
 
+/// Retain the descriptor checked against the actual frame. A later lookup
+/// cannot substitute a shorter list of required versions.
+struct PreparedRow {
+    value: HistoryArchiveRow,
+    grouped: Option<Box<HistoryArchiveDescriptor>>,
+}
+
 struct PreparedArchiveRead {
     query: HistoryArchiveQuery,
-    row: Option<HistoryArchiveRow>,
+    row: Option<PreparedRow>,
     outcome: HistoryArchiveReadOutcome,
     charged_read_bytes: usize,
 }
@@ -1106,7 +1212,7 @@ pub struct HistoryArchiveView {
     captured_at: DateTime<Utc>,
     available_until: DateTime<Utc>,
     coverage: HistoryArchiveCoverageState,
-    row: Option<HistoryArchiveRow>,
+    row: Option<PreparedRow>,
     charged_read_bytes: usize,
 }
 impl HistoryArchiveView {
@@ -1145,7 +1251,10 @@ impl HistoryArchiveView {
         self.coverage
     }
     pub const fn row(&self) -> Option<&HistoryArchiveRow> {
-        self.row.as_ref()
+        match (&self.row, self.coverage) {
+            (Some(row), HistoryArchiveCoverageState::Complete) => Some(&row.value),
+            _ => None,
+        }
     }
     pub const fn generation(&self) -> HistoryArchiveCatalogGeneration {
         self.generation
@@ -1156,54 +1265,67 @@ impl HistoryArchiveView {
 }
 impl HistoryArchiveResult {
     pub async fn access<S: AuthzSubject + ?Sized>(
-        self,
+        mut self,
         context: &AppContext,
         subject: &S,
         scopes: Option<&TokenScope>,
     ) -> Result<HistoryArchiveView, ApiError> {
-        let mut prepared = self.prepared;
-        let task_joined = self.task_joined;
-        let storage = prepared.query.storage.clone();
-        let scope = prepared
+        let storage = self.prepared.query.storage.clone();
+        let scope = self
+            .prepared
             .query
             .permit
             .reenter_scope(&storage.current_execution_scope())?;
         storage
             .run_in_scope(scope, async move {
-                let capture = prepared.query.checked(context, subject, scopes).await?;
-                prepared.query.bind_current_subscription(&capture).await?;
-                let now = Utc::now();
-                let expired = capture.coverage(now) == HistoryArchiveCoverageState::Expired;
-                if !expired
-                    && prepared
-                        .query
-                        .read_window
-                        .is_some_and(|window| now >= window.until())
-                {
-                    return Err(ApiError::Gone(
-                        "Archive retrieval availability expired".into(),
-                    ));
-                }
-                Ok(HistoryArchiveView {
-                    capture_id: capture.id(),
-                    scope: capture.selection().clone(),
-                    generation: capture.generation(),
-                    captured_at: capture.captured_at(),
-                    available_until: prepared
-                        .query
-                        .read_window
-                        .map_or(capture.available_until(), ArchiveReadWindow::until),
-                    coverage: if expired {
-                        HistoryArchiveCoverageState::Expired
-                    } else {
-                        prepared.outcome.coverage()
-                    },
-                    row: if expired { None } else { prepared.row },
-                    charged_read_bytes: prepared.charged_read_bytes,
-                    _owner: prepared.query.owner,
-                    _task_joined: task_joined,
-                })
+                let query = &mut self.prepared.query;
+                let capture = query.checked(context, subject, scopes).await?;
+                query.bind_current_subscription(&capture).await?;
+                self.into_view(&capture)
             })
             .await
+    }
+
+    fn into_view(self, capture: &HistoryArchiveCapture) -> Result<HistoryArchiveView, ApiError> {
+        let Self {
+            prepared,
+            task_joined,
+        } = self;
+        let now = Utc::now();
+        let expired = capture.coverage(now) == HistoryArchiveCoverageState::Expired;
+        if let Some(descriptor) = prepared.row.as_ref().and_then(|row| row.grouped.as_deref())
+            && Some(descriptor) != capture.archive()
+        {
+            return Err(archive_unavailable());
+        }
+        if !expired
+            && prepared
+                .query
+                .read_window
+                .is_some_and(|window| now >= window.until())
+        {
+            return Err(ApiError::Gone(
+                "Archive retrieval availability expired".into(),
+            ));
+        }
+        Ok(HistoryArchiveView {
+            capture_id: capture.id(),
+            scope: capture.selection().clone(),
+            generation: capture.generation(),
+            captured_at: capture.captured_at(),
+            available_until: prepared
+                .query
+                .read_window
+                .map_or(capture.available_until(), ArchiveReadWindow::until),
+            coverage: if expired {
+                HistoryArchiveCoverageState::Expired
+            } else {
+                prepared.outcome.coverage()
+            },
+            row: if expired { None } else { prepared.row },
+            charged_read_bytes: prepared.charged_read_bytes,
+            _owner: prepared.query.owner,
+            _task_joined: task_joined,
+        })
     }
 }

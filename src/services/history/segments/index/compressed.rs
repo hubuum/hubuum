@@ -1,16 +1,29 @@
 // One independent, dictionary-free Zstandard frame contains the index byte columns. Single-segment framing makes its decoded size
 // the upper bound on the decoder's window as well.
-use super::{ArtifactError, ArtifactResult, MAX_RECORDS};
+use super::{ArtifactError, ArtifactResult, IndexPolicy, MAX_RECORDS};
 use zstd::bulk;
 use zstd::zstd_safe::{find_frame_compressed_size, get_frame_content_size};
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 const SINGLE_SEGMENT: u8 = 1 << 5;
 const DICTIONARY_ID: u8 = 0b11;
+// Bound the second compression pass by the size of the uncompressed columns.
+const SMALL_INDEX_BYTES: usize = 8 * 1024;
 
-pub(super) fn encode(entries: &[u8]) -> ArtifactResult<Vec<u8>> {
+pub(super) fn encode(entries: &[u8], policy: IndexPolicy) -> ArtifactResult<Vec<u8>> {
+    let original = encode_frame(entries, 3)?;
+    if matches!(policy, IndexPolicy::Fresh) && entries.len() <= SMALL_INDEX_BYTES {
+        let candidate = encode_frame(entries, 11)?;
+        if candidate.len() < original.len() {
+            return Ok(candidate);
+        }
+    }
+    Ok(original)
+}
+
+fn encode_frame(entries: &[u8], level: i32) -> ArtifactResult<Vec<u8>> {
     let failed = |error| ArtifactError::Backend(format!("Encoding history index: {error}"));
-    let mut encoder = bulk::Compressor::new(3).map_err(failed)?;
+    let mut encoder = bulk::Compressor::new(level).map_err(failed)?;
     // Every input fits one window. The bulk encoder knows the exact source size.
     encoder.window_log(20).map_err(failed)?;
     encoder.compress(entries).map_err(failed)
@@ -55,6 +68,26 @@ mod tests {
     use rstest::rstest;
 
     #[rstest]
+    #[case::small_fresh(IndexPolicy::Fresh, SMALL_INDEX_BYTES, true)]
+    #[case::small_replay(IndexPolicy::Replay, SMALL_INDEX_BYTES, false)]
+    #[case::large_fresh(IndexPolicy::Fresh, SMALL_INDEX_BYTES + ENTRY_BYTES, false)]
+    fn only_fresh_small_columns_use_the_smaller_frame(
+        #[case] policy: IndexPolicy,
+        #[case] size: usize,
+        #[case] expect_smaller: bool,
+    ) {
+        // Overlapping runs with shifting starts give level 11 a shorter encoding.
+        let columns: Vec<_> = (0..size).map(|i| (i % 103 + i / 201) as u8).collect();
+        let mut original = bulk::Compressor::new(3).unwrap();
+        original.window_log(20).unwrap();
+        let original = original.compress(&columns).unwrap();
+        let candidate = encode_frame(&columns, 11).unwrap();
+        assert!(candidate.len() < original.len());
+        let expected = if expect_smaller { candidate } else { original };
+        assert_eq!(encode(&columns, policy).unwrap(), expected);
+    }
+
+    #[rstest]
     #[case::empty(0)]
     #[case::one(1)]
     #[case::largest(MAX_RECORDS)]
@@ -63,7 +96,7 @@ mod tests {
             .map(|i| (i % 251) as u8)
             .collect();
         assert_eq!(
-            decode(&encode(&bytes).unwrap(), ENTRY_BYTES).unwrap(),
+            decode(&encode(&bytes, IndexPolicy::Fresh).unwrap(), ENTRY_BYTES).unwrap(),
             bytes
         );
     }
@@ -76,7 +109,7 @@ mod tests {
     #[case::unbounded_window(4)]
     #[case::skippable_frame(5)]
     fn only_one_sized_dictionary_free_frame_is_valid(#[case] variant: u8) {
-        let mut frame = encode(&[0; ENTRY_BYTES]).unwrap();
+        let mut frame = encode(&[0; ENTRY_BYTES], IndexPolicy::Replay).unwrap();
         match variant {
             0 => {
                 frame.pop();

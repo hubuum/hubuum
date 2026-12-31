@@ -3,11 +3,6 @@ use hubuum_storage_core::HistoryArchiveDispatchReceipt;
 use hubuum_storage_core::artifacts::{ArtifactReference, DestinationId};
 use hubuum_storage_core::history_archive_encoded_size;
 use hubuum_storage_core::{
-    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveReadyResult, HistoryArchiveRetrievalAccess,
-    HistoryArchiveRetrievalInventory, HistoryArchiveRetrievalSnapshot,
-    HistoryArchiveRetrievalState, HistoryArchiveTaskReview, TaskExplicitTarget,
-};
-use hubuum_storage_core::{
     HistoryArchiveCopyCatalog, HistoryArchiveRetiredSource, HistoryArchiveSourceRetirement,
     HistoryWarmArchiveReadback,
 };
@@ -25,6 +20,11 @@ use hubuum_storage_core::{
     HistoryWarmMigrationPublication,
 };
 use hubuum_storage_core::{HistoryArchiveMovementTransition, LifecycleAuditMembership};
+use hubuum_storage_core::{
+    HistoryArchiveReadyResult, HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalInventory,
+    HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState, HistoryArchiveTaskReview,
+    TaskExplicitTarget,
+};
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock,
     HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
@@ -466,6 +466,7 @@ pub(super) fn capture_on_admission(
     let now = Utc::now();
     let capture =
         HistoryArchiveCapture::capture_for_execution(request, &catalog, permit, input, now, task)?;
+    state.validate_archive_read_group(&capture, now)?;
     let capture_bytes = history_archive_encoded_size(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)? + 64;
     state.require_archive_task_lease(permit.execution_scope().task_lease())?;
     state.history_archive.reclaim_expired_inputs(now, |_| true);
@@ -1135,6 +1136,143 @@ fn verify_handoff_source(
 }
 
 impl MemoryState {
+    fn archive_path_collection(
+        &self,
+        id: CollectionId,
+        resource: ResourceIdentity,
+    ) -> Result<&StorageCollection, StorageError> {
+        let missing = || StorageError::not_found("History request unavailable");
+        let target = StorageIdentityTarget::Resource {
+            kind: StorageIdentityResourceKind::Collection,
+            id: id.into(),
+        };
+        let identity = self
+            .logical_identities
+            .record_ref(target)
+            .map_err(|_| missing())?
+            .subject()
+            .and_then(StorageIdentitySubject::record_identity);
+        self.collections
+            .get(&id.id())
+            .filter(|_| identity.is_some_and(|row| row.resource() == resource))
+            .ok_or_else(missing)
+    }
+
+    fn check_archive_path_access(
+        &self,
+        check: &HistoryArchivePathCheck,
+    ) -> Result<(), StorageError> {
+        let missing = || StorageError::not_found("History request unavailable");
+        let actor = check.principal().principal_id();
+        let Some(StorageIdentitySubject::Principal { identity }) = self
+            .logical_identities
+            .record_ref(StorageIdentityTarget::Principal(actor))
+            .map_err(|_| missing())?
+            .subject()
+        else {
+            return Err(missing());
+        };
+        if !self.principals.contains_key(&actor.id())
+            || identity.known_identity() != Some(check.actor())
+            || &StorageAuthorizationPrincipal::new(actor, principal_group_ids(self, actor))
+                != check.principal()
+            || check.boundary().id() != ROOT_COLLECTION_ID
+            || self
+                .archive_path_collection(check.boundary(), check.boundary_resource())?
+                .parent_collection_id()
+                .is_some()
+        {
+            return Err(missing());
+        }
+        let require_grants = check
+            .local_admin()
+            .is_some_and(|query| !self.has_authorization_group_membership(query));
+        for pin in check.pins() {
+            if self
+                .archive_path_collection(pin.collection(), pin.resource())?
+                .name()
+                != pin.current_name()
+            {
+                return Err(missing());
+            }
+            if require_grants
+                && !principal_has_collection_permissions(
+                    self,
+                    actor,
+                    pin.collection(),
+                    &[StorageAuthorizationPermission::ReadCollection],
+                )
+            {
+                return Err(StorageError::permission_denied("Permission denied"));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_archive_read_group(
+        &self,
+        capture: &HistoryArchiveCapture,
+        now: DateTime<Utc>,
+    ) -> Result<(), StorageError> {
+        let Some(id) = capture.read_budget_root() else {
+            return Ok(());
+        };
+        let archive = &self.history_archive;
+        let unavailable = || StorageError::unavailable("Archive read group unavailable");
+        let root = if id == capture.id() {
+            capture
+        } else {
+            archive.captures.get(&id).ok_or_else(unavailable)?
+        };
+        if archive.retrievals.is_withdrawn(id)
+            || archive.retrievals.is_withdrawn(capture.id())
+            || expiry_pending(self, root.selection().resource())
+            || expiry_pending(self, capture.selection().resource())
+        {
+            return Err(unavailable());
+        }
+        capture.validate_read_root(root, now)
+    }
+
+    fn reserve_archive_read<T>(
+        &mut self,
+        id: Uuid,
+        bytes: u64,
+        now: DateTime<Utc>,
+        result: impl FnOnce(&HistoryArchiveCapture) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let capture = self
+            .history_archive
+            .captures
+            .get(&id)
+            .expect("capture under lock");
+        self.validate_archive_read_group(capture, now)?;
+        let Some(root) = capture.read_budget_root() else {
+            let capture = self
+                .history_archive
+                .captures
+                .get_mut(&id)
+                .expect("capture under lock");
+            capture.reserve(bytes, now)?;
+            return result(capture);
+        };
+
+        // Stage the pin and its result before the aggregate debit. A rejection
+        // on either budget leaves both stored counters unchanged.
+        let mut charged = capture.clone();
+        charged.reserve(bytes, now)?;
+        let observed = result(&charged)?;
+        if root != id {
+            self.history_archive
+                .captures
+                .get_mut(&root)
+                .expect("validated read root under lock")
+                .reserve(bytes, now)?;
+        }
+        self.history_archive.captures.insert(id, charged);
+        Ok(observed)
+    }
+
     fn record_archive_movement(
         &mut self,
         transition: HistoryArchiveMovementTransition<'_>,
@@ -1221,11 +1359,6 @@ impl MemoryState {
         if expiry_pending(self, capture.selection().resource()) {
             return Err(StorageError::unavailable("Archive source unavailable"));
         }
-        let capture = self
-            .history_archive
-            .captures
-            .get_mut(&id)
-            .expect("capture under lock");
         let readiness = if access == HistoryArchiveRetrievalAccess::Withdraw {
             HistoryArchiveRetrievalState::Withdrawn
         } else {
@@ -1255,11 +1388,12 @@ impl MemoryState {
             self.history_archive.retrievals.withdraw(id);
         } else if access == HistoryArchiveRetrievalAccess::ReserveRead
             && observed.preparation_until().is_some()
-            && capture.archive().is_some()
-            && capture.coverage(now) == HistoryArchiveCoverageState::Complete
+            && capture.can_read_retained(now)
         {
-            capture.reserve(HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as u64, now)?;
-            return Ok(Some(snapshot(capture)?));
+            let bytes = capture.read_attempt_bytes() as u64;
+            return self
+                .reserve_archive_read(id, bytes, now, snapshot)
+                .map(Some);
         }
         if access == HistoryArchiveRetrievalAccess::PrepareTask {
             let lease = permit.execution_scope().task_lease().ok_or_else(|| {
@@ -1691,6 +1825,48 @@ impl HistoryArchiveStorage for MemoryStorage {
         state.ready_archive_result(task, principal)
     }
 
+    async fn validate_history_archive_path(
+        &self,
+        check: &HistoryArchivePathCheck,
+    ) -> Result<(), StorageError> {
+        let state = self.state.read_history_archive(check.permit()).await?;
+        for pin in check.pins().iter().skip(1) {
+            self.state.check_archive_path_member(&state, pin.permit())?;
+        }
+        state.check_archive_path_access(check)?;
+        let now = Utc::now();
+        let archive = &state.history_archive;
+        for pin in check.pins() {
+            let permit = pin.permit();
+            entry(&state, permit)?;
+            let capture = archive
+                .captures
+                .get(&pin.id())
+                .filter(|capture| capture.principal() == check.actor())
+                .ok_or_else(|| StorageError::not_found("History request unavailable"))?;
+            state.validate_archive_read_group(capture, now)?;
+            match archive.retrievals.subscription_state(
+                capture,
+                permit.application().fence(),
+                now,
+            )? {
+                Some(readiness) => {
+                    let snapshot = HistoryArchiveRetrievalSnapshot::from_subscription(
+                        capture.clone(),
+                        pin.id(),
+                        check.actor(),
+                        readiness,
+                        permit,
+                        now,
+                    )?;
+                    pin.validate(snapshot.capture(), Some(&snapshot), now)?;
+                }
+                None => pin.validate(capture, None, now)?,
+            }
+        }
+        check.validate_time(Utc::now())
+    }
+
     async fn resume_history_archive_retrieval(
         &self,
         id: Uuid,
@@ -1774,7 +1950,9 @@ impl HistoryArchiveStorage for MemoryStorage {
             .get(&request.capture())
             .filter(|capture| capture.principal() == request.principal())
             .ok_or_else(|| StorageError::not_found("Archive retrieval capture unavailable"))?;
-        request.validate_capture(capture, permit, Utc::now())?;
+        let now = Utc::now();
+        request.validate_capture(capture, permit, now)?;
+        state.validate_archive_read_group(capture, now)?;
         if expiry_pending(&state, capture.selection().resource()) {
             return Err(StorageError::conflict(
                 "Archive retrieval admission changed",
@@ -2256,13 +2434,12 @@ impl HistoryArchiveStorage for MemoryStorage {
         let capture = state
             .history_archive
             .captures
-            .get_mut(&id)
+            .get(&id)
             .filter(|c| c.principal() == principal)
             .ok_or_else(|| StorageError::not_found("Archive capture unavailable"))?;
         capture.validate_access(principal, permit.application())?;
         capture.validate_execution(permit)?;
-        capture.reserve(bytes, Utc::now())?;
-        Ok(capture.clone())
+        state.reserve_archive_read(id, bytes, Utc::now(), |capture| Ok(capture.clone()))
     }
 }
 
@@ -2274,6 +2451,69 @@ mod admission_tests {
         HistoryArchiveTaskAdmission, HistoryArchiveTaskQuery, TaskOutputMetadata,
     };
     use hubuum_task_core::IdempotencyKey;
+
+    #[rstest::rstest]
+    #[case::live(false)]
+    #[case::retired(true)]
+    #[tokio::test]
+    async fn archive_path_member_requires_live_producer(#[case] retired: bool) {
+        let storage = MemoryStorage::new();
+        let registration = storage.register_runtime().await.unwrap();
+        let application = storage
+            .capture_application_execution(Some(registration.owner()))
+            .await
+            .unwrap();
+        let scope = StorageExecutionScope::default().with_application_access(application);
+        let admit =
+            || storage.run_in_scope(scope.clone(), storage.admit_history_archive_execution());
+        let leaf = admit().await.unwrap();
+        let member = admit().await.unwrap();
+        let permit = member.permit().clone();
+        let drained = member
+            .after_drained(std::future::ready(Ok(())), std::future::ready(Ok(())))
+            .await
+            .unwrap();
+        if retired {
+            storage
+                .settle_history_producer(drained.producer())
+                .await
+                .unwrap();
+        }
+        let observed = storage
+            .run_in_scope(leaf.permit().execution_scope().clone(), async {
+                let guard = storage
+                    .state
+                    .read_history_archive(leaf.permit())
+                    .await
+                    .unwrap();
+                storage.state.check_archive_path_member(&guard, &permit)
+            })
+            .await;
+        if !retired {
+            storage
+                .settle_history_producer(drained.producer())
+                .await
+                .unwrap();
+        }
+        storage
+            .settle_history_publication(drained.into_publication())
+            .await
+            .unwrap();
+        let leaf = leaf
+            .after_drained(std::future::ready(Ok(())), std::future::ready(Ok(())))
+            .await
+            .unwrap();
+        storage
+            .settle_history_producer(leaf.producer())
+            .await
+            .unwrap();
+        storage
+            .settle_history_publication(leaf.into_publication())
+            .await
+            .unwrap();
+        storage.unregister_runtime(registration).await.unwrap();
+        assert_eq!(observed.is_err(), retired);
+    }
 
     #[tokio::test]
     async fn reviewed_cleanup_checks_recovered_archive_membership_before_removing_history() {

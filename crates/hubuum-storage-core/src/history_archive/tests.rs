@@ -617,6 +617,9 @@ fn capture() -> (HistoryArchiveCapture, StorageExecutionPermit) {
 #[case::nil_owner("runtime",json!(Uuid::nil()))]
 #[case::negative_generation("generation",json!(-1))]
 #[case::work_overflow("reserved_read_bytes",json!(HISTORY_ARCHIVE_READ_BYTES+1))]
+#[case::null_group("read_budget_root",json!(null))]
+#[case::nil_group("read_budget_root",json!(Uuid::nil()))]
+#[case::unregistered_group("read_budget_root",json!(Uuid::new_v4()))]
 #[case::renewed_lifetime("available_until",json!(at(50)+Duration::hours(49)))]
 #[test]
 fn persisted_capture_rejects_malformed_invariants(#[case] key: &str, #[case] value: Value) {
@@ -753,6 +756,7 @@ fn staging_budget_evidence_is_bounded_and_redacted() {
 #[case::fence("fence")]
 #[case::expired("expired")]
 #[case::clock_regression("clock")]
+#[case::read_group("group")]
 #[test]
 fn staging_budget_evidence_rejects_changed_bindings(#[case] changed: &str) {
     let (capture, mut permit) = capture();
@@ -783,6 +787,7 @@ fn staging_budget_evidence_rejects_changed_bindings(#[case] changed: &str) {
         }
         "expired" => now = at(100),
         "clock" => now = at(49),
+        "group" => request = request.with_read_group(HistoryArchiveReadGroup::start()),
         _ => unreachable!(),
     }
     assert!(
@@ -794,7 +799,7 @@ fn staging_budget_evidence_rejects_changed_bindings(#[case] changed: &str) {
     );
 }
 
-fn retained_fixture() -> (
+pub(super) fn retained_fixture() -> (
     HistoryArchiveRow,
     HistoryArchiveCatalog,
     HistoryArchiveCaptureRequest,

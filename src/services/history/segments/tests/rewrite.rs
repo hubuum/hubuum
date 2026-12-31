@@ -1,6 +1,10 @@
+use super::super::fixture::ArchiveLayout;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use hubuum_storage_core::StorageRecordIdentity;
+use rand::{RngExt, SeedableRng, rngs::StdRng};
+use uuid::Builder;
 
 use super::*;
 
@@ -32,6 +36,7 @@ fn rewrite_selection_refuses_invalid_members(#[case] case: u8) {
 #[case::survivor_preserves_record(1)]
 #[case::source_stays_readable(2)]
 #[case::replacement_is_unpublished(3)]
+#[case::dependency_batch_preserves_survivor(4)]
 #[tokio::test]
 async fn mixed_segment_stages_verified_survivors(#[case] case: u8) {
     let scope = scope();
@@ -42,10 +47,19 @@ async fn mixed_segment_stages_verified_survivors(#[case] case: u8) {
         .unwrap();
     survivor.payload = json!({"multi_block": "s".repeat(2 * BLOCK_BYTES as usize)});
     let selection = SegmentRewriteSelection::new([identity(&target)]).unwrap();
-    let (store, source) = fixture(vec![target.clone(), survivor.clone()], scope)
-        .await
-        .unwrap();
+    let records = vec![target.clone(), survivor.clone()];
+    let (store, source) = if case == 4 {
+        let (store, identity) = staging_store().await;
+        let source = ArchiveLayout::DependencyBatch
+            .stage(&store, identity, scope, records)
+            .await;
+        (store, source)
+    } else {
+        fixture(records, scope).await.unwrap()
+    };
     let reference = store.publish(source.proof()).await.unwrap();
+    let reference: ArtifactReference =
+        serde_json::from_slice(&serde_json::to_vec(&reference).unwrap()).unwrap();
     let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
     let retained = RetainedHistorySegment::open(&store, &reference, &mut budget)
         .await
@@ -61,6 +75,7 @@ async fn mixed_segment_stages_verified_survivors(#[case] case: u8) {
         .await
         .unwrap();
     let segment = output.segment();
+    assert_eq!(segment.proof().manifest().block_bytes(), BLOCK_BYTES);
     match case {
         0 => assert_eq!(
             segment
@@ -69,7 +84,7 @@ async fn mixed_segment_stages_verified_survivors(#[case] case: u8) {
                 .unwrap(),
             None
         ),
-        1 => assert_eq!(
+        1 | 4 => assert_eq!(
             segment
                 .exact(&store, resource, survivor.interval.version, &mut budget)
                 .await
@@ -386,7 +401,14 @@ fn profile_class(object: usize) -> usize {
 #[tokio::test]
 #[ignore = "archive-exact-v1 local subset-rewrite traffic diagnostic"]
 async fn one_percent_subset_rewrite_traffic(#[case] versions: usize) {
-    measure_subset_rewrite(&MemoryStorage::new(), versions, "memory").await;
+    measure_subset_rewrite(
+        &MemoryStorage::new(),
+        None,
+        versions,
+        ArchiveLayout::Default,
+        rand::random(),
+    )
+    .await;
 }
 
 #[cfg(unix)]
@@ -396,31 +418,145 @@ async fn one_percent_subset_rewrite_traffic(#[case] versions: usize) {
 #[tokio::test]
 #[ignore = "archive-exact-v1 durable filesystem subset-rewrite traffic diagnostic"]
 async fn filesystem_subset_rewrite_traffic(#[case] versions: usize) {
+    measure_filesystem_rewrite(versions, ArchiveLayout::Default, rand::random()).await;
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::ten_thousand(10_000)]
+#[case::hundred_thousand(100_000)]
+#[tokio::test]
+#[ignore = "paired archive-exact-v1 filesystem subset-rewrite diagnostic"]
+async fn filesystem_dependency_rewrite_traffic(#[case] versions: usize) {
+    for layout in [ArchiveLayout::Default, ArchiveLayout::DependencyBatch] {
+        measure_filesystem_rewrite(versions, layout, 514).await;
+    }
+}
+
+#[cfg(unix)]
+async fn measure_filesystem_rewrite(versions: usize, layout: ArchiveLayout, seed: u64) {
     let root = owned::PrivateRoot::new();
     let store = hubuum_artifacts::FilesystemArtifactStore::open(&root)
         .await
         .unwrap();
-    measure_subset_rewrite(&store, versions, "filesystem").await;
+    measure_subset_rewrite(&store, Some(root.as_ref()), versions, layout, seed).await;
 }
 
-async fn measure_subset_rewrite(store: &dyn ArtifactStore, versions: usize, backend: &str) {
+fn regular_files(root: &Path) -> usize {
+    std::fs::read_dir(root)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                regular_files(&entry.path())
+            } else {
+                assert!(kind.is_file());
+                1
+            }
+        })
+        .sum()
+}
+
+// Partition the offline input before staging. Leave room for the entire
+// permitted v3 index so block sizes or index compression cannot change the cut.
+fn source_batches<'a>(
+    scope: &SegmentScope,
+    layout: ArchiveLayout,
+    mut remaining: &'a [usize],
+    make_record: impl Fn(usize) -> SegmentRecord,
+) -> impl Iterator<Item = (&'a [usize], Vec<SegmentRecord>)> {
+    let (limit, bytes) = match layout {
+        ArchiveLayout::Default => (MAX_RECORDS, SEGMENT_BYTES),
+        ArchiveLayout::DependencyBatch => (HISTORY_ARCHIVE_BATCH_ROWS, HISTORY_ARCHIVE_BATCH_BYTES),
+        ArchiveLayout::SingleBlock => panic!("single-block probes do not support rewrite batching"),
+    };
+    let format = SegmentFormat::CompressedIndex;
+    let overhead =
+        segment_header(scope, format).unwrap().len() + format.max_index_bytes() + MARKER_BYTES;
+    std::iter::from_fn(move || {
+        if remaining.is_empty() {
+            return None;
+        }
+        let mut frames = ByteLimit::new(bytes - overhead).start();
+        let mut rows = Vec::new();
+        for &ordinal in remaining.iter().take(limit) {
+            let row = make_record(ordinal);
+            let encoded = encode(&row, ROW_BYTES - 4).unwrap();
+            if frames.consume(encoded.len() + 4).is_err() {
+                break;
+            }
+            rows.push(row);
+        }
+        assert!(!rows.is_empty(), "one valid row must fit a fresh segment");
+        let (selected, rest) = remaining.split_at(rows.len());
+        remaining = rest;
+        Some((selected, rows))
+    })
+}
+
+#[test]
+fn dependency_source_resumes_at_the_first_deferred_frame() {
+    let scope = scope();
+    let ordinals = [0, 1, 2, 3];
+    let groups: Vec<_> = source_batches(&scope, ArchiveLayout::DependencyBatch, &ordinals, |i| {
+        let mut row = record(scope.clone(), ResourceIdentity::generate(), 0, 1);
+        // Four frames fit 16 MiB alone, but leave no room for a full v3 index.
+        row.payload = json!({"ordinal": i, "value": "x".repeat(15 * 1024 * 1024 / 4)});
+        row
+    })
+    .map(|(indices, rows)| {
+        assert!(
+            rows.iter()
+                .zip(indices)
+                .all(|(row, &i)| row.payload()["ordinal"] == i)
+        );
+        indices
+    })
+    .collect();
+    assert_eq!(groups, [&ordinals[..3], &ordinals[3..]]);
+}
+
+async fn measure_subset_rewrite(
+    store: &dyn ArtifactStore,
+    root: Option<&Path>,
+    versions: usize,
+    layout: ArchiveLayout,
+    seed: u64,
+) {
+    let backend = if root.is_some() {
+        "filesystem"
+    } else {
+        "memory"
+    };
     let destination =
         Destination::new(DestinationId::generate(), "history-subset-rewrite").unwrap();
     store.register_destination(&destination).await.unwrap();
-    let objects: Vec<_> = (0..10_000).map(|_| ResourceIdentity::generate()).collect();
+    let registered_files = root.map(regular_files).unwrap_or_default();
+    // Generate logical identities before partitioning. The two layouts must
+    // carry identical version prefixes, intervals, payloads and selections.
+    let mut rng = StdRng::seed_from_u64(seed);
+    let mut uuid = || {
+        Builder::from_random_bytes(rng.random())
+            .into_uuid()
+            .into_bytes()
+    };
+    let objects: Vec<_> = (0..10_000)
+        .map(|_| ResourceIdentity::from_bytes(uuid()).unwrap())
+        .collect();
+    let ids: Vec<_> = (0..versions)
+        .map(|ordinal| {
+            StorageRecordIdentity::new(
+                objects[ordinal % objects.len()],
+                VersionIdentity::from_bytes(uuid()).unwrap(),
+            )
+        })
+        .collect();
     // Rotate targets across classes and both payload sizes. All touched sources
     // see the same complete batch, including versions in other collections.
     let targets_by_ordinal: BTreeMap<_, _> = (0..versions)
         .filter(|ordinal| ordinal % 100 == (ordinal / 100) % 100)
-        .map(|ordinal| {
-            (
-                ordinal,
-                StorageRecordIdentity::new(
-                    objects[ordinal % objects.len()],
-                    VersionIdentity::generate(),
-                ),
-            )
-        })
+        .map(|ordinal| (ordinal, ids[ordinal]))
         .collect();
     let batch = SegmentRewriteSelection::new(targets_by_ordinal.values().copied()).unwrap();
     let mut collections: Vec<Vec<usize>> = vec![Vec::new(); 32];
@@ -432,6 +568,8 @@ async fn measure_subset_rewrite(store: &dyn ArtifactStore, versions: usize, back
     let mut touched = 0;
     let mut removed = 0;
     let mut total_segments = 0;
+    let mut source_stored_bytes = 0;
+    let mut unaffected_read_bytes = 0;
     struct Input<'a> {
         collection: usize,
         part: usize,
@@ -444,50 +582,59 @@ async fn measure_subset_rewrite(store: &dyn ArtifactStore, versions: usize, back
     let mut inputs = Vec::new();
     let mut admission = batch.start_admission();
     for (collection, ordinals) in collections.iter().enumerate() {
-        let scope = scope();
-        for (part, ordinals) in ordinals.chunks(MAX_RECORDS).enumerate() {
+        let scope = SegmentScope::new(
+            StorageBackupHistorySection::ObjectHistory,
+            ResourceIdentity::from_bytes(uuid()).unwrap(),
+        );
+        let batches = source_batches(&scope, layout, ordinals, |ordinal| {
+            let object = ordinal % objects.len();
+            let revision = (ordinal / objects.len()) as i64;
+            let size = if (object + 1).is_multiple_of(100) {
+                64 * 1024
+            } else {
+                256
+            };
+            SegmentRecord::new(
+                scope.clone(),
+                VersionInterval::new(
+                    objects[object],
+                    ids[ordinal].version(),
+                    at(revision),
+                    at(revision + 1),
+                )
+                .unwrap(),
+                json!({"class": profile_class(object), "object": object, "revision": revision, "data": "a".repeat(size)}),
+            )
+        });
+        for (part, (ordinals, rows)) in batches.enumerate() {
             total_segments += 1;
-            let rows: Vec<_> = ordinals
-                .iter()
-                .map(|&ordinal| {
-                    let object = ordinal % objects.len();
-                    let revision = (ordinal / objects.len()) as i64;
-                    let mut row = record(scope.clone(), objects[object], revision, revision + 1);
-                    if let Some(target) = targets_by_ordinal.get(&ordinal) {
-                        row.interval.version = target.version();
-                    }
-                    let size = if (object + 1).is_multiple_of(100) {
-                        64 * 1024
-                    } else {
-                        256
-                    };
-                    row.payload =
-                        json!({"class": profile_class(object), "object": object, "revision": revision, "data": "a".repeat(size)});
-                    row
-                })
-                .collect();
             let targets: Vec<_> = ordinals
                 .iter()
                 .filter_map(|ordinal| targets_by_ordinal.get(ordinal).copied())
                 .collect();
-            if targets.is_empty() {
-                continue;
-            }
-            touched += 1;
-            removed += targets.len();
-            let source = HistorySegment::stage(
-                store,
-                ArtifactIdentity::new(destination.id()),
-                scope.clone(),
-                rows.clone(),
-            )
-            .await
-            .unwrap();
+            let identity = ArtifactIdentity::new(destination.id());
+            let source = layout
+                .stage(store, identity, scope.clone(), rows.clone())
+                .await;
+            let manifest = source.proof().manifest();
+            source_stored_bytes += manifest.stored_bytes();
             let reference = store.publish(source.proof()).await.unwrap();
             let mut source_read = ByteLimit::new(2 * SEGMENT_BYTES).start();
             let retained = RetainedHistorySegment::open(store, &reference, &mut source_read)
                 .await
                 .unwrap();
+            // Smaller batches can leave entire segments outside the selection.
+            // Their dependency checks still consume provider reads.
+            if targets.is_empty() {
+                retained
+                    .verify_unaffected_by_rewrite(store, &batch, &mut source_read)
+                    .await
+                    .unwrap();
+                unaffected_read_bytes += source_read.used() as u64;
+                continue;
+            }
+            touched += 1;
+            removed += targets.len();
             admission = admission
                 .include(&retained, targets.iter().copied())
                 .unwrap();
@@ -503,6 +650,13 @@ async fn measure_subset_rewrite(store: &dyn ArtifactStore, versions: usize, back
         }
     }
     let admitted = admission.finish().unwrap();
+    let published_files = root.map(regular_files).unwrap_or_default();
+    let mut source_open_bytes = 0;
+    let mut source_frame_scan_bytes = 0;
+    let mut destination_written_bytes = 0;
+    let mut destination_verification_bytes = 0;
+    let mut max_source_plus_destination_bytes = 0;
+    let mut touched_rows = 0;
     for Input {
         collection,
         part,
@@ -527,17 +681,26 @@ async fn measure_subset_rewrite(store: &dyn ArtifactStore, versions: usize, back
             .unwrap();
         let replacement = output.segment();
         let manifest = replacement.proof().manifest();
-        let written = manifest.byte_size() + manifest.encoded_len() as u64;
-        assert!(source_read.used() as u64 + written <= 2 * SEGMENT_BYTES as u64);
+        assert_eq!(manifest.block_bytes(), BLOCK_BYTES);
+        let written = manifest.stored_bytes();
+        let combined = source_read.used() as u64 + written;
+        assert!(combined <= 2 * SEGMENT_BYTES as u64);
         assert_eq!(replacement.record_count() + targets.len(), rows.len());
+        touched_rows += rows.len();
+        source_open_bytes += open_bytes as u64;
+        source_frame_scan_bytes += (source_read.used() - open_bytes) as u64;
+        destination_written_bytes += written;
+        destination_verification_bytes += output.verification_bytes();
+        max_source_plus_destination_bytes = max_source_plus_destination_bytes.max(combined);
         println!(
             "SUBSET_REWRITE_SEGMENT {}",
             json!({
-                "backend": backend, "versions": versions, "collection": collection, "part": part, "rows": rows.len(),
+                "backend": backend, "versions": versions, "layout": layout.label(), "seed": seed,
+                "collection": collection, "part": part, "rows": rows.len(),
                 "removed": targets.len(), "source_open_bytes": open_bytes,
                 "source_frame_scan_bytes": source_read.used() - open_bytes,
                 "destination_written_bytes": written, "destination_verification_bytes": output.verification_bytes(),
-                "source_plus_destination_bytes": source_read.used() as u64 + written,
+                "source_plus_destination_bytes": combined,
             })
         );
         // Verify the published replacement independently of the counted rewrite.
@@ -566,8 +729,23 @@ async fn measure_subset_rewrite(store: &dyn ArtifactStore, versions: usize, back
         }
     }
     assert_eq!(removed, versions / 100);
+    let source_files = root.map(|_| published_files - registered_files);
+    let replacement_files = root.map(|path| regular_files(path) - published_files);
+    let source_plus_destination_bytes =
+        source_open_bytes + source_frame_scan_bytes + destination_written_bytes;
     println!(
         "SUBSET_REWRITE_TOTAL {}",
-        json!({"backend":backend, "versions":versions, "segments":total_segments, "touched":touched, "removed":removed})
+        json!({
+            "backend": backend, "versions": versions, "layout": layout.label(), "seed": seed,
+            "segments": total_segments, "touched": touched, "rows": touched_rows, "removed": removed,
+            "source_block_bytes": layout.block_bytes(), "destination_block_bytes": BLOCK_BYTES,
+            "source_files": source_files, "replacement_files": replacement_files,
+            "source_stored_bytes": source_stored_bytes, "source_open_bytes": source_open_bytes,
+            "source_frame_scan_bytes": source_frame_scan_bytes, "unaffected_read_bytes": unaffected_read_bytes,
+            "destination_written_bytes": destination_written_bytes, "destination_verification_bytes": destination_verification_bytes,
+            "source_plus_destination_bytes": source_plus_destination_bytes,
+            "max_source_plus_destination_bytes": max_source_plus_destination_bytes,
+            "total_provider_bytes": source_plus_destination_bytes + destination_verification_bytes + unaffected_read_bytes,
+        })
     );
 }

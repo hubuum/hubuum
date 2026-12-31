@@ -354,6 +354,30 @@ impl PostgresRuntime {
         self.with_transaction_context(operation, context).await
     }
 
+    pub(crate) async fn with_history_archive_snapshot<F, R, E>(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+        operation: F,
+    ) -> Result<R, PostgresStorageError>
+    where
+        F: for<'connection> AsyncFnOnce(&'connection mut PostgresConnection) -> Result<R, E>
+            + for<'connection> SendAsyncFn<
+                &'connection mut PostgresConnection,
+                Result<R, E>,
+                Fut: Send,
+            > + Send,
+        R: Send,
+        E: Send,
+        PostgresStorageError: From<E>,
+    {
+        ensure_no_storage_callback()?;
+        permit.validate_scope(&current_execution_scope())?;
+        let mut context = TransactionLocalContext::read_only();
+        context.history_mode = HistoryEntryMode::Archive;
+        context.archive_producer = Some(permit.producer().clone());
+        self.with_snapshot_context(operation, context).await
+    }
+
     pub(crate) async fn with_history_archive_claim_transaction<F, R, E>(
         &self,
         permit: &HistoryArchiveExecutionPermit,

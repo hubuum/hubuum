@@ -340,3 +340,32 @@ fn replay_access_error(error: ApiError) -> ApiError {
         other => other,
     }
 }
+
+#[test]
+fn accepted_example_links_to_the_original_task_and_result() {
+    use crate::{api::locations, models::task::TaskLinks};
+    use actix_web::http::StatusCode;
+    use serde_json::json;
+
+    let reference = ArchiveTaskReference {
+        id: TaskId::new(34).unwrap(),
+        identity: serde_json::from_value(
+            ARCHIVE_EXAMPLES["documents"]["complete_row"]["capture_id"].clone(),
+        )
+        .unwrap(),
+    };
+    let location = locations::task(reference.id().id()).unwrap();
+    let output = TaskLinks::archive_output(reference.identity());
+    assert_eq!(
+        ARCHIVE_EXAMPLES["accepted"],
+        json!({
+            "status": StatusCode::ACCEPTED.as_u16(),
+            "headers": {
+                "location": location.as_str(),
+                "link": format!("<{output}>; rel=\"related\""),
+                "cache-control": "no-store"
+            },
+            "body": reference
+        })
+    );
+}

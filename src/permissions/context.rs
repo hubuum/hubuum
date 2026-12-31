@@ -440,6 +440,13 @@ impl AppContext {
             .unwrap_or(self.permissions.as_ref())
     }
 
+    /// Use one selected policy for the external decision and its storage checks.
+    pub(crate) fn permission_snapshot(&self) -> Arc<dyn PermissionBackend> {
+        self.request_permissions
+            .clone()
+            .unwrap_or_else(|| self.permissions.snapshot())
+    }
+
     pub(crate) fn current_permission_backend_kind(&self) -> &'static str {
         self.permissions.kind()
     }

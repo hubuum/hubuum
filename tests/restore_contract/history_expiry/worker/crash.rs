@@ -1,0 +1,411 @@
+//! Process death on either side of the first committed removal.
+use super::*;
+use diesel::sql_types::{BigInt, Integer, Text};
+use hubuum::errors::ApiError;
+use hubuum_storage_postgres::PostgresStorageError;
+use hubuum_storage_postgres::test_support::{
+    database_role_tests_enabled, integration_test_database_roles,
+};
+use serde::{Deserialize, Serialize};
+use std::os::unix::process::ExitStatusExt;
+use std::process::Stdio;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::time::sleep;
+
+const PAUSED: &str = "expiry-paused ";
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+enum StopAfter {
+    SignedManifest,
+    FirstRemoval,
+}
+
+#[tokio::test]
+#[ignore = "subprocess fixture for PostgreSQL history expiry crash recovery"]
+async fn pause_history_worker() {
+    let (key, stop): (HistoryPolicyKey, StopAfter) =
+        serde_json::from_str(&std::env::var("HUBUUM_TEST_EXPIRY_CRASH").unwrap()).unwrap();
+    let pool = postgres_test_pool_with_timeout(
+        &runtime_database_url(),
+        2,
+        DEFAULT_DB_STATEMENT_TIMEOUT_MS,
+    );
+    let worker = PostgresStorage::unobserved(pool.clone());
+    let directory = Path::new("repository");
+    let key_file = Path::new("key");
+    RestoreContractFixture::with_isolated_history_worker(
+        &pool,
+        directory,
+        key_file,
+        async |scope| {
+            let (task, policy) = submit_periodic(&worker, key, &scope).await;
+            let (lease, batch) = admit_periodic(&worker, &scope, task, policy).await;
+            let protection = history_replay_fixture_protection(&pool, directory, key_file)
+                .await
+                .unwrap();
+            if matches!(stop, StopAfter::FirstRemoval) {
+                worker
+                    .run_in_scope(
+                        scope,
+                        worker.process_history_expiry_task(
+                            HistoryExpiryTaskRequest::new(lease, None).with_protection(protection),
+                        ),
+                    )
+                    .await
+                    .unwrap();
+            }
+            // Keep the runtime lock and claim live. No next checkpoint, finalization
+            // or registration cleanup can occur before the parent kills this process.
+            println!("\n{PAUSED}{}", json!([batch, task]));
+            std::future::pending::<()>().await;
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[derive(diesel::QueryableByName)]
+struct Ownership {
+    #[diesel(sql_type = BigInt)]
+    runtimes: i64,
+    #[diesel(sql_type = BigInt)]
+    claims: i64,
+}
+
+async fn ownership(pool: &PostgresPool, task: TaskId) -> (i64, i64) {
+    with_transaction(pool, async |connection| {
+        if database_role_tests_enabled() {
+            diesel::sql_query("SELECT set_config('role',$1,true)")
+                .bind::<Text, _>(integration_test_database_roles().owner().as_str())
+                .execute(connection).await?;
+        }
+        let row = diesel::sql_query(
+            "SELECT (SELECT count(*) FROM hubuum_control.runtime_registrations) AS runtimes,
+                    (SELECT count(*) FROM hubuum_control.task_execution_claims WHERE task_id=$1) AS claims",
+        )
+        .bind::<Integer, _>(task.id())
+        .get_result::<Ownership>(connection)
+        .await?;
+        Ok::<_, PostgresStorageError>((row.runtimes, row.claims))
+    })
+    .await
+    .unwrap()
+}
+
+async fn crash_worker(
+    signed: &SignedRestore<'_>,
+    key: HistoryPolicyKey,
+    stop: StopAfter,
+) -> (Uuid, TaskId) {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "restore_contract::history_expiry::worker::crash::pause_history_worker",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(
+            "HUBUUM_TEST_EXPIRY_CRASH",
+            serde_json::to_string(&(key, stop)).unwrap(),
+        )
+        .current_dir(signed.repository.parent().unwrap())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let paused = timeout(Duration::from_secs(60), async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Some(record) = line.strip_prefix(PAUSED) {
+                return serde_json::from_str(record).ok();
+            }
+        }
+        None
+    })
+    .await;
+    let live = if matches!(paused, Ok(Some(_))) {
+        timeout(
+            Duration::from_secs(15),
+            signed
+                .fixture
+                .recover_without_replay(signed.repository, signed.key_file),
+        )
+        .await
+        .ok()
+    } else {
+        None
+    };
+    if child.try_wait().unwrap().is_none() {
+        child.kill().await.unwrap();
+    }
+    let paused = paused
+        .expect("worker timed out")
+        .expect("worker exited before reaching its crash point");
+    assert_eq!(child.wait().await.unwrap().signal(), Some(libc::SIGKILL));
+    assert!(
+        matches!(live, Some(Err(ApiError::ServiceUnavailable(ref reason))) if reason.contains("Runtime isolation is busy")),
+        "offline recovery must exclude a live worker: {live:?}"
+    );
+    paused
+}
+
+async fn assert_member_audit(worker: &PostgresStorage, intent: &HistoryExpiryIntent) {
+    let journal = HistoryExpiryJournal::new(vec![intent.clone()]).unwrap();
+    let facts = journal
+        .audit_events_since(&HistoryExpiryJournal::default())
+        .unwrap();
+    assert_eq!(facts.len(), 2 + intent.removals().len());
+    with_worker(worker, async |scope| {
+        with_publication(
+            worker,
+            &scope,
+            HistoryPublicationKind::HttpResponse,
+            async {
+                for member in intent.manifest().members() {
+                    let target = member.target();
+                    let expected: BTreeSet<_> = facts
+                        .iter()
+                        .filter_map(|fact| {
+                            let id = fact.event_id().as_uuid();
+                            journal
+                                .audit_membership(id)
+                                .unwrap()
+                                .targets()
+                                .contains(&target)
+                                .then(|| (id, fact.occurred_at().unwrap()))
+                        })
+                        .collect();
+                    let query = StorageAuditEventListQuery::new(
+                        Vec::new(),
+                        true,
+                        StorageAuditEventFilters::new()
+                            .member(Some(LifecycleAuditMemberFilter::Exact(target))),
+                        QueryOptions::empty(),
+                    );
+                    let (rows, count) = worker.list_audit_events(query).await.unwrap().into_parts();
+                    assert_eq!(count, Some(expected.len() as i64));
+                    assert_eq!(
+                        rows.iter()
+                            .map(|row| {
+                                let fact = row.as_parts().0;
+                                (fact.event_id(), fact.occurred_at())
+                            })
+                            .collect::<BTreeSet<_>>(),
+                        expected
+                    );
+                }
+            },
+        )
+        .await;
+    })
+    .await;
+}
+
+#[rstest]
+#[case::signed_manifest(StopAfter::SignedManifest)]
+#[case::first_removal(StopAfter::FirstRemoval)]
+#[tokio::test]
+async fn signed_recovery_reconciles_a_killed_history_worker_before_replay(#[case] stop: StopAfter) {
+    with_signed_restore(StorageBackendKind::Postgres, async |signed, admitted| {
+        verify_crash_recovery(signed, admitted, stop).await;
+    })
+    .await;
+}
+
+async fn verify_crash_recovery(
+    signed: SignedRestore<'_>,
+    admitted: &mut Option<AdmittedBackup>,
+    stop: StopAfter,
+) {
+    let SignedRestore {
+        fixture,
+        pool,
+        repository,
+        key_file,
+        trace,
+    } = signed;
+    let storage = fixture.storage();
+    let worker = PostgresStorage::unobserved(postgres_test_pool_with_timeout(
+        &runtime_database_url(),
+        2,
+        DEFAULT_DB_STATEMENT_TIMEOUT_MS,
+    ));
+    let (key, closed) = expiry_source(fixture).await;
+    let backup = fixture.capture(true).await.unwrap();
+    let mut survivors = FamilyImage::read(backup.clone(), Family::Collection);
+    survivors.remove_expected(&closed);
+    let previous = storage.read_application_control().await.unwrap();
+    let before_recovery = AssertUnwindSafe(async {
+        let (batch, task) = crash_worker(&signed, key, stop).await;
+        assert_eq!(ownership(pool, task).await, (1, 1));
+        let crashed = storage.capture_history_lifecycle().await.unwrap();
+        let partial = crashed
+            .control()
+            .authority()
+            .expiry()
+            .intent(batch)
+            .unwrap();
+
+        assert_member_audit(&worker, partial).await;
+
+        // A new hold can arrive after admission. Productive release is itself
+        // fenced during quarantine, so use PostgreSQL's clock for both boundaries.
+        let until = with_worker(&worker, async |scope| {
+            let current = worker.capture_history_lifecycle().await.unwrap();
+            let until = current.observed_at() + chrono::Duration::seconds(10);
+            let hold = HistoryRetentionHold::new(
+                Uuid::new_v4(),
+                key,
+                current.observed_at(),
+                Some(until),
+                PrincipalIdentity::generate(),
+            )
+            .unwrap();
+            let change = current
+                .control()
+                .create_hold(hold, current.fence())
+                .unwrap();
+            worker
+                .run_in_scope(scope, worker.commit_history_lifecycle(change))
+                .await
+                .unwrap();
+            until
+        })
+        .await;
+        (task, partial.clone(), until)
+    })
+    .catch_unwind()
+    .await;
+
+    // A failed subprocess can still have left a registration and an admitted
+    // batch. Reconcile unconditionally and give fixture teardown the exact image.
+    // Do not publish the crashed database over its signed predecessor first.
+    let recovery = fixture.recover_without_replay(repository, key_file).await;
+    let (task, partial, until) = match before_recovery {
+        Ok(facts) => facts,
+        Err(panic) => {
+            if let Ok(snapshot) = storage.capture_history_lifecycle().await
+                && let Some(intent) = snapshot
+                    .control()
+                    .authority()
+                    .expiry()
+                    .intents()
+                    .iter()
+                    .find(|intent| intent.manifest().key() == key)
+            {
+                *admitted = Some(AdmittedBackup {
+                    batch: intent.identity(),
+                    backup,
+                });
+            }
+            resume_unwind(panic)
+        }
+    };
+    let batch = partial.identity();
+    *admitted = Some(AdmittedBackup {
+        batch,
+        backup: backup.clone(),
+    });
+    recovery.unwrap();
+    assert_eq!(ownership(pool, task).await, (0, 0));
+    let quarantined = storage.read_application_control().await.unwrap();
+    assert_ne!(
+        quarantined.fence().incarnation(),
+        previous.fence().incarnation()
+    );
+    assert!(!quarantined.is_released_for(&storage.read_deletion_control().await.unwrap()));
+    assert_eq!(partial.manifest().members().len(), closed.len());
+    let removed = match (stop, partial.removals()) {
+        (StopAfter::SignedManifest, []) => None,
+        (StopAfter::FirstRemoval, [first]) => Some(first.target()),
+        _ => panic!("unexpected removal receipts at {stop:?}"),
+    };
+    let blocked = fixture
+        .reapply_recovered_control(repository, key_file)
+        .await
+        .unwrap_err();
+    assert!(
+        blocked
+            .to_string()
+            .contains("Current policy, hold or dependency blocks history removal"),
+        "{blocked}"
+    );
+    assert_eq!(
+        storage.read_application_control().await.unwrap(),
+        quarantined
+    );
+    let held = storage.capture_history_lifecycle().await.unwrap();
+    assert_eq!(
+        held.control().authority().expiry().intent(batch),
+        Some(&partial)
+    );
+    let mut observer = pool.get().await.unwrap();
+    for &target in &closed {
+        assert_eq!(
+            race::copy_present(&mut observer, Family::Collection, target).await,
+            Some(target) != removed
+        );
+    }
+    timeout(Duration::from_secs(30), async {
+        while storage
+            .capture_history_lifecycle()
+            .await
+            .unwrap()
+            .observed_at()
+            < until
+        {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("database clock did not reach the hold expiry");
+
+    trace.operations.lock().unwrap().clear();
+    fixture
+        .reapply_recovered_control(repository, key_file)
+        .await
+        .unwrap();
+    trace.assert_captures(closed.len(), partial.removals().len());
+    let complete = storage.capture_history_lifecycle().await.unwrap();
+    let intent = complete
+        .control()
+        .authority()
+        .expiry()
+        .intent(batch)
+        .unwrap();
+    assert_eq!(intent.manifest(), partial.manifest());
+    assert!(intent.is_complete());
+    for receipt in partial.removals() {
+        assert!(intent.removals().contains(receipt));
+    }
+    assert!(
+        storage
+            .read_application_control()
+            .await
+            .unwrap()
+            .is_released_for(&storage.read_deletion_control().await.unwrap())
+    );
+    assert_eq!(
+        FamilyImage::read(fixture.capture(true).await.unwrap(), Family::Collection),
+        survivors
+    );
+    assert_member_audit(&worker, intent).await;
+
+    // A full image brings all closed copies back. Physical replay must remove
+    // them again without replacing any original receipt or audit clock.
+    fixture
+        .restore_with_recovery(backup, repository, key_file)
+        .await
+        .unwrap();
+    let replayed = storage.capture_history_lifecycle().await.unwrap();
+    assert_eq!(
+        replayed.control().authority().expiry().intent(batch),
+        Some(intent)
+    );
+    assert_eq!(
+        FamilyImage::read(fixture.capture(true).await.unwrap(), Family::Collection),
+        survivors
+    );
+    assert_member_audit(&worker, intent).await;
+}

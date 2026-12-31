@@ -9,6 +9,13 @@ pub(super) use version_key::{KeyWidth, VersionKey};
 
 const ENTRY_BYTES: usize = 64;
 
+/// A durable owner may need to reproduce an existing manifest byte for byte.
+#[derive(Clone, Copy)]
+pub(super) enum IndexPolicy {
+    Fresh,
+    Replay,
+}
+
 pub(super) struct IndexedEntry {
     pub(super) resource: ResourceIdentity,
     pub(super) version: VersionKey,
@@ -80,11 +87,15 @@ impl SegmentFormat {
         }
     }
 
-    pub(super) fn encode_index(self, entries: &[Entry]) -> ArtifactResult<Vec<u8>> {
+    pub(super) fn encode_index(
+        self,
+        entries: &[Entry],
+        policy: IndexPolicy,
+    ) -> ArtifactResult<Vec<u8>> {
         match self {
             Self::Json => super::encode(&entries, super::INDEX_BYTES),
             Self::Compact => Ok(encode_rows(entries, KeyWidth::Full)),
-            Self::CompressedIndex => encode_compressed(entries),
+            Self::CompressedIndex => encode_compressed(entries, policy),
         }
     }
 
@@ -139,7 +150,7 @@ fn encode_rows(entries: &[Entry], width: KeyWidth) -> Vec<u8> {
     index
 }
 
-pub(super) fn encode_compressed(entries: &[Entry]) -> ArtifactResult<Vec<u8>> {
+fn encode_compressed(entries: &[Entry], policy: IndexPolicy) -> ArtifactResult<Vec<u8>> {
     let width = KeyWidth::for_entries(entries);
     let index = encode_rows(entries, width);
     // Store one column per byte position. Adjacent timestamps and frame
@@ -155,7 +166,7 @@ pub(super) fn encode_compressed(entries: &[Entry]) -> ArtifactResult<Vec<u8>> {
             previous = current;
         }
     }
-    let frame = compressed::encode(&columns)?;
+    let frame = compressed::encode(&columns, policy)?;
     let mut encoded = Vec::with_capacity(1 + frame.len());
     encoded.push(width as u8);
     encoded.extend_from_slice(&frame);

@@ -49,6 +49,10 @@ after each archive response. On supported listeners, budget one additional
 socket descriptor per connection for this check. Windows listeners and multiplexed connections currently
 report these modes as unsupported.
 
+See the [archive result contract](lifecycle_archive_contract.md) for shared
+request and response examples, the distinction between an empty answer and
+incomplete coverage, and the checks required before displaying a result.
+
 ## Archive request audit events
 
 A caller with `ReadAudit` on the original collection can filter
@@ -306,11 +310,120 @@ expiry and temporary-copy expiry. Polling spends no read budget, even after
 the source becomes readable.
 
 Pending, missing, corrupt and expired temporary copies have distinct internal
-outcomes. Once every attached block is readable, the service reserves 16 MiB
+outcomes. Once every attached block is readable, an independent read reserves 16 MiB
 from the capture's 64-MiB cumulative read budget and reads the pinned segment.
 It verifies the archive identity, interval and payload and repeats the authority
 and availability checks before returning a row. The earliest temporary-copy
 deadline and the capture's original expiry bound this read.
+
+## Sharing a read allowance
+
+An internal caller following a retained collection to its ancestors can
+start a group with the leaf and join each new capture to its UUID. The
+leaf owns one 64 MiB allowance. Every capture keeps its own selection,
+generation, authorization and provider subscription. A member must share
+the root's principal, application fence and history epoch. It cannot
+outlive the root, own a nested group or change groups on retry.
+
+Before segment I/O, each grouped read reserves 8 MiB and enforces the
+same limit on actual work. The direct enrollment fixture separately
+reserves the full 4 MiB format ceiling before each manifest discovery.
+The ordinary 16 MiB attempt remains available to independent reads.
+Larger grouped work can stop at the smaller allowance. There is no
+automatic retry against a fresh independent budget.
+
+| Three enrolled captures | Additional reservation | Root total |
+| --- | --- | --- |
+| Discover three manifests | 3 × 4 MiB | 12 MiB |
+| Read each selection once | 3 × 8 MiB | 36 MiB |
+| Resume the original pins under new readers | 3 × 8 MiB | 60 MiB |
+| Attempt a further 8 MiB read | Rejected before I/O | 60 MiB |
+
+The table groups charges by operation. Discovery and execution can
+alternate. Child counters are already included in the root total.
+Reservations survive a lost reply. No refund depends on a worker proving
+that it stopped, and deleting a member cannot replenish the budget.
+Status inspection remains available without spending additional bytes.
+Withdrawing the root prevents new member charges.
+
+These controls apply to explicitly grouped, non-task collection captures.
+See the [storage contract](storage_boundary/contract.md#grouped-archive-reads)
+and [adapter upgrade](storage_adapter_sdk.md#upgrading-from-019-to-020).
+
+## Checking a collection path before access
+
+An internal caller can pass the prepared leaf and its prepared ancestors
+to `HistoryArchivePath::access`. Keep the results opaque until this call.
+The leaf must own the read allowance. Supply parents in order and stop
+before the built-in root. The root's durable identity proves where the
+path ends. The service never returns a root row.
+
+For an exact version, every parent lookup uses the time the leaf version
+became valid. For an as-of lookup, every parent uses the requested instant.
+Each historical row must name the next collection by both numeric ID and
+captured UUID. Moving a segment leaves the original selection and catalog
+generation intact. Current parent relationships cannot fill gaps.
+
+The service checks the token scope and submits every live and historical
+collection name to the configured permission backend in one batch. It
+then checks the whole path in one storage snapshot. The caller's identity
+and groups, collection identities and names, root boundary and every
+reader must still match. For local policy the snapshot also verifies
+administrator membership or read access to every collection.
+
+All readers must share the same API request binding, if present.
+After authorization, a mixed group returns no rows or metadata without
+opening the final snapshot. Reusing a capture ID fails validation.
+
+For example, if a reader is withdrawn while the policy backend answers,
+the snapshot rejects the entire path. A withdrawal committed after the
+snapshot begins takes effect on the next check. The service checks all
+deadlines again before releasing any rows.
+
+| Condition | Result |
+| --- | --- |
+| Every link is verified and authorized | The full path in leaf-first order |
+| A parent is absent, out of order, from another group or selected at another instant | `DependencyIncomplete` with no rows or pin metadata |
+| A read exhausts its allowance or the encoded rows exceed 16 MiB | `BudgetLimited` with no rows or pin metadata |
+| A grant is denied, a reader is withdrawn or a name changes during policy evaluation | Access fails for the whole path |
+
+At most eight selections can fit the 64 MiB allowance at 8 MiB per
+attempt, even without discovery. The service rejects longer input.
+The snapshot spends no read allowance and holds no transaction open
+during external policy evaluation or artifact access. External policy can
+change independently. Public archive tasks still select one collection.
+For explicit version references, use the separate operation below.
+
+## Checking version dependencies
+
+An archive descriptor can name other versions by UUID. For example, a
+collection version can refer to a second version that requires a third.
+The caller supplies all three prepared reads from the same group to
+`HistoryArchiveDependencies::access`. The first selection can be exact or
+as-of. Every other selection must be exact, even if an as-of lookup happens
+to return the same row. This keeps an older required version from being
+replaced by a newer one at the root's timestamp.
+
+The caller must already know the collections and versions to prepare.
+The service verifies each frame against its original descriptor, then
+follows the version references from the first row. Supply each required
+version once, in any order after the first. Two references can share a
+single verified version. A missing reference, duplicate version, cycle or
+unrelated extra row gives `DependencyIncomplete` with no rows, pins or
+joint deadline. Corruption and exhausted read budgets retain their own
+outcomes. All supplied readers require authorization.
+
+Only the combined result can establish complete coverage. Reading one
+dependent frame leaves its stored coverage at `DependencyIncomplete`.
+Neither a standalone result nor a parent path can release that row.
+The combined read uses the same final storage snapshot as a collection
+path and returns rows in the supplied order. Its `available_until()` is
+the earliest participating deadline. Eight pins, 64 MiB of cumulative
+read reservations and 16 MiB of encoded rows remain the limits.
+
+This internal operation covers retained collection history. Public tasks
+still select one collection. It adds no automatic discovery, live provider
+planning or source retirement.
 
 ## PostgreSQL catalog upgrade
 
@@ -545,8 +658,8 @@ facts; those facts must pass configured authorization before overflow coverage
 is exposed. Authorization or authority failures fail the operation instead
 of exposing a coverage distinction to an inaccessible caller.
 
-This slice supports collection history with no version dependencies. Other
-families, unknown formats and dependency-bearing descriptors are explicit
+Standalone reads support collection history without version dependencies.
+Other families, unknown formats and unresolved dependencies have explicit
 incomplete outcomes. A catalog miss by itself proves nothing about completeness.
 An authorized as-of query before the canonical resource's preserved creation time
 can produce a complete empty result. Unknown exact versions and uncovered time
@@ -592,9 +705,9 @@ Settlement checks the references again before it releases ownership.
 | One captured input manifest | 5 MiB |
 | Retained captures | 1,024 and 1 GiB staging reservations per backend |
 | Expired capture cleanup during admission | At most 16 captures |
-| Segment read attempt | 16 MiB reserved before I/O |
-| Cumulative read work per capture | 64 MiB; repeated attempts retain charges |
-| Successful result | At most one bounded captured row |
+| Segment read attempt | 16 MiB independently or 8 MiB in a group, reserved before I/O |
+| Cumulative read work | 64 MiB per independent capture or shared group, including repeated attempts |
+| Successful result | One row per selection, up to eight in an internal group |
 
 Memory candidate examination is capped cumulatively at 10,000 per operation.
 PostgreSQL uses stable identity/time indexes and fetches at most two bounded
@@ -606,13 +719,27 @@ and remain unqualified. Successful manifest calls charge actual bytes after a
 preflight envelope check; failed calls charge the retained manifest ceiling.
 Fetched index/data blocks always charge their full physical size.
 
-The PostgreSQL collection fixtures met their catalog allocation allowance at
-10,000 and 100,000 versions and their read allowances for 40 exact and as-of
-lookups. Concurrent worker RSS, deployment resource accounting, and other
-history families still need qualification against the
-[lifecycle budgets](performance/lifecycle_budgets.md). The
-[measurement report](performance/history_segment_prototype.md#large-description-observations-in-postgresql)
-gives the denominators, data sizes, and remaining cases.
+The [initial PostgreSQL collection fixtures](performance/history_segment_prototype.md#large-description-observations-in-postgresql)
+met their catalog and read allowances. A [paired layout comparison](performance/history_archive_layouts.md)
+found that 16 KiB blocks reduced small reads but exceeded the metadata
+allowance for 1,000 resources with 100 versions each. Default writes keep
+64 KiB blocks. [Follow-up measurements](performance/history_archive_layouts.md#small-indexes-and-linked-collection-reads)
+include segment framing, three separately authorized collection reads,
+a cold retry and concurrent worker memory. The 100,000-version catalog
+exceeded the original inclusive allowance in four of five runs.
+The [short history comparison](performance/history_archive_budgets.md)
+also tests less compressible text. A bounded single block saved physical
+space and met the revised PostgreSQL metadata target at the cost of
+larger early reads. It remains a test option. [Cold exact retries after
+relocation](performance/history_archive_relocation.md) exceeded the
+shared-read target for the first small row in both layouts.
+The earlier sequential model left
+three independent durable allowances. [Grouped reads](#sharing-a-read-allowance)
+now share a single durable limit when selected explicitly.
+The [combined measurements](performance/history_archive_budgets.md#combined-version-dependencies)
+cover three referenced versions in one authorized group. Deployment
+resource accounting and other history families still need
+qualification against the [lifecycle budgets](performance/lifecycle_budgets.md).
 
 A published mixed segment can stage a fresh replacement from exact resource and
 version UUIDs. Before staging, the batch admits up to 1,000 selected frames

@@ -3,6 +3,7 @@ mod process;
 use super::super::super::http::{self, Api, Login, Reference};
 use super::*;
 use crate::permissions::LocalPermissionBackend;
+use crate::services::archive::ARCHIVE_EXAMPLES;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hubuum_domain::TaskId;
 use hubuum_storage_core::artifacts::{ArtifactCleanupBatch, ArtifactId};
@@ -80,6 +81,23 @@ struct ParkedArchive {
     pool: PostgresPool,
 }
 
+async fn enable_local_reader(ctx: &TestContext) {
+    http::enable_password(&ctx.storage, ctx.subject.name()).await;
+    ctx.storage
+        .apply_local_collection_grant(StorageAuthorizationGrantMutation::new(
+            StorageAuthorizationGrantKey::new(
+                ctx.fixture.collection.id(),
+                ctx.fixture.owned_group.as_ref().unwrap().id(),
+            ),
+            [StorageAuthorizationPermission::ReadCollection],
+            false,
+            EventContext::system(),
+        ))
+        .await
+        .unwrap()
+        .into_value();
+}
+
 async fn with_parked_archive(test: impl AsyncFnOnce(&TestContext, ParkedArchive)) {
     let runtime_url = crate::test_support::archive_test_runtime_database_url();
     let migration_url = crate::test_support::archive_test_migration_database_url();
@@ -91,20 +109,7 @@ async fn with_parked_archive(test: impl AsyncFnOnce(&TestContext, ParkedArchive)
     let pool = crate::test_support::postgres_test_pool(&migration_url, 2);
     with_isolated_archive_backend(StorageBackendKind::Postgres, &runtime_url, async |ctx| {
         let username = ctx.subject.name();
-        http::enable_password(&ctx.storage, username).await;
-        ctx.storage
-            .apply_local_collection_grant(StorageAuthorizationGrantMutation::new(
-                StorageAuthorizationGrantKey::new(
-                    ctx.fixture.collection.id(),
-                    ctx.fixture.owned_group.as_ref().unwrap().id(),
-                ),
-                [StorageAuthorizationPermission::ReadCollection],
-                false,
-                EventContext::system(),
-            ))
-            .await
-            .unwrap()
-            .into_value();
+        enable_local_reader(ctx).await;
         let (source, point) = published(ctx).await;
         let HistoryArchivePoint::Exact { version } = point else {
             unreachable!()
@@ -200,6 +205,12 @@ async fn reconnect(delay: TimeDelta) {
             .with_api(RuntimePhase::Read, async |api| {
                 let output = api.discover(&original, username, &reference).await;
                 assert_eq!(output.status(), StatusCode::OK);
+                for header in ["cache-control", "content-encoding", "accept-ranges"] {
+                    assert_eq!(
+                        output.headers()[header].to_str().unwrap(),
+                        ARCHIVE_EXAMPLES["download_headers"][header]
+                    );
+                }
                 for (header, expected) in [
                     ("x-hubuum-result-ready-at", publication.ready_at()),
                     ("x-hubuum-result-expires-at", publication.expires_at()),
@@ -248,6 +259,10 @@ async fn reconnect(delay: TimeDelta) {
                         crate::models::task::TaskLinks::archive_output(reference.task_identity);
                     let response = api.get(&path, &fresh).await;
                     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+                    assert_eq!(
+                        ARCHIVE_EXAMPLES["invalidation"]["result_expired"],
+                        json!({"method": "GET", "status": response.status().as_u16()})
+                    );
                 })
                 .await;
 
@@ -371,6 +386,12 @@ async fn delayed_result_rechecks_revoked_access_across_processes(#[case] revoke_
                         RevokeAt::AfterPublication => StatusCode::FORBIDDEN,
                     }
                 );
+                if revoke_at == RevokeAt::AfterPublication {
+                    assert_eq!(
+                        ARCHIVE_EXAMPLES["invalidation"]["access_revoked"],
+                        json!({"method": "GET", "status": response.status().as_u16()})
+                    );
+                }
                 assert!(response.headers().get("content-digest").is_none());
                 let body: serde_json::Value = response.json().await.unwrap();
                 assert!(body["error"].is_string());

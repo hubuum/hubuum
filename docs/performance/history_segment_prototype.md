@@ -60,7 +60,7 @@ block. A lookup miss describes only this segment, not complete query coverage.
 | --- | --- |
 | Complete segment, including index and framing | 64 MiB |
 | Encoded record, including its four-byte length | 4 MiB |
-| Artifact block | 64 KiB for new writes, retained reader ceiling 1 MiB |
+| Artifact block | 64 KiB by default, 16 KiB for opt-in dependency batches, retained reader ceiling 1 MiB |
 | Records per segment | 10,000 |
 | Encoded index | 4 MiB for v1, 640,000 bytes for v2, 1 MiB stored and 640,000 bytes decoded for v3 |
 | Scope header | 512 bytes |
@@ -774,7 +774,7 @@ end-to-end read budgets open. They grant no permission to retire a primary copy.
 ## Cold reads with dependencies
 
 The offline [#514](https://github.com/hubuum/hubuum/issues/514) diagnostic
-publishes four format-3 segments in the memory artifact store. One collection
+originally published four format-3 segments in the memory artifact store. One collection
 has 10,000 records per family. Each synthetic JSON payload contains 256 bytes
 of filler, or 64 KiB for every hundredth record. The selected relation points
 to two objects, one of each size. Both reference the same class version, which
@@ -784,7 +784,7 @@ Looking up that schema at the object's start time would return its successor.
 Each exact or as-of lookup starts with fresh readers. The diagnostic follows
 the version UUIDs from the returned records, verifies each distinct dependency
 once and compares each complete record with its original. The relation reads
-five records across four segments. Both endpoints share one open object index.
+five records across four segments in the original layout. Both endpoints share one open object index.
 The same 64 MiB read budget covers every manifest, index and verified block.
 The diagnostic compares actual traffic with both [P2 limits](lifecycle_budgets.md#performance-targets)
 using only the selected root's JSON payload as the result. Extra dependency
@@ -852,3 +852,104 @@ manifest layout are unchanged.
 95,548 bytes and the relation by 507,160 bytes. The large object's exact
 read and all three as-of reads still fit their segment traffic allowances.
 The relation's four opens alone remain 179,480 bytes over the exact limit.
+
+### Smaller dependency segments
+
+On 30 December 2026 the original reader reproduced the 20 December table in
+five fresh processes. A second series kept the same 40,000 records within
+each comparison and varied both segment size and block size. Each layout
+used the same v3 reader. The 1,000-row layouts put the two object endpoints
+in different segments. The relation now opens five artifacts, resolving
+each full version pin to its published reference before reusing a reader.
+
+The original positions (zero-based rows 5,000 and 9,999) favor the smaller
+segments because the header and index reads can also fetch the selected
+frames. The interior case moves the pins to rows 5,500 and 8,499. Each
+placement uses its own fresh graph. The earlier command now emits 48
+`ARCHIVE_DEPENDENCY_READ` and eight `ARCHIVE_DEPENDENCY_STORAGE` records
+per process. The 64 KiB and 32 KiB controls may exceed the allowance. The
+16 KiB case asserts it for every lookup.
+
+After one warm-up, five fresh debug test processes on macOS arm64 with
+Rust 1.99.1 verified 240 cold lookups. Each row gives bytes per lookup,
+identical for exact and as-of and across all five processes. Opens are
+already included in the relation total.
+
+| Rows per segment | Block KiB | Positions | Small object | Large object | Relation | Relation opens |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 10,000 | 64 | Original | 1,146,260 | 1,146,260 | 1,557,872 | 1,230,192 |
+| 1,000 | 64 | Original | 397,535 | 463,074 | 733,860 | 668,324 |
+| 1,000 | 32 | Original | 202,979 | 268,518 | 409,600 | 344,064 |
+| 1,000 | 16 | Original | 141,547 | 207,086 | 301,752 | 236,216 |
+| 10,000 | 64 | Interior | 1,146,251 | 1,211,787 | 1,623,438 | 1,230,222 |
+| 1,000 | 64 | Interior | 594,192 | 659,728 | 1,061,623 | 668,407 |
+| 1,000 | 32 | Interior | 301,332 | 366,868 | 573,523 | 344,147 |
+| 1,000 | 16 | Interior | 190,748 | 256,284 | 383,755 | 236,299 |
+
+Splitting at 1,000 rows alone left the interior relation 10,911 bytes
+over its 1,050,712-byte exact allowance. Both smaller block sizes fit all
+30 exact and 30 as-of reads per layout. A cold retry separates them.
+
+#### Four readers and a lost result
+
+Each test process stages its own interior graph in memory. Four Tokio
+tasks start at a barrier. Each reads the same relation, discards the
+result and reopens all five artifacts against its original 64 MiB budget.
+The comparison charges both attempts against one exact result. The
+barrier synchronizes launch without guaranteeing simultaneous I/O.
+
+```bash
+for case in case_1_whole case_2_batch64 case_3_batch32 case_4_batch16; do
+  cargo test --locked --lib "concurrent_dependency_reads::$case" -- --ignored --nocapture --test-threads=1
+done
+```
+
+Each layout had one warm-up and five measured processes, alternating
+layout order. Each emits one `ARCHIVE_DEPENDENCY_CONCURRENT` record.
+The table gives ranges for per-task bytes and maxima across processes
+for RSS. A local harness sampled the test executable with `ps` at a target
+20 ms interval and collected its native high-water RSS with `wait4`.
+Memory includes fixture generation, staging, the memory store and reads.
+
+| Rows | Block KiB | Bytes per task including retry | Sampled peak MiB | High-water MiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 64 | 3,246,876–3,327,612 | 185.09 | 185.72 |
+| 1,000 | 64 | 2,123,246 | 155.94 | 156.53 |
+| 1,000 | 32 | 1,147,046 | 155.41 | 155.98 |
+| 1,000 | 16 | 767,510 | 155.89 | 156.25 |
+
+Only the 16 KiB layout fit the exact allowance with the retry. Its four
+tasks consumed 3,070,040 bytes in total. The 32 KiB layout exceeded the
+per-result allowance by 96,334 bytes with the retry.
+
+#### Storage tradeoff and remaining work
+
+Staged bytes below include the framed stream and encoded manifest of each
+artifact in the interior graph. The embedded index and manifest columns
+are included in the total. These are stored sizes. Publication, full
+verification reads and temporary writes incur additional I/O.
+
+| Rows | Block KiB | Artifacts | Index bytes | Manifest bytes | Staged bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 64 | 4 | 802,941 | 27,936 | 49,923,470 |
+| 1,000 | 64 | 40 | 808,846 | 32,760 | 49,937,817 |
+| 1,000 | 32 | 40 | 808,846 | 60,120 | 49,965,177 |
+| 1,000 | 16 | 40 | 808,846 | 114,840 | 50,019,897 |
+
+The 16 KiB layout added 96,427 stored bytes (0.19%) and 36 artifacts.
+`HistorySegment::stage_dependency_batch` opts into this layout for one
+fresh, nonempty group of at most 1,000 rows. The complete framed stream,
+including its index and footer, must fit 16 MiB. The separate manifest
+has its own bound. Callers still own pre-capture limits, interval checks
+across batches, publication fencing and pin resolution. Default writes,
+existing claims and rewrite outputs keep their original policy.
+
+**P2 remains open for the service.** This offline graph supplies known
+pins and performs no source retirement. It omits authorization, catalog discovery,
+PostgreSQL, physical provider requests and production worker overhead.
+The [authorized collection and rewrite comparison](history_archive_layouts.md)
+measures both block sizes, including catalogs with multiple artifacts.
+The smaller layout exceeded P1 for one distribution of 100,000 versions.
+Complete dependency requests, slow consumers and the largest supported rows
+still need measurement. Dependency-bearing descriptors remain incomplete
+in the collection API.

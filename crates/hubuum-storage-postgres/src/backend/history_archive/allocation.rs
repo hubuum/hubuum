@@ -4,9 +4,10 @@ use diesel::sql_query;
 use diesel::sql_types::{Array, BigInt, Binary, Integer, Jsonb, Text, Uuid as SqlUuid};
 use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
 use futures_util::{Stream, StreamExt};
-use hubuum_storage_core::artifacts::ArtifactManifest;
+use hubuum_storage_core::artifacts::{ArtifactManifest, ArtifactReference};
 use hubuum_storage_core::{HISTORY_ARCHIVE_CATALOG_BYTES, HistoryArchiveCatalog};
 use serde::Serialize;
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use super::{json, packed};
@@ -18,6 +19,10 @@ use crate::{PostgresConnection, PostgresStorageError, with_transaction};
 
 #[derive(QueryableByName, Serialize)]
 pub struct ArchiveProviderAllocation {
+    #[diesel(sql_type = BigInt)]
+    artifact_count: i64,
+    #[diesel(sql_type = BigInt)]
+    block_count: i64,
     #[diesel(sql_type = BigInt)]
     destination_bytes: i64,
     #[diesel(sql_type = BigInt)]
@@ -49,14 +54,28 @@ async fn insert_publication(
     let destination = Uuid::from_bytes(*id.destination().as_bytes());
     sql_query("INSERT INTO pg_temp.archive_destinations(id,name) VALUES ($1,'catalog-profile') ON CONFLICT (id) DO NOTHING")
         .bind::<SqlUuid,_>(destination).execute(conn).await?;
+    // The manifest stores block size, not the attempt's block ceiling. Only
+    // the single-block diagnostic writes 256 KiB blocks. A short publication
+    // by either of the other writers still has a 1,024-block allowance.
+    let max_blocks = if manifest.block_bytes() == 256 * 1024 {
+        if manifest.block_count() != 1 {
+            return Err(PostgresStorageError::database(
+                "Single-block archive allocation has an unexpected block count",
+            ));
+        }
+        1
+    } else {
+        1024
+    };
     sql_query("INSERT INTO pg_temp.archive_attempts
         (artifact_id,attempt_id,destination_id,object_version,state,block_bytes,max_bytes,max_blocks,max_manifest_bytes,byte_size,block_count,manifest,manifest_sha256)
-        VALUES ($1,$2,$3,$4,'published',$5,67108864,1024,262144,$6,$7,$8,$9)")
+        VALUES ($1,$2,$3,$4,'published',$5,$5::integer * $10::integer,$10,262144,$6,$7,$8,$9)")
         .bind::<SqlUuid,_>(artifact).bind::<SqlUuid,_>(Uuid::from_bytes(*id.attempt().as_bytes()))
         .bind::<SqlUuid,_>(destination).bind::<SqlUuid,_>(Uuid::from_bytes(*id.version().as_bytes()))
         .bind::<Integer,_>(manifest.block_bytes() as i32).bind::<BigInt,_>(manifest.byte_size() as i64)
         .bind::<Integer,_>(manifest.block_count() as i32).bind::<Binary,_>(manifest.encode())
-        .bind::<Binary,_>(manifest.manifest_digest().as_slice()).execute(conn).await?;
+        .bind::<Binary,_>(manifest.manifest_digest().as_slice())
+        .bind::<Integer,_>(max_blocks).execute(conn).await?;
     if blocks.len() != manifest.block_count() as usize {
         return Err(PostgresStorageError::database(
             "Archive allocation fixture block count mismatch",
@@ -102,16 +121,11 @@ impl ArchiveCatalogAllocation {
     }
 }
 
-/// Measure the production encoding and physical table definition in a disposable table.
+type ArtifactBlocks = (ArtifactManifest, Vec<Vec<u8>>);
+
+/// Measure each catalog once, with all the segment artifacts its descriptors reference.
 pub async fn measure_archive_catalog_allocation(
-    publications: impl Stream<
-        Item = (
-            HistoryArchiveCatalog,
-            ArtifactManifest,
-            Vec<Vec<u8>>,
-            Vec<String>,
-        ),
-    > + Send,
+    publications: impl Stream<Item = (HistoryArchiveCatalog, Vec<ArtifactBlocks>, Vec<String>)> + Send,
     expected_versions: usize,
 ) -> Result<
     (
@@ -147,8 +161,10 @@ pub async fn measure_archive_catalog_allocation(
         let mut resources = 0;
         let mut history_rows = 0_i64;
         let mut expected_segment_bytes = 0;
+        let mut expected_artifacts = 0;
+        let mut expected_blocks = 0;
         let mut publications = std::pin::pin!(publications);
-        while let Some((catalog, manifest, blocks, descriptions)) = publications.next().await {
+        while let Some((catalog, artifacts, descriptions)) = publications.next().await {
             resources += 1;
             if descriptions.len() != catalog.versions().len() {
                 return Err(PostgresStorageError::database("Archive allocation description count mismatch"));
@@ -160,8 +176,20 @@ pub async fn measure_archive_catalog_allocation(
                        WHERE octet_length(d.value) BETWEEN 1048576 AND 4194304")
                 .bind::<BigInt,_>(history_rows).bind::<Array<Text>,_>(&descriptions).execute(conn).await?;
             history_rows += descriptions.len() as i64;
-            expected_segment_bytes += manifest.byte_size() as i64;
-            insert_publication(conn, &manifest, blocks).await?;
+            let mut locations: BTreeSet<_> = catalog.versions().iter().map(|entry| entry.location()).collect();
+            if locations.len() != artifacts.len() {
+                return Err(PostgresStorageError::database("Archive allocation location count mismatch"));
+            }
+            expected_artifacts += locations.len() as i64;
+            for (manifest, blocks) in artifacts {
+                let reference = ArtifactReference::from_catalog(manifest.identity().clone(), manifest.manifest_digest());
+                if !locations.remove(&reference) {
+                    return Err(PostgresStorageError::database("Archive allocation manifest differs from catalog"));
+                }
+                expected_blocks += i64::from(manifest.block_count());
+                expected_segment_bytes += manifest.byte_size() as i64;
+                insert_publication(conn, &manifest, blocks).await?;
+            }
             let material = json(&catalog, HISTORY_ARCHIVE_CATALOG_BYTES)?;
             sql_query("INSERT INTO pg_temp.catalog_allocation (resource, generation, material) VALUES ($1,$2,$3)")
                 .bind::<SqlUuid, _>(Uuid::from_bytes(*catalog.resource().as_bytes()))
@@ -194,13 +222,16 @@ pub async fn measure_archive_catalog_allocation(
              pg_total_relation_size('pg_temp.description_history') AS description_history_bytes_including_indexes FROM pg_temp.catalog_packed"
         ).get_result::<ArchiveCatalogAllocation>(conn).await?;
         let provider = sql_query(
-            "SELECT pg_total_relation_size('pg_temp.archive_destinations') AS destination_bytes,
+            "SELECT (SELECT count(*) FROM pg_temp.archive_attempts) AS artifact_count,
+             count(*) AS block_count,
+             pg_total_relation_size('pg_temp.archive_destinations') AS destination_bytes,
              pg_total_relation_size('pg_temp.archive_attempts') AS attempt_bytes_including_manifests_and_indexes,
              pg_total_relation_size('pg_temp.archive_chunks') AS chunk_relation_bytes_including_toast_and_indexes,
              coalesce(sum(pg_column_size(content)),0)::bigint AS chunk_column_bytes,
              coalesce(sum(octet_length(content)),0)::bigint AS encoded_chunk_bytes FROM pg_temp.archive_chunks"
         ).get_result::<ArchiveProviderAllocation>(conn).await?;
-        if provider.encoded_chunk_bytes != expected_segment_bytes || [&legacy, &packed].into_iter().any(|row|
+        if provider.artifact_count != expected_artifacts || provider.block_count != expected_blocks
+            || provider.encoded_chunk_bytes != expected_segment_bytes || [&legacy, &packed].into_iter().any(|row|
             row.resources != resources || row.versions != expected_versions as i64) {
             return Err(PostgresStorageError::database("Archive allocation fixture count mismatch"));
         }

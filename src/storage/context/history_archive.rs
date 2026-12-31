@@ -1,5 +1,6 @@
 use super::*;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskIdentity};
+use hubuum_storage_core::HistoryArchivePathCheck;
 use hubuum_storage_core::HistoryWarmMigrationPublication;
 use hubuum_storage_core::artifacts::DestinationId;
 use hubuum_storage_core::{
@@ -568,6 +569,22 @@ impl HistoryArchiveStorage for StorageHandle {
             async {
                 dispatch_backend!(self, |backend| backend
                     .history_archive_capture(id, principal, permit)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn validate_history_archive_path(
+        &self,
+        check: &HistoryArchivePathCheck,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "validate_history_archive_path",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .validate_history_archive_path(check)
                     .await)
             },
         )

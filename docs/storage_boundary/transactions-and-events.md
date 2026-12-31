@@ -613,6 +613,38 @@ control/workflow mutations, without ordinary resource events or source deletion.
 Every access retains the original owner, fence, identities and deadline; external
 I/O never holds a transaction. Service authorization remains configured and live.
 
+For a [grouped read](contract.md#grouped-archive-reads), check membership
+when creating the capture, enrolling a retrieval and making each direct
+or resumed debit. Enrollment checks the group before reserving provider
+capacity and does not itself spend a read attempt.
+Lock the member before the root. The root must name itself, match the
+principal, application fence, history authority and publication generation,
+and remain available at least until the member expires. Reject pending
+source expiry, withdrawal and missing roots. Independent capture and
+provider authorization checks still apply to every source.
+
+For dependency-bearing frames, retain the verified primary commitment,
+the exact dependency UUIDs and `DependencyIncomplete` together. Both the
+member and its root can have dependencies. Check both records before any
+charge. The final snapshot covers every supplied reader after the service
+checks the references. No durable upgrade of coverage occurs.
+
+Commit the exact requested direct charge or the 8 MiB grouped retry charge
+to both records together. Use checked arithmetic and count a root read
+once. Rejection must leave both counters unchanged. A successful reservation
+is permanent even if the caller never receives the reply. Bounded expiry
+cleanup can skip locked rows and retry later. It must never give a surviving
+member an independent allowance.
+
+After the configured permission check, validate all prepared readers and
+their authorization inputs in **one** snapshot. PostgreSQL uses repeatable
+read with the inspection-only `inspect_path` mode for grouped collection
+captures. Ordinary inspection, reservation and withdrawal retain their
+existing isolation and locking rules. Memory holds one read guard.
+Check all deadlines together at the end. The snapshot neither reserves
+bytes nor prevents changes after its observation point. Keep external
+policy and archive I/O outside the transaction.
+
 `HistoryArchiveStorage::reserve_history_archive_retrieval` binds a consumer's
 capture and block ordinal to one immutable provider ticket. Admission rechecks
 the captured location, original execution owner, current deletion authority and
@@ -657,8 +689,9 @@ observed temporary-copy cutoff. A fresh-session withdrawal locks the same captur
 slots once, and preserves other captures, the physical attempt and its bytes.
 Repeated cancellation returns the retained withdrawn state. Prepared data requires
 a live task or subscription at release, together with current authorization.
-A readable request reserves 16 MiB against its original cumulative budget before
-issuing a segment read. A status inspection consumes no provider-read budget.
+An independent request reserves 16 MiB against its original cumulative budget
+before issuing a segment read. A status inspection consumes no provider-read
+budget.
 
 ## History producer slot transactions
 

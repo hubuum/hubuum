@@ -45,6 +45,20 @@ impl LocalPermissionBackend {
             admin_groupname,
         }
     }
+    fn admin_query(
+        &self,
+        principal: PrincipalId,
+    ) -> Result<StorageAuthorizationGroupMembershipQuery, ApiError> {
+        let identity_scope = crate::config::get_config()?
+            .admin_identity_scope
+            .clone()
+            .unwrap_or_else(|| LOCAL_IDENTITY_SCOPE.to_string());
+        Ok(StorageAuthorizationGroupMembershipQuery::new(
+            principal,
+            &self.admin_groupname,
+            identity_scope,
+        ))
+    }
 }
 
 #[async_trait]
@@ -302,17 +316,16 @@ impl PermissionBackend for LocalPermissionBackend {
         BACKEND_KIND
     }
 
+    fn local_admin_membership(
+        &self,
+        principal: PrincipalId,
+    ) -> Result<Option<StorageAuthorizationGroupMembershipQuery>, ApiError> {
+        self.admin_query(principal).map(Some)
+    }
+
     async fn is_admin(&self, principal: &PrincipalRef) -> Result<bool, ApiError> {
         let start = Instant::now();
-        let identity_scope = crate::config::get_config()?
-            .admin_identity_scope
-            .clone()
-            .unwrap_or_else(|| LOCAL_IDENTITY_SCOPE.to_string());
-        let query = StorageAuthorizationGroupMembershipQuery::new(
-            PrincipalId::new(principal.user_id)?,
-            &self.admin_groupname,
-            identity_scope,
-        );
+        let query = self.admin_query(PrincipalId::new(principal.user_id)?)?;
         let allowed = self
             .storage
             .is_authorization_principal_group_member(query)

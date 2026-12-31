@@ -2,6 +2,22 @@ use super::*;
 use hubuum_storage_core::{StorageAuthorizationResource, StorageAuthorizationResourcesQuery};
 
 impl MemoryState {
+    pub(crate) fn has_authorization_group_membership(
+        &self,
+        query: &StorageAuthorizationGroupMembershipQuery,
+    ) -> bool {
+        self.groups.values().any(|group| {
+            group.name() == query.group_name()
+                && self
+                    .identity_scopes
+                    .get(&group.identity_scope_id().id())
+                    .is_some_and(|scope| scope.name() == query.identity_scope())
+                && self
+                    .memberships
+                    .contains_key(&(query.principal_id().id(), group.id().id()))
+        })
+    }
+
     pub(crate) fn next_authorization_revision(
         &self,
         id: CollectionId,
@@ -117,16 +133,7 @@ impl AuthorizationDataStorage for MemoryStorage {
         query: StorageAuthorizationGroupMembershipQuery,
     ) -> Result<bool, StorageError> {
         let state = self.state.read().await?;
-        Ok(state.groups.values().any(|group| {
-            group.name() == query.group_name()
-                && state
-                    .identity_scopes
-                    .get(&group.identity_scope_id().id())
-                    .is_some_and(|scope| scope.name() == query.identity_scope())
-                && state
-                    .memberships
-                    .contains_key(&(query.principal_id().id(), group.id().id()))
-        }))
+        Ok(state.has_authorization_group_membership(&query))
     }
 
     async fn list_authorization_classes(

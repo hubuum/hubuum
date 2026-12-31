@@ -273,11 +273,15 @@ impl HistoryArchiveExecutionSettlement {
 mod tests {
     use super::*;
     use crate::{
-        ApiRequestPolicy, ApplicationFence, HistoryDeletionRevision, HistoryLifecycleControl,
-        HistoryLifecycleSnapshot, HistoryPublicationGeneration, HistoryPublicationRegistry,
-        HistoryReadEpoch, RuntimeRegistration, StorageApiRequestPermit, StorageCallSite,
-        StorageQueryBudget, TaskPolicyRevision,
+        ApiRequestPolicy, ApplicationFence, HistoryArchiveCapture, HistoryArchiveCoverageState,
+        HistoryArchiveInput, HistoryArchivePathCheck, HistoryArchivePathPin,
+        HistoryArchiveReadGroup, HistoryArchiveReadWindow, HistoryArchiveRetrievalSnapshot,
+        HistoryArchiveRetrievalState, HistoryArchiveRow, HistoryDeletionRevision,
+        HistoryLifecycleControl, HistoryLifecycleSnapshot, HistoryPublicationGeneration,
+        HistoryPublicationRegistry, HistoryReadEpoch, RuntimeRegistration, StorageApiRequestPermit,
+        StorageCallSite, StorageQueryBudget, TaskPolicyRevision,
     };
+    use hubuum_domain::VersionIdentity;
     use std::task::{Context, Poll, Waker};
     use uuid::Uuid;
 
@@ -350,6 +354,300 @@ mod tests {
             HistoryArchiveExecutionOwner::from_admitted(parent, producer, scope).unwrap(),
         )
     }
+
+    fn grouped_captures(
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> impl Fn(HistoryArchiveReadGroup) -> HistoryArchiveCapture + '_ {
+        let (row, catalog, request) = super::super::tests::retained_fixture();
+        move |group| {
+            let captured = HistoryArchiveCapture::capture_for_execution(
+                request.clone().with_read_group(group),
+                &catalog,
+                permit,
+                HistoryArchiveInput::Available(row.clone()),
+                chrono::DateTime::from_timestamp(50, 0).unwrap(),
+                None,
+            )
+            .unwrap();
+            serde_json::from_value(serde_json::to_value(captured).unwrap()).unwrap()
+        }
+    }
+
+    fn dependent_capture(
+        permit: &HistoryArchiveExecutionPermit,
+        grouped: bool,
+    ) -> (HistoryArchiveCapture, HistoryArchiveRow) {
+        let (row, mut catalog, request) = super::super::tests::retained_fixture();
+        catalog.versions[0]
+            .dependencies
+            .push(VersionIdentity::generate());
+        let request = if grouped {
+            request.with_read_group(HistoryArchiveReadGroup::start())
+        } else {
+            request.for_retained_read()
+        };
+        let capture = HistoryArchiveCapture::capture_for_execution(
+            request,
+            &catalog,
+            permit,
+            HistoryArchiveInput::Available(row.clone()),
+            chrono::DateTime::from_timestamp(50, 0).unwrap(),
+            None,
+        )
+        .unwrap();
+        (capture, row)
+    }
+
+    #[rstest::rstest]
+    #[case::matching_group(true, false, true)]
+    #[case::independent(false, false, false)]
+    #[case::omitted_dependency(true, true, false)]
+    fn retained_dependency_frame_requires_exact_grouped_evidence(
+        #[case] grouped: bool,
+        #[case] omit: bool,
+        #[case] allowed: bool,
+    ) {
+        let (_registry, owner) = fixture();
+        let (capture, row) = dependent_capture(owner.permit(), grouped);
+        let saved: HistoryArchiveCapture =
+            serde_json::from_value(serde_json::to_value(capture).unwrap()).unwrap();
+        assert_eq!(
+            saved.coverage(saved.captured_at()),
+            HistoryArchiveCoverageState::DependencyIncomplete
+        );
+        assert_eq!(saved.can_read_retained(saved.captured_at()), grouped);
+        let dependencies: &[VersionIdentity] = if omit {
+            &[]
+        } else {
+            saved.archive().unwrap().dependencies()
+        };
+        let resolved = saved.resolve_retained_row(
+            row.identity(),
+            row.valid_from()..row.valid_to().unwrap(),
+            dependencies,
+            row.payload().clone(),
+        );
+        assert_eq!(resolved.is_ok(), allowed);
+    }
+
+    #[rstest::rstest]
+    #[case::false_complete("/coverage", serde_json::json!("complete"))]
+    #[case::empty("/archive/dependencies", serde_json::json!([]))]
+    #[case::unsupported("/archive/format_version", serde_json::json!(99))]
+    #[case::missing_proof("/hot", serde_json::json!(null))]
+    #[case::missing_owner("/execution", serde_json::json!(null))]
+    fn grouped_dependencies_reject_inconsistent_material(
+        #[case] key: &str,
+        #[case] value: serde_json::Value,
+    ) {
+        let (_registry, owner) = fixture();
+        let (capture, _) = dependent_capture(owner.permit(), true);
+        let mut saved = serde_json::to_value(capture).unwrap();
+        *saved.pointer_mut(key).unwrap() = value;
+        assert!(serde_json::from_value::<HistoryArchiveCapture>(saved).is_err());
+    }
+
+    #[rstest::rstest]
+    #[case::matching("matching", true)]
+    #[case::expires_first("shorter", true)]
+    #[case::longer_lived_member("extension", false)]
+    #[case::independent("independent", false)]
+    #[case::nested("nested", false)]
+    #[case::replacement("other", false)]
+    #[case::other_principal("principal", false)]
+    #[case::other_epoch("epoch", false)]
+    #[case::expired("expired", false)]
+    #[case::authority_observed_expiry("observed", false)]
+    #[case::missing_root_charge("unaccounted", false)]
+    fn only_the_original_live_root_can_own_a_read(#[case] scenario: &str, #[case] expected: bool) {
+        use chrono::DateTime;
+
+        let (_registry, owner) = fixture();
+        let capture = grouped_captures(owner.permit());
+        let instant = |second| DateTime::from_timestamp(second, 0).unwrap();
+        let mut root = capture(HistoryArchiveReadGroup::start());
+        let mut member = capture(HistoryArchiveReadGroup::join(root.id()).unwrap());
+        let mut now = instant(60);
+        match scenario {
+            "matching" => {}
+            "shorter" => member.available_until = instant(99),
+            "extension" => member.available_until = instant(101),
+            "independent" => root.read_budget_root = None,
+            "nested" => root.read_budget_root = Some(Uuid::new_v4()),
+            "other" => root = capture(HistoryArchiveReadGroup::start()),
+            "principal" => member.principal = hubuum_domain::PrincipalIdentity::generate(),
+            "epoch" => {
+                member.execution.as_mut().unwrap().generation =
+                    HistoryPublicationGeneration::new(1).unwrap()
+            }
+            "expired" => now = instant(100),
+            "observed" => {
+                member = member.observe_expiry(instant(100));
+                member.validate_execution(owner.permit()).unwrap();
+            }
+            "unaccounted" => member.reserve(1, now).unwrap(),
+            _ => unreachable!(),
+        }
+        assert_eq!(member.validate_read_root(&root, now).is_ok(), expected);
+    }
+
+    #[rstest::rstest]
+    #[case::same_request(false)]
+    #[case::foreign_request(true)]
+    fn archive_path_requires_common_request_owner(#[case] foreign: bool) {
+        use crate::StorageAuthorizationPrincipal;
+        use hubuum_domain::{CollectionId, PrincipalId, ResourceIdentity};
+
+        let (mut registry, parent, producer, scope) = parts();
+        let sibling = if foreign {
+            scope.clone().with_api_request(request())
+        } else {
+            scope.clone()
+        };
+        let owner = HistoryArchiveExecutionOwner::from_admitted(parent, producer, scope).unwrap();
+        let permit = owner.permit();
+        let epoch = permit
+            .producer()
+            .parent()
+            .epoch()
+            .clone()
+            .bind_scope(&sibling)
+            .unwrap();
+        let parent = registry
+            .admit(HistoryPublicationKind::ArchiveRead, epoch.clone())
+            .unwrap();
+        let producer = registry.admit_producer(&parent.context(), &epoch).unwrap();
+        let other = HistoryArchiveExecutionOwner::from_admitted(parent, producer, sibling).unwrap();
+        let capture = grouped_captures(permit);
+        let leaf = capture(HistoryArchiveReadGroup::start());
+        let member = capture(HistoryArchiveReadGroup::join(leaf.id()).unwrap());
+        let pins = vec![
+            HistoryArchivePathPin::new(&leaf, "leaf".into(), permit.clone(), None).unwrap(),
+            HistoryArchivePathPin::new(
+                &member,
+                "parent".into(),
+                other.permit().clone(),
+                Some(HistoryArchiveReadWindow::Retrieved(
+                    member.available_until(),
+                )),
+            )
+            .unwrap(),
+        ];
+        let check = HistoryArchivePathCheck::new(
+            pins,
+            StorageAuthorizationPrincipal::new(PrincipalId::new(1).unwrap(), []),
+            None,
+            CollectionId::new(1).unwrap(),
+            ResourceIdentity::generate(),
+            &StorageExecutionScope::default(),
+        );
+        assert_eq!(check.is_err(), foreign);
+    }
+
+    #[rstest::rstest]
+    #[case::direct_before(false, -1, true)]
+    #[case::direct_at_cutoff(false, 0, false)]
+    #[case::retrieved_before(true, -1, true)]
+    #[case::retrieved_at_cutoff(true, 0, false)]
+    fn archive_path_honors_earliest_reader_cutoff(
+        #[case] retrieved: bool,
+        #[case] offset_ns: i64,
+        #[case] valid: bool,
+    ) {
+        use crate::StorageAuthorizationPrincipal;
+        use chrono::Duration;
+        use hubuum_domain::{CollectionId, PrincipalId, ResourceIdentity};
+
+        let (_registry, owner) = fixture();
+        let permit = owner.permit();
+        let capture = grouped_captures(permit);
+        let leaf = capture(HistoryArchiveReadGroup::start());
+        let mut member = capture(HistoryArchiveReadGroup::join(leaf.id()).unwrap());
+        let cutoff = leaf.available_until() - Duration::seconds(10);
+        let window = if retrieved {
+            Some(HistoryArchiveReadWindow::Retrieved(cutoff))
+        } else {
+            member.available_until = cutoff;
+            None
+        };
+        let pin = |source, window| {
+            HistoryArchivePathPin::new(source, "collection".into(), permit.clone(), window).unwrap()
+        };
+        let check = HistoryArchivePathCheck::new(
+            vec![pin(&leaf, None), pin(&member, window)],
+            StorageAuthorizationPrincipal::new(PrincipalId::new(1).unwrap(), []),
+            None,
+            CollectionId::new(1).unwrap(),
+            ResourceIdentity::generate(),
+            &StorageExecutionScope::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            check
+                .validate_time(cutoff + Duration::nanoseconds(offset_ns))
+                .is_ok(),
+            valid
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::unchanged(true, Some(90), true)]
+    #[case::missing(true, None, false)]
+    #[case::shortened(true, Some(89), false)]
+    #[case::new_subscription(false, Some(90), false)]
+    fn archive_path_requires_original_subscription(
+        #[case] retrieved: bool,
+        #[case] observed_until: Option<i64>,
+        #[case] valid: bool,
+    ) {
+        let (_registry, owner) = fixture();
+        let permit = owner.permit();
+        let capture = grouped_captures(permit)(HistoryArchiveReadGroup::start());
+        let instant = |second| chrono::DateTime::from_timestamp(second, 0).unwrap();
+        let now = instant(60);
+        let window = retrieved.then_some(HistoryArchiveReadWindow::Retrieved(instant(90)));
+        let pin = HistoryArchivePathPin::new(&capture, "collection".into(), permit.clone(), window)
+            .unwrap();
+        let observed = observed_until.map(|until| {
+            HistoryArchiveRetrievalSnapshot::from_subscription(
+                capture.clone(),
+                capture.id(),
+                capture.principal(),
+                HistoryArchiveRetrievalState::Readable {
+                    until: Some(instant(until)),
+                },
+                permit,
+                now,
+            )
+            .unwrap()
+        });
+        assert_eq!(
+            pin.validate(&capture, observed.as_ref(), now).is_ok(),
+            valid
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::additional_spend(false, true)]
+    #[case::changed_generation(true, false)]
+    fn archive_path_allows_spend_but_pins_immutable_facts(
+        #[case] change_generation: bool,
+        #[case] valid: bool,
+    ) {
+        let (_registry, owner) = fixture();
+        let permit = owner.permit();
+        let mut capture = grouped_captures(permit)(HistoryArchiveReadGroup::start());
+        let pin = HistoryArchivePathPin::new(&capture, "collection".into(), permit.clone(), None)
+            .unwrap();
+        let now = capture.captured_at();
+        capture.reserve(1024, now).unwrap();
+        if change_generation {
+            capture.generation = capture.generation.successor().unwrap();
+        }
+        capture.validate_execution(permit).unwrap();
+        assert_eq!(pin.validate(&capture, None, now).is_ok(), valid);
+    }
+
     fn immediate<T>(future: impl Future<Output = T>) -> T {
         match std::pin::pin!(future)
             .as_mut()

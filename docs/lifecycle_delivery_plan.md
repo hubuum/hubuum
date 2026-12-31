@@ -20,26 +20,29 @@ accepts task retention for Project 3. P6 remains unqualified. The performance
 sign-offs for #513 and #515 remain outstanding. [#785](https://github.com/hubuum/hubuum/issues/785)
 tracks further task scaling work.
 
-## Server acceptance review · 30 December 2026
+## Server acceptance review · 31 December 2026
 
-The [project board](https://github.com/orgs/hubuum/projects/3) lists nine
-completed server issues (#504–#512). The following nine implementation issues
-and two supporting contracts still have open work. These findings come from
-reviewing existing tests and measurements. Each row identifies a next check.
-The remaining issue criteria still apply.
+The [project board](https://github.com/orgs/hubuum/projects/3) tracks 18
+server implementation issues. After #504–#512 the next milestone is the
+collection archive prototype in #514. Its [result contract](lifecycle_archive_contract.md)
+covers exact and as-of reads while hot copies remain available. Client
+implementation and live verification continue under #545.
 
-Start with #513 and #514. Both are prerequisites for #515. In the
-[dependency read measurements](performance/history_segment_prototype.md#reusing-the-blocks-shared-by-the-index-and-the-first-record-lookup),
-the small object exceeded the exact-read allowance by 95,548 bytes and the
-relation by 507,160 bytes. Opening the relation's four segments alone
-exceeded the allowance by 179,480 bytes. Keep hot copies while measuring
-concurrent reads. Production history expiry and live lifecycle delivery
-remain disabled.
+[#791](https://github.com/hubuum/hubuum/issues/791) coordinates performance
+follow-up with #785. For the server prototype we accept one measured
+exception. Twenty of 160 [paired retries](performance/history_archive_relocation.md)
+exceeded the P2 PostgreSQL shared-read allowance, all on first-row exact
+queries with cold retries. Keep the original limits and the 64 KiB default.
+Hard resource and recovery requirements still apply.
+
+Finish #513 before enabling movement in #515. Production expiry and live
+lifecycle delivery remain disabled. The table separates the evidence for
+each feature from the checks still needed.
 
 | Issue | Existing evidence | Next check |
 | --- | --- | --- |
-| [#513](https://github.com/hubuum/hubuum/issues/513) Hot expiry | [Signed restore](history_retention.md) preserved the first removal receipt with a drained worker. A later hold blocked removal. | Kill the worker after the first removal. Reconcile the outstanding claim, replay under quarantine and verify receipts, audit facts and new holds. |
-| [#514](https://github.com/hubuum/hubuum/issues/514) Archive reads | [Collection fixtures](history_archive_reads.md#bounds-and-remaining-qualification) met catalog and lookup budgets. Exact dependency reads exceeded P2. | Reduce bytes fetched on open, repeat the dependency measurements and record worker memory, staging and retry traffic under concurrency. |
+| [#513](https://github.com/hubuum/hubuum/issues/513) Hot expiry | [Signed recovery](history_retention.md#a-worker-killed-before-or-after-the-first-removal) tests process death on either side of the first committed removal, stale claim retirement, a new hold and replay of the original removal and audit facts. | Exercise other history families, external claims and remaining interruption points. Keep production admission gated. |
+| [#514](https://github.com/hubuum/hubuum/issues/514) Archive reads | [Grouped reads](history_archive_reads.md#sharing-a-read-allowance) share a durable 64 MiB limit. Readers and local grants are checked in one storage snapshot after the configured policy check. The [three-version diagnostic](performance/history_archive_budgets.md#combined-version-dependencies) met revision 3 P2. | Follow [cold exact retries](performance/history_archive_relocation.md) under #791. Qualify staging and worker memory across replicas under deployment load. |
 | [#515](https://github.com/hubuum/hubuum/issues/515) Warm movement | Tests distinguish publication from source retirement. The [single-transfer median](performance/lifecycle_budgets.md) was 1.735 MiB/s. | Interrupt each phase and verify continuous authorized reads. Measure sustained P5 throughput, WAL and expiry lag after #513 and #514. |
 | [#516](https://github.com/hubuum/hubuum/issues/516) Durable waits | A second consumer can complete after cancellation of the first, even after a lost provider reply. | Combine partial readiness, duplicate notifications and worker replacement. Verify one resume, physical retry charges and the original deadline. |
 | [#517](https://github.com/hubuum/hubuum/issues/517) Cold retrieval | The release decision permits AWS retrieval to remain disabled. | Run both [elapsed-time cases](artifact_s3.md) for delayed access, expiry and cleanup. Live provider verification remains separate. |
@@ -134,8 +137,17 @@ status and acceptance evidence:
   See [deletion recovery](deletion_recovery.md) for activation and recovery rules.
 - #512: task retention is implemented; see [task retention](task_retention.md)
   and its [measurements](performance/task_retention_measurement.md).
-- #514: an opt-in [history segment prototype](performance/history_segment_prototype.md)
-  provides experimental evidence; it does not enable production segmentation.
+- #514: the [history segment prototype](performance/history_segment_prototype.md)
+  and [authorized collection measurements](performance/history_archive_layouts.md)
+  support keeping the default block size. The [short history measurements](performance/history_archive_budgets.md)
+  show when one block can save space under the revised PostgreSQL targets.
+  [Grouped retry accounting](history_archive_reads.md#sharing-a-read-allowance)
+  covers direct and resumed reads. The [three-version service measurement](performance/history_archive_budgets.md#combined-version-dependencies)
+  met revision 3 P2 in the tested cases. The [Linux worker diagnostic](performance/history_archive_relocation.md#peak-memory)
+  stayed within H1 for two overlapping tasks. Both layouts missed P2 on
+  cold exact retries of the first small row in a short history. Discovery,
+  other history families and deployment qualification remain open. Track
+  the cold retry cost separately in #791.
 - #516: #538 provides the dormant durable-waiting foundation. Provider
   integration and production activation remain pending.
 - #521: [measurement and acceptance work](performance/api_admission.md) is

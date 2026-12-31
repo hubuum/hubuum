@@ -744,8 +744,31 @@ versions back into quarantine. The old worker cannot continue deletion there.
 The coordinator replays the original batch, preserves the worker's first receipt
 and releases the application after all three copies are gone. Recovery in the
 new application incarnation leaves the completed batch without a cleanup task.
-This case uses a drained worker. Crash retirement and external-claim
-reconciliation remain separate qualification gates.
+This case uses a drained worker.
+
+### A worker killed before or after the first removal
+
+A separate [PostgreSQL crash test](../tests/restore_contract/history_expiry/worker/crash.rs)
+keeps the leased worker in a subprocess. The worker pauses either just after
+signing the manifest or after committing the first collection-history removal.
+Offline recovery must refuse to run while the worker holds the runtime lock.
+The parent sends
+`SIGKILL` and checks that the runtime registration and task execution claim
+survive process death.
+
+The parent adds a finite hold before recovery. Signed recovery retires both
+stale owners, changes the application incarnation and keeps the application
+in quarantine. The hold blocks replay. Before the first commit all copies
+must remain present and no removal receipt may exist. After that commit
+only the first copy may be absent and its receipt must survive.
+When the database clock reaches the hold deadline, replay finishes the same
+manifest, preserves any committed receipt and releases quarantine. Restoring a
+full image from before submission must remove the closed copies again while
+preserving the surviving history, receipts, per-member audit IDs and clocks.
+
+This covers a local task execution claim and collection history on Unix.
+External claims, other interruption points and broader family coverage remain
+separate qualification work.
 
 The [Project 3 migration](deployment.md#project-3-workload-lifecycle) installs
 capacity and scheduling weights for history expiry and archive queries.

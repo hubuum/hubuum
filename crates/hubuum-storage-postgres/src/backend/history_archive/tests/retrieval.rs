@@ -127,3 +127,88 @@ async fn settlement_counts_each_physical_attempt_once_for_the_same_block() {
         Ok(())
     }).await;
 }
+
+// Supply only the fields consumed by the SQL guard, bypassing deserialization
+// so malformed inputs can reach the native authorization and accounting check.
+fn dependency_member(count: usize) -> Value {
+    let identity = serde_json::json!({"resource": Uuid::new_v4(), "version": Uuid::new_v4()});
+    let authorization = serde_json::json!({"collection": 1, "name": "test", "identity": identity});
+    let start = Utc::now() - chrono::Duration::seconds(2);
+    let end = start + chrono::Duration::seconds(1);
+    let digest = [42u8; 32];
+    let dependencies: Vec<_> = (0..count).map(|_| Uuid::new_v4()).collect();
+    serde_json::json!({
+        "coverage": "dependency_incomplete",
+        "authorization": authorization,
+        "archive": {
+            "identity": identity, "valid_from": start, "valid_to": end,
+            "payload_digest": digest, "format_version": 3, "dependencies": dependencies
+        },
+        "hot": {"verified_primary_v1": {
+            "authorization": authorization, "valid_from": start,
+            "valid_to": end, "payload_digest": digest
+        }}
+    })
+}
+
+#[rstest]
+#[case::live(serde_json::json!({}), StorageErrorKind::InputTooLarge)]
+#[case::bounded_dependencies(dependency_member(128), StorageErrorKind::InputTooLarge)]
+#[case::too_many_dependencies(dependency_member(129), StorageErrorKind::Unavailable)]
+#[case::empty_dependencies(dependency_member(0), StorageErrorKind::Unavailable)]
+#[case::unverified_dependency(serde_json::json!({
+    "coverage": "dependency_incomplete", "archive": {"dependencies": [Uuid::new_v4()]}
+}), StorageErrorKind::Unavailable)]
+#[case::false_complete(serde_json::json!({
+    "archive": {"dependencies": [Uuid::new_v4()]}
+}), StorageErrorKind::Unavailable)]
+#[case::missing(serde_json::json!({"read_budget_root": Uuid::new_v4()}), StorageErrorKind::Unavailable)]
+#[case::actor(serde_json::json!({"principal": Uuid::new_v4()}), StorageErrorKind::Unavailable)]
+#[case::longer_lifetime(serde_json::json!({"available_until": "infinity"}), StorageErrorKind::Unavailable)]
+#[case::task(serde_json::json!({"task_id": 1}), StorageErrorKind::Unavailable)]
+#[tokio::test]
+async fn only_a_live_link_can_observe_exhaustion(
+    #[case] patch: Value,
+    #[case] expected: StorageErrorKind,
+) {
+    let pool = if database_role_tests_enabled() {
+        integration_test_migration_pool(1)
+    } else {
+        integration_test_pool(1)
+    };
+    let mut connection = pool.get().await.unwrap();
+    connection.test_transaction::<_, Error, _>(async |connection| {
+        if database_role_tests_enabled() {
+            sql_query("SELECT set_config('role',$1,true)")
+                .bind::<Text, _>(integration_test_database_roles().owner().as_str())
+                .execute(connection).await?;
+        }
+        // Exercise the private native guard independently of Rust's capture validation.
+        let root = Uuid::new_v4();
+        sql_query("INSERT INTO hubuum_control.history_archive_captures(id,principal,expires_at,material,bytes)
+            SELECT $1,$2,$3,jsonb_build_object(
+                'id',$1,'principal',$2,'available_until',$3,'read_budget_root',$1,'reserved_read_bytes',67108864,
+                'selection',jsonb_build_object('family','collection_history','resource',gen_random_uuid()),
+                'coverage','complete','authorization','{}'::jsonb,'archive',jsonb_build_object('dependencies','[]'::jsonb),
+                'fence',jsonb_build_object('incarnation',$4,'revision',0),
+                'execution',jsonb_build_object('generation',p.generation,'history',
+                    jsonb_build_object('incarnation',$4,'deletion_revision',0,'authority_revision',h.authority_revision))
+            ),1024 FROM hubuum_control.history_publication_control p, hubuum_control.history_lifecycle_control h
+            WHERE p.id=1 AND h.id=1 FOR SHARE OF h,p")
+            .bind::<SqlUuid, _>(root)
+            .bind::<SqlUuid, _>(Uuid::new_v4())
+            .bind::<Timestamptz, _>(Utc::now() + chrono::Duration::hours(1))
+            .bind::<SqlUuid, _>(Uuid::new_v4())
+            .execute(connection).await?;
+        connection.batch_execute("SAVEPOINT charge_member").await?;
+        let error = sql_query("SELECT hubuum_control.archive_read_budget(
+            material || jsonb_build_object('id',gen_random_uuid(),'reserved_read_bytes',0) || $2,
+            1,'infinity') FROM hubuum_control.history_archive_captures WHERE id=$1")
+            .bind::<SqlUuid, _>(root)
+            .bind::<Jsonb, _>(patch)
+            .execute(connection).await.unwrap_err();
+        connection.batch_execute("ROLLBACK TO SAVEPOINT charge_member").await?;
+        assert_eq!(StorageError::from(PostgresStorageError::from(error)).kind(), expected);
+        Ok(())
+    }).await;
+}

@@ -1,7 +1,7 @@
 //! Read one retained segment or the assigned publications of a collection catalog window.
 
 #[cfg(unix)]
-use super::HistorySegment;
+use super::{HistorySegment, IndexPolicy, SegmentFormat};
 #[cfg(unix)]
 use crate::errors::ApiError;
 #[cfg(unix)]
@@ -112,7 +112,8 @@ impl VerifiedCatalogWindow {
             &mut output,
             &scope,
             self.rows,
-            super::SegmentFormat::CompressedIndex,
+            SegmentFormat::CompressedIndex,
+            IndexPolicy::Replay,
         )?;
         Ok(output.into_inner())
     }

@@ -7,6 +7,8 @@ use crate::models::search::QueryOptions;
 use crate::models::{
     Collection, CollectionID, GroupID, GroupPermission, Permission, Permissions, PermissionsList,
 };
+use crate::storage::StorageAuthorizationGroupMembershipQuery;
+use hubuum_domain::PrincipalId;
 
 use super::types::{
     AuthorizationResult, PermissionDecision, PermissionRequest, PrincipalRef, ResourceRef,
@@ -226,6 +228,20 @@ pub trait PermissionBackend: Send + Sync {
     /// permission store. Kept separate from visibility filtering so hybrid
     /// backends can independently choose each strategy.
     fn uses_local_permission_store(&self) -> bool;
+
+    /// Capture the same administrator exception used for local point checks.
+    /// A local backend must supply it for a storage-fenced decision.
+    fn local_admin_membership(
+        &self,
+        _principal: PrincipalId,
+    ) -> Result<Option<StorageAuthorizationGroupMembershipQuery>, ApiError> {
+        if self.uses_local_permission_store() {
+            return Err(ApiError::ServiceUnavailable(
+                "Local authorization settings unavailable".into(),
+            ));
+        }
+        Ok(None)
+    }
 
     /// Whether effective/granting-group provenance is available. A backend
     /// may authorize from the local store without exposing provenance, or

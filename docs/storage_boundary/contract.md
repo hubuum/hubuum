@@ -496,6 +496,47 @@ Any storage-boundary change must update, as applicable:
 
 If these artifacts disagree, the implementation is not complete.
 
+## Grouped archive reads
+
+An independent capture owns its 64 MiB cumulative read allowance. A
+retained collection capture can explicitly start a group or join one
+at admission. A group shares 64 MiB across every member, execution and
+retry. The adapter persists the original root capture UUID and rejects
+attempts to attach to another member. A root counts itself once. Each
+member also records its own contribution for inspection.
+
+Check the [transaction rules](transactions-and-events.md#history-archive-catalog-and-captured-query-control)
+on both original and replacement readers. A successful reservation
+survives a lost response, withdrawal and member reclamation. Exhaustion
+returns `InputTooLarge` before provider I/O. The service reports
+`BudgetLimited` with no row. Missing or stale authority fails closed.
+Membership conveys no authorization and makes no completeness claim.
+
+For [version dependencies](../history_archive_reads.md#checking-version-dependencies),
+only a grouped, verified collection source can prepare a frame with
+nonempty dependencies. Keep its capture at `DependencyIncomplete`.
+`can_read_retained(now)` checks whether the frame can be read. The caller
+still needs authority, a reservation, verified frame contents and all
+required versions before releasing the result. Reject attempts to mark
+the individual capture complete. Independent captures and public tasks
+keep their existing incomplete outcome.
+
+For [collection path access](../history_archive_reads.md#checking-a-collection-path-before-access),
+`HistoryArchiveStorage::validate_history_archive_path` checks one prepared
+path or version group in a single snapshot after policy evaluation. Verify the
+principal's numeric and stable identities, exact groups, current collection
+names and identities, and the parentless root boundary. When the check
+includes a local admin query, require membership or a read grant on every
+selection, including inherited grants. Preserve the external backend's
+decision when local policy is absent.
+
+Check every execution owner, immutable capture, source, group and reader.
+All readers must share the same API request binding, including its absence.
+A direct reader must still own its original execution and have no
+subscription. An enrolled reader must retain its original read horizon.
+Reject withdrawal or expiry anywhere. A concurrent debit alone does not
+invalidate a path. Return one decision without charging or fetching data.
+
 ## Task identity
 
 With a known UUID, compare the authorized task generation and numeric ID in

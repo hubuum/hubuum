@@ -429,6 +429,12 @@ impl HistoryArchiveCapture {
     ) -> Result<Self, StorageError> {
         let collection = request.reviewed_source.as_ref().map(|(id, _)| *id);
         let movement = request.movement.take();
+        let group = request.read_group;
+        if group.is_some() && (task.is_some() || movement.is_some() || collection.is_some()) {
+            return Err(StorageError::conflict(
+                "Grouped archive reads require independent collection captures",
+            ));
+        }
         if let Some(review) = &movement
             && (review.execution != permit.binding()
                 || review.reviewed_at.is_none_or(|at| at > now)
@@ -440,8 +446,19 @@ impl HistoryArchiveCapture {
                 "Archive movement belongs to another worker or operation",
             ));
         }
-        let mut capture = Self::capture(request, catalog, permit.application(), input, now)?
-            .bind_execution(permit)?;
+        let mut capture = Self::observe(request, catalog, permit.application(), input, now)?;
+        if let Some(group) = group {
+            capture.read_budget_root = Some(group.existing_root.unwrap_or(capture.id));
+            capture.execution = Some(permit.binding());
+            if !capture.can_read_retained(now) {
+                return Err(StorageError::unavailable(
+                    "Archive read group requires a readable retained frame",
+                ));
+            }
+            capture.validate()?;
+        } else {
+            capture = capture.bind_execution(permit)?;
+        }
         if let Some(review) = movement {
             review.movement.validate_capture(&capture)?;
             capture.movement = Some(review.movement);

@@ -6618,7 +6618,8 @@ BEGIN
         OR octet_length(ticket) NOT BETWEEN 1 AND 8192 THEN RETURN; END IF;
     original := hubuum_control.archive_retrieval_owned_capture(capture,actor,parent,parent_token,child,child_token,runtime,runtime_token);
     IF original IS NULL OR original #> '{archive,location}' IS DISTINCT FROM location
-        OR original->>'coverage' IS DISTINCT FROM 'complete' THEN RETURN; END IF;
+        OR (NOT (original ? 'read_budget_root') AND original->>'coverage' IS DISTINCT FROM 'complete')
+        THEN RETURN; END IF;
     image := (original #>> '{fence,incarnation}')::uuid;
     deletion := (original #>> '{fence,revision}')::bigint;
     subject := (original #>> '{selection,resource}')::uuid;
@@ -6629,6 +6630,11 @@ BEGIN
     PERFORM 1 FROM hubuum_control.history_archive_captures c WHERE c.id=capture AND c.principal=actor
         AND NOT c.retrieval_withdrawn AND c.material-'reserved_read_bytes'=original-'reserved_read_bytes' FOR SHARE;
     IF NOT FOUND THEN RETURN; END IF;
+    -- Check both grouped pins before reserving physical retrieval capacity.
+    -- Enrollment never spends a read attempt.
+    IF original ? 'read_budget_root' THEN
+        PERFORM hubuum_control.archive_read_budget(original,0,cutoff);
+    END IF;
     SELECT * INTO STRICT capacity FROM hubuum_control.archive_retrieval_capacity WHERE id=1 FOR UPDATE;
     IF cutoff IS NULL OR cutoff <= clock_timestamp() THEN RETURN; END IF;
     SELECT a.* INTO existing FROM hubuum_control.archive_retrieval_attempts a WHERE a.physical_identity=physical;
@@ -6669,16 +6675,25 @@ REVOKE ALL ON FUNCTION public.hubuum_history_archive_reserve_retrieval(uuid,uuid
 
 -- A replacement API/worker process registers its own archive execution. No
 -- consumer session or expired original producer can lend it authority.
+CREATE FUNCTION hubuum_control.archive_retrieval_reader(
+    parent uuid, parent_token uuid, child uuid, child_token uuid, runtime uuid, runtime_token uuid,
+    image uuid, deletion bigint, history bigint, generation bigint) RETURNS boolean
+LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $worker$
+BEGIN
+    IF public.hubuum_archive_history_entry(runtime,runtime_token,image,deletion) IS NOT TRUE THEN RETURN false; END IF;
+    IF public.hubuum_history_producer_execution(parent,child,child_token) IS NOT TRUE THEN RETURN false; END IF;
+    IF public.hubuum_history_publication_execution(parent,parent_token,image,deletion,history,generation,'archive_read') IS NOT TRUE THEN RETURN false; END IF;
+    RETURN EXISTS (SELECT 1 FROM hubuum_control.history_publication_owners p WHERE p.id=parent AND p.runtime_id=runtime);
+END $worker$;
+REVOKE ALL ON FUNCTION hubuum_control.archive_retrieval_reader(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint) FROM PUBLIC;
+
 CREATE FUNCTION hubuum_control.archive_retrieval_poll_worker(
     parent uuid, parent_token uuid, child uuid, child_token uuid, runtime uuid, runtime_token uuid,
     image uuid, deletion bigint, history bigint, generation bigint) RETURNS boolean
 LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $worker$
 BEGIN
     IF current_setting('transaction_isolation') NOT IN ('read committed','read uncommitted') THEN RETURN false; END IF;
-    IF public.hubuum_archive_history_entry(runtime,runtime_token,image,deletion) IS NOT TRUE THEN RETURN false; END IF;
-    IF public.hubuum_history_producer_execution(parent,child,child_token) IS NOT TRUE THEN RETURN false; END IF;
-    IF public.hubuum_history_publication_execution(parent,parent_token,image,deletion,history,generation,'archive_read') IS NOT TRUE THEN RETURN false; END IF;
-    RETURN EXISTS (SELECT 1 FROM hubuum_control.history_publication_owners p WHERE p.id=parent AND p.runtime_id=runtime);
+    RETURN hubuum_control.archive_retrieval_reader(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation);
 END $worker$;
 REVOKE ALL ON FUNCTION hubuum_control.archive_retrieval_poll_worker(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint) FROM PUBLIC;
 
@@ -6696,7 +6711,7 @@ BEGIN
     IF deadline <= clock_timestamp() THEN RAISE EXCEPTION 'Archive execution expired' USING ERRCODE='55000'; END IF;
     WITH expired AS (
         SELECT id FROM hubuum_control.history_archive_captures
-        WHERE expires_at <= clock_timestamp() AND NOT publication_claimed ORDER BY expires_at,id LIMIT 16 FOR UPDATE
+        WHERE expires_at <= clock_timestamp() AND NOT publication_claimed ORDER BY expires_at,id LIMIT 16 FOR UPDATE SKIP LOCKED
     ), removed AS (
         DELETE FROM hubuum_control.history_archive_captures c USING expired WHERE c.id=expired.id RETURNING c.bytes
     )
@@ -6757,6 +6772,94 @@ BEGIN
 END $record$;
 REVOKE ALL ON FUNCTION public.hubuum_history_archive_record_retrieval_observation(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid,bytea,jsonb,integer,integer,bytea,text,timestamptz) FROM PUBLIC;
 
+-- A descriptor with dependencies is readable only as a verified grouped
+-- source. Reading the frame never upgrades its own coverage to complete.
+CREATE FUNCTION hubuum_control.archive_read_group_pin(pin jsonb) RETURNS boolean
+LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog AS $pin$
+    SELECT (jsonb_typeof(pin->'read_budget_root')='string'
+        AND NOT (pin ?| ARRAY['task_id','movement','receipt_scope'])
+        AND pin #>> '{selection,family}'='collection_history'
+        AND jsonb_typeof(pin->'authorization')='object'
+        AND CASE
+            WHEN deps='[]'::jsonb THEN pin->>'coverage'='complete'
+            WHEN jsonb_typeof(deps) IS DISTINCT FROM 'array' THEN false
+            WHEN jsonb_array_length(deps) BETWEEN 1 AND 128 THEN
+                pin->>'coverage'='dependency_incomplete'
+                AND descriptor->'format_version' IN ('1'::jsonb,'2'::jsonb,'3'::jsonb)
+                AND proof->'authorization'=pin->'authorization'
+                AND proof #> '{authorization,identity}'=descriptor->'identity'
+                AND proof->'valid_from'=descriptor->'valid_from'
+                AND proof->'valid_to'=descriptor->'valid_to'
+                AND proof->'payload_digest'=descriptor->'payload_digest'
+                AND (SELECT count(DISTINCT value) FROM jsonb_array_elements_text(deps)
+                     WHERE value <> descriptor #>> '{identity,version}'
+                       AND value ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
+                    = jsonb_array_length(deps)
+            ELSE false
+        END) IS TRUE
+    FROM (SELECT pin->'archive' AS descriptor, pin #> '{archive,dependencies}' AS deps,
+                 pin #> '{hot,verified_primary_v1}' AS proof) AS facts
+$pin$;
+REVOKE ALL ON FUNCTION hubuum_control.archive_read_group_pin(jsonb) FROM PUBLIC;
+
+-- A retained dependency and its referring capture share a single cumulative
+-- allowance. The caller locks the member first (or is inserting it), then
+-- this helper locks the self-rooted owner. Never follow a chain of owners.
+-- A root debit is written by the caller itself. Retiring a member never
+-- refunds its owner, and retiring the owner makes further debits impossible.
+CREATE FUNCTION hubuum_control.archive_read_budget(pin jsonb, debit bigint, deadline timestamptz)
+RETURNS void LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog AS $budget$
+DECLARE
+    root_id uuid := (pin->>'read_budget_root')::uuid;
+    member_id uuid := (pin->>'id')::uuid;
+    cutoff timestamptz := (pin->>'available_until')::timestamptz;
+    consumed bigint := (pin->>'reserved_read_bytes')::bigint;
+    anchor jsonb; aggregate_bytes bigint; checked_at timestamptz;
+BEGIN
+    IF root_id=member_id THEN
+        anchor := pin;
+    ELSE
+        SELECT c.material INTO anchor FROM hubuum_control.history_archive_captures c
+            WHERE c.id=root_id AND c.principal=(pin->>'principal')::uuid
+                AND c.expires_at>=cutoff AND NOT c.retrieval_withdrawn
+                AND c.material->>'read_budget_root'=root_id::text
+            FOR UPDATE;
+    END IF;
+    checked_at := clock_timestamp();
+    aggregate_bytes := (anchor->>'reserved_read_bytes')::bigint;
+    IF (anchor IS NOT NULL AND root_id::text=pin->>'read_budget_root'
+        AND root_id<>'00000000-0000-0000-0000-000000000000'::uuid
+        AND anchor->>'id'=root_id::text AND anchor->>'principal'=pin->>'principal'
+        AND hubuum_control.archive_read_group_pin(anchor)
+        AND hubuum_control.archive_read_group_pin(pin)
+        AND (anchor->>'available_until')::timestamptz>=cutoff
+        AND anchor->'fence'=pin->'fence'
+        AND pin #>> '{execution,history,incarnation}'=pin #>> '{fence,incarnation}'
+        AND (pin #>> '{execution,history,deletion_revision}')::bigint=(pin #>> '{fence,revision}')::bigint
+        AND anchor #> '{execution,history}'=pin #> '{execution,history}'
+        AND anchor #> '{execution,generation}'=pin #> '{execution,generation}'
+        AND (pin #>> '{execution,history,authority_revision}')::bigint=
+            (SELECT authority_revision FROM hubuum_control.history_lifecycle_control WHERE id=1)
+        AND (pin #>> '{execution,generation}')::bigint=
+            (SELECT generation FROM hubuum_control.history_publication_control WHERE id=1)
+        AND cutoff>checked_at AND deadline>checked_at
+        AND (pin #>> '{selection,resource}') IS NOT NULL AND (anchor #>> '{selection,resource}') IS NOT NULL
+        AND public.hubuum_history_archive_resource_available((pin #>> '{selection,resource}')::uuid)
+        AND public.hubuum_history_archive_resource_available((anchor #>> '{selection,resource}')::uuid)
+        AND consumed BETWEEN 0 AND aggregate_bytes AND debit>=0) IS NOT TRUE THEN
+        RAISE EXCEPTION 'Archive shared read budget unavailable' USING ERRCODE='55000';
+    END IF;
+    IF debit>67108864-aggregate_bytes THEN
+        RAISE EXCEPTION 'Archive cumulative read work exhausted' USING ERRCODE='54000';
+    END IF;
+    IF root_id<>member_id AND debit>0 THEN
+        UPDATE hubuum_control.history_archive_captures
+            SET material=jsonb_set(anchor,'{reserved_read_bytes}',to_jsonb(aggregate_bytes+debit))
+            WHERE id=root_id;
+    END IF;
+END $budget$;
+REVOKE ALL ON FUNCTION hubuum_control.archive_read_budget(jsonb,bigint,timestamptz) FROM PUBLIC;
+
 -- Reopen an existing attachment with a fresh registered reader. Never replace
 -- the original producer or its cumulative read reservation.
 CREATE FUNCTION public.hubuum_history_archive_resume_retrieval(
@@ -6766,32 +6869,46 @@ CREATE FUNCTION public.hubuum_history_archive_resume_retrieval(
 RETURNS TABLE(material jsonb, observations jsonb, observed_at timestamptz, budget_limited boolean, withdrawn boolean, task_collection integer)
 LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $resume$
 DECLARE original jsonb; cutoff timestamptz; can_read boolean; bindings_match boolean; consumed bigint; checked_at timestamptz;
-    task_number integer; task_resource text;
+    task_number integer; task_resource text; debit bigint;
 BEGIN
-    IF hubuum_control.archive_retrieval_poll_worker(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation) IS NOT TRUE THEN
-        RAISE EXCEPTION 'Archive reader is unavailable' USING ERRCODE='55000';
+    IF access_mode='inspect_path' THEN
+        -- A path is inspected in one fixed snapshot after external policy I/O.
+        -- Do not lock captures here. The caller must also verify the original
+        -- execution for a direct reader without a consumer subscription.
+        IF current_setting('transaction_isolation') <> 'repeatable read'
+           OR hubuum_control.archive_retrieval_reader(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation) IS NOT TRUE THEN
+            RAISE EXCEPTION 'Archive path reader is unavailable' USING ERRCODE='55000';
+        END IF;
+        SELECT c.material,c.expires_at,c.retrieval_withdrawn INTO original,cutoff,withdrawn
+            FROM hubuum_control.history_archive_captures c
+            WHERE c.id=capture AND c.principal=actor AND hubuum_control.archive_read_group_pin(c.material);
+        IF NOT FOUND THEN RAISE EXCEPTION 'Archive path capture unavailable' USING ERRCODE='55000'; END IF;
+    ELSE
+        IF hubuum_control.archive_retrieval_poll_worker(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation) IS NOT TRUE THEN
+            RAISE EXCEPTION 'Archive reader is unavailable' USING ERRCODE='55000';
+        END IF;
+        IF access_mode NOT IN ('inspect','reserve_read','withdraw') THEN
+            RAISE EXCEPTION 'Invalid archive retrieval access mode' USING ERRCODE='22023';
+        END IF;
+        -- Pin the task row before its capture, using the existing stable-identity index.
+        SELECT t.id,(t.discovery_metadata #>> '{data,target,collection_id}')::integer,
+            t.logical_identity #>> '{references,/discovery_metadata/data/target/collection_id,reference,identity}'
+            INTO task_number,task_collection,task_resource
+            FROM public.tasks t WHERE t.logical_identity #>> '{subject,identity,identity}'=capture::text
+              AND t.kind='archive_query' AND t.discovery_metadata #>> '{data,target,type}'='collection'
+              AND t.logical_identity #>> '{references,/submitted_by,reference,identity}'=actor::text
+              AND t.deleted_at IS NULL AND t.cancel_requested_at IS NULL AND t.status NOT IN ('failed','cancelled')
+              AND public.hubuum_task_admission_allowed(t.id) AND public.hubuum_task_outputs_visible(t.id)
+            FOR SHARE OF t;
+        SELECT c.material,c.expires_at,c.retrieval_withdrawn INTO original,cutoff,withdrawn
+            FROM hubuum_control.history_archive_captures c
+            WHERE c.id=capture AND c.principal=actor AND
+              (CASE WHEN c.material ? 'task_id' THEN (c.material->>'task_id')::integer=task_number
+                  AND c.material #>> '{selection,resource}'=task_resource AND task_collection IS NOT NULL
+               ELSE task_number IS NULL AND (c.retrieval_withdrawn OR EXISTS (
+                  SELECT 1 FROM hubuum_control.archive_retrieval_consumers sub WHERE sub.capture_id=c.id)) END)
+            FOR UPDATE OF c;
     END IF;
-    IF access_mode NOT IN ('inspect','reserve_read','withdraw') THEN
-        RAISE EXCEPTION 'Invalid archive retrieval access mode' USING ERRCODE='22023';
-    END IF;
-    -- Pin the task row before its capture, using the existing stable-identity index.
-    SELECT t.id,(t.discovery_metadata #>> '{data,target,collection_id}')::integer,
-        t.logical_identity #>> '{references,/discovery_metadata/data/target/collection_id,reference,identity}'
-        INTO task_number,task_collection,task_resource
-        FROM public.tasks t WHERE t.logical_identity #>> '{subject,identity,identity}'=capture::text
-          AND t.kind='archive_query' AND t.discovery_metadata #>> '{data,target,type}'='collection'
-          AND t.logical_identity #>> '{references,/submitted_by,reference,identity}'=actor::text
-          AND t.deleted_at IS NULL AND t.cancel_requested_at IS NULL AND t.status NOT IN ('failed','cancelled')
-          AND public.hubuum_task_admission_allowed(t.id) AND public.hubuum_task_outputs_visible(t.id)
-        FOR SHARE OF t;
-    SELECT c.material,c.expires_at,c.retrieval_withdrawn INTO original,cutoff,withdrawn
-        FROM hubuum_control.history_archive_captures c
-        WHERE c.id=capture AND c.principal=actor AND
-          (CASE WHEN c.material ? 'task_id' THEN (c.material->>'task_id')::integer=task_number
-              AND c.material #>> '{selection,resource}'=task_resource AND task_collection IS NOT NULL
-           ELSE task_number IS NULL AND (c.retrieval_withdrawn OR EXISTS (
-              SELECT 1 FROM hubuum_control.archive_retrieval_consumers sub WHERE sub.capture_id=c.id)) END)
-        FOR UPDATE OF c;
     IF NOT FOUND THEN RETURN; END IF;
     checked_at := clock_timestamp();
     IF deadline <= checked_at OR (original #>> '{fence,incarnation}')::uuid IS DISTINCT FROM image
@@ -6833,10 +6950,15 @@ BEGIN
         observations := '[]'::jsonb;
     ELSIF access_mode='reserve_read' AND can_read AND checked_at<cutoff THEN
         consumed := (original->>'reserved_read_bytes')::bigint;
-        IF consumed+16777216>67108864 THEN budget_limited := true;
+        debit := 16777216;
+        IF original ? 'read_budget_root' THEN
+            debit := 8388608;
+            PERFORM hubuum_control.archive_read_budget(original,debit,deadline);
+        END IF;
+        IF consumed+debit>67108864 THEN budget_limited := true;
         ELSE
             UPDATE hubuum_control.history_archive_captures c
-                SET material=jsonb_set(original,'{reserved_read_bytes}',to_jsonb(consumed+16777216))
+                SET material=jsonb_set(original,'{reserved_read_bytes}',to_jsonb(consumed+debit))
                 WHERE c.id=capture RETURNING c.material INTO material;
         END IF;
     END IF;
@@ -7625,11 +7747,32 @@ CREATE OR REPLACE FUNCTION public.hubuum_history_archive_capture_save(replacemen
     registration uuid, ownership uuid, image uuid, revision bigint) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE target uuid := (replacement->>'id')::uuid; encoded integer := octet_length(replacement::text)+64;
-    counter hubuum_control.history_archive_capture_capacity%ROWTYPE; expired record;
+    counter hubuum_control.history_archive_capture_capacity%ROWTYPE; expired record; original jsonb; deadline timestamptz;
 BEGIN
-    IF NOT public.hubuum_archive_history_entry(registration,ownership,image,revision)
-        OR (replacement #>> '{fence,incarnation}')::uuid<>image OR (replacement #>> '{fence,revision}')::bigint<>revision
-        OR (replacement->>'runtime')::uuid<>registration THEN RETURN FALSE; END IF;
+    IF public.hubuum_archive_history_entry(registration,ownership,image,revision) IS NOT TRUE
+        OR (replacement #>> '{fence,incarnation}')::uuid IS DISTINCT FROM image
+        OR (replacement #>> '{fence,revision}')::bigint IS DISTINCT FROM revision
+        OR (replacement->>'runtime')::uuid IS DISTINCT FROM registration THEN RETURN FALSE; END IF;
+    IF replacement ? 'read_budget_root' THEN
+        deadline := COALESCE((replacement #>> '{execution,deadline}')::timestamptz,'infinity'::timestamptz);
+        IF expected_work IS NOT NULL THEN
+            SELECT c.material INTO original FROM hubuum_control.history_archive_captures c
+                WHERE c.id=target AND c.principal=(replacement->>'principal')::uuid
+                  AND NOT c.retrieval_withdrawn AND c.expires_at>clock_timestamp()
+                  AND c.material-'reserved_read_bytes'=replacement-'reserved_read_bytes'
+                  AND (c.material->>'reserved_read_bytes')::bigint=expected_work FOR UPDATE;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'Archive shared read budget unavailable' USING ERRCODE='55000';
+            END IF;
+            PERFORM hubuum_control.archive_read_budget(original,
+                (replacement->>'reserved_read_bytes')::bigint-expected_work,deadline);
+            UPDATE hubuum_control.history_archive_captures SET material=replacement WHERE id=target;
+            RETURN TRUE;
+        END IF;
+        IF (replacement->>'reserved_read_bytes')::bigint IS DISTINCT FROM 0 THEN
+            RAISE EXCEPTION 'Archive shared read budget unavailable' USING ERRCODE='55000';
+        END IF;
+    END IF;
     IF expected_work IS NOT NULL THEN
         UPDATE hubuum_control.history_archive_captures SET material=replacement
             WHERE id=target AND principal=(replacement->>'principal')::uuid AND expires_at>clock_timestamp()
@@ -7642,13 +7785,20 @@ BEGIN
     IF COALESCE((SELECT generation FROM hubuum_control.history_archive_catalogs WHERE resource=(replacement #>> '{selection,resource}')::uuid),0)
         <>(replacement->>'generation')::bigint THEN RETURN FALSE; END IF;
     SELECT * INTO STRICT counter FROM hubuum_control.history_archive_capture_capacity WHERE id=1 FOR UPDATE;
+    -- Expired subscriptions release retrieval capacity under their capture
+    -- locks. Lock a new member's root before cleanup can take that capacity,
+    -- in the same order as attachment and withdrawal. Recheck after cleanup.
+    IF replacement ? 'read_budget_root' AND replacement->>'read_budget_root' <> target::text THEN
+        PERFORM hubuum_control.archive_read_budget(replacement,0,deadline);
+    END IF;
     -- Select the batch once. Rescanning a locking subquery during DELETE can
-    -- select more expired captures as earlier rows disappear.
+    -- select more expired captures as earlier rows disappear. Both cleanup
+    -- paths skip locked rows so tied expiries cannot invert member/root order.
     FOR expired IN
         WITH batch AS MATERIALIZED (
             SELECT id FROM hubuum_control.history_archive_captures
             WHERE expires_at <= clock_timestamp() AND NOT publication_claimed
-            ORDER BY expires_at, id LIMIT 16 FOR UPDATE
+            ORDER BY expires_at, id LIMIT 16 FOR UPDATE SKIP LOCKED
         )
         DELETE FROM hubuum_control.history_archive_captures c USING batch
         WHERE c.id=batch.id RETURNING c.bytes
@@ -7658,6 +7808,9 @@ BEGIN
     IF encoded>5242880 OR counter.captures>=1024 OR counter.bytes+encoded>1073741824 THEN
         UPDATE hubuum_control.history_archive_capture_capacity SET captures=counter.captures,bytes=counter.bytes WHERE id=1;
         RETURN FALSE;
+    END IF;
+    IF replacement ? 'read_budget_root' THEN
+        PERFORM hubuum_control.archive_read_budget(replacement,0,deadline);
     END IF;
     INSERT INTO hubuum_control.history_archive_captures(id,principal,expires_at,material,bytes)
         VALUES(target,(replacement->>'principal')::uuid,(replacement->>'available_until')::timestamptz,replacement,encoded);

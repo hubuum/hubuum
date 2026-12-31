@@ -16,6 +16,18 @@ The normative semantics of that Rust surface are documented in the
 [storage contract](../storage_boundary/contract.md). The Rust declarations,
 semantic coverage inventory, and contract documentation must change together.
 
+SDK 0.20 adds `HistoryArchiveReadGroup` to select shared accounting for
+retained collection reads. Adapters must implement
+`HistoryArchiveStorage::validate_history_archive_path` for a single
+snapshot of all prepared readers. See the
+[adapter upgrade](../storage_adapter_sdk.md#upgrading-from-019-to-020)
+for the required checks, atomic debits and compatibility with independent pins.
+
+`HistoryArchiveCapture::can_read_retained` also admits a verified grouped
+frame with unresolved version dependencies. Preserve its incomplete
+coverage until the service verifies the complete group. This affects
+the history archive service and adapters using the 0.20 development SDK.
+
 SDK 0.20 adds `LifecycleDeliverySlot::invalidate_recovered_review` for
 physical recovery. Adapters must invalidate prior reviews and their replay
 receipts in the application incarnation transaction. See the

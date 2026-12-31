@@ -79,6 +79,24 @@ impl MemoryStateLock {
         )?;
         Ok(state)
     }
+
+    /// The leaf already owns this read guard. Each sibling's producer and
+    /// request must still be live under its own original execution context.
+    pub(super) fn check_archive_path_member(
+        &self,
+        state: &MemoryState,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        permit.validate_scope(permit.execution_scope())?;
+        MEMORY_EXECUTION_SCOPE.sync_scope(permit.execution_scope().clone(), || {
+            self.require_application_access(
+                state,
+                HistoryEntry::Archive(permit.producer()),
+                Some(permit.application()),
+            )
+        })
+    }
+
     pub(super) async fn write_history_archive(
         &self,
         permit: &HistoryArchiveExecutionPermit,

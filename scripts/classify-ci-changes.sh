@@ -201,7 +201,8 @@ for path in "$@"; do
     docs/performance/scheduling_acceptance.json | docs/performance/scheduling_integration.json)
       # Retained measurement evidence; no build or test consumes this report.
       ;;
-    docs/generated/project_inventory.json | docs/querying.md | docs/webhook_notifications.md)
+    docs/generated/project_inventory.json | docs/querying.md | docs/webhook_notifications.md | \
+      docs/contracts/history-archive/examples.json)
       code=true
       rust=true
       ;;
