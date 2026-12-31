@@ -613,6 +613,12 @@ for traversal_path in src/services/authorized_traversal.rs src/services/authoriz
   assert_flag "$traversal_output" treetop_conformance true
 done
 
+archive_examples="$(bash "$classifier" docs/contracts/history-archive/examples.json)"
+assert_flag "$archive_examples" code true
+assert_flag "$archive_examples" rust true
+assert_flag "$archive_examples" documentation true
+assert_flag "$archive_examples" container false
+
 treetop_fixture_output="$(bash "$classifier" \
   docs/treetop/schema.cedarschema \
   docs/treetop/schema.json \

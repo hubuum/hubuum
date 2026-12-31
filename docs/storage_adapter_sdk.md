@@ -10,6 +10,11 @@ check: &HistoryArchivePathCheck) -> Result<(), StorageError>` as an async
 method. The application dispatcher, PostgreSQL and memory adapters and
 the external adapter compile test now require this operation.
 
+With the `openapi` feature, the schema for `StorageBackupHistorySection`
+uses the same snake_case names as Serde. Regenerate clients that expect
+PascalCase names. The Rust variants and existing data remain unchanged.
+See the [archive result examples](lifecycle_archive_contract.md).
+
 Follow the [group contract](storage_boundary/contract.md#grouped-archive-reads).
 Check the leaf and up to seven ancestors in one snapshot after policy
 evaluation. Use `HistoryArchivePathPin::validate` with the stored capture

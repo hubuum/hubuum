@@ -1,9 +1,11 @@
 use super::*;
+use crate::services::archive::ARCHIVE_EXAMPLES;
 use crate::services::deletion_recovery::{
     TaskReceiptService, TaskRetentionAdminAction, administer_task_retention,
     tests::after_repository_release,
 };
 use crate::test_support::receipt_erasure_test_database_urls;
+use actix_web::ResponseError;
 use hubuum_storage_core::TaskReceiptGeneration;
 use std::time::Duration;
 
@@ -106,7 +108,13 @@ async fn erased_archive_key_blocks_replay_after_fresh_login(#[case] backend: Sto
             )
         })
         .await;
-        assert!(matches!(result, Err(ApiError::NotFound(_))));
+        let Err(error @ ApiError::NotFound(_)) = result else {
+            panic!("an erased key must conceal the original archive task")
+        };
+        assert_eq!(
+            ARCHIVE_EXAMPLES["invalidation"]["erased"],
+            json!({"method": "POST", "status": error.status_code().as_u16()})
+        );
         assert_eq!(ctx.storage.read_task_control().await.unwrap(), before);
         ctx.storage.unregister_runtime(runtime).await.unwrap();
     })

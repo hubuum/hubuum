@@ -1,4 +1,7 @@
 //! Prepare the bounded, private result of a claimed archive query.
+#[cfg(test)]
+mod contract;
+
 use super::*;
 use crate::models::{Collection, NewTaskEventRecord, TaskKind, TaskResultCounts, TaskStatus};
 use crate::services::artifacts::{TaskOutput, TaskPublication, error as artifact_error};

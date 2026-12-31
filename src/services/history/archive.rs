@@ -9,6 +9,15 @@ pub use path::{HistoryArchiveDependencies, HistoryArchivePath};
 pub use submission::{ArchiveTaskReference, ArchiveTaskSubmission};
 pub(crate) use worker::{execute_task, poll_provider};
 
+#[cfg(test)]
+pub(crate) static ARCHIVE_EXAMPLES: std::sync::LazyLock<serde_json::Value> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!(
+            "../../../docs/contracts/history-archive/examples.json"
+        ))
+        .unwrap()
+    });
+
 #[cfg(unix)]
 mod migration;
 #[cfg(all(unix, test, feature = "integration-test-support"))]

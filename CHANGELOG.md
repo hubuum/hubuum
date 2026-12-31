@@ -1128,6 +1128,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- OpenAPI now lists the history section names that the server already sends,
+  including `collection_history`. Regenerate clients that used the previous
+  PascalCase enum values. Stored data and HTTP payloads are unchanged (#514).
+
 - Physical recovery invalidates old lifecycle gap reviews, including retries
   of a previous acknowledgement. Operators must review visible gaps again.
   Recovery preserves the audit history and delivery reservations (#550).

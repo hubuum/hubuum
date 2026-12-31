@@ -746,20 +746,23 @@ and releases the application after all three copies are gone. Recovery in the
 new application incarnation leaves the completed batch without a cleanup task.
 This case uses a drained worker.
 
-### A worker killed after the first removal
+### A worker killed before or after the first removal
 
 A separate [PostgreSQL crash test](../tests/restore_contract/history_expiry/worker/crash.rs)
-keeps the leased worker in a subprocess. After one committed collection-history
-removal, the worker stops before its next checkpoint. Offline recovery must
-refuse to run while the worker holds the runtime lock. The parent sends
+keeps the leased worker in a subprocess. The worker pauses either just after
+signing the manifest or after committing the first collection-history removal.
+Offline recovery must refuse to run while the worker holds the runtime lock.
+The parent sends
 `SIGKILL` and checks that the runtime registration and task execution claim
 survive process death.
 
 The parent adds a finite hold before recovery. Signed recovery retires both
 stale owners, changes the application incarnation and keeps the application
-in quarantine. The hold blocks replay. Only the first copy may be absent.
-After the database clock reaches the hold deadline, replay finishes the same
-manifest, preserves the first receipt and releases quarantine. Restoring a
+in quarantine. The hold blocks replay. Before the first commit all copies
+must remain present and no removal receipt may exist. After that commit
+only the first copy may be absent and its receipt must survive.
+When the database clock reaches the hold deadline, replay finishes the same
+manifest, preserves any committed receipt and releases quarantine. Restoring a
 full image from before submission must remove the closed copies again while
 preserving the surviving history, receipts, per-member audit IDs and clocks.
 

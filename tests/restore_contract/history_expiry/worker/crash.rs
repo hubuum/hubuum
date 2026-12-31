@@ -1,4 +1,4 @@
-//! Process death after a committed removal, before the next protection pass.
+//! Process death on either side of the first committed removal.
 use super::*;
 use diesel::sql_types::{BigInt, Integer, Text};
 use hubuum::errors::ApiError;
@@ -6,18 +6,26 @@ use hubuum_storage_postgres::PostgresStorageError;
 use hubuum_storage_postgres::test_support::{
     database_role_tests_enabled, integration_test_database_roles,
 };
+use serde::{Deserialize, Serialize};
 use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::time::sleep;
 
-const COMMITTED: &str = "expiry-committed ";
+const PAUSED: &str = "expiry-paused ";
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+enum StopAfter {
+    SignedManifest,
+    FirstRemoval,
+}
 
 #[tokio::test]
 #[ignore = "subprocess fixture for PostgreSQL history expiry crash recovery"]
-async fn worker_after_first_commit() {
-    let key = serde_json::from_str(&std::env::var("HUBUUM_TEST_EXPIRY_POLICY").unwrap()).unwrap();
+async fn pause_history_worker() {
+    let (key, stop): (HistoryPolicyKey, StopAfter) =
+        serde_json::from_str(&std::env::var("HUBUUM_TEST_EXPIRY_CRASH").unwrap()).unwrap();
     let pool = postgres_test_pool_with_timeout(
         &runtime_database_url(),
         2,
@@ -36,18 +44,20 @@ async fn worker_after_first_commit() {
             let protection = history_replay_fixture_protection(&pool, directory, key_file)
                 .await
                 .unwrap();
-            worker
-                .run_in_scope(
-                    scope,
-                    worker.process_history_expiry_task(
-                        HistoryExpiryTaskRequest::new(lease, None).with_protection(protection),
-                    ),
-                )
-                .await
-                .unwrap();
+            if matches!(stop, StopAfter::FirstRemoval) {
+                worker
+                    .run_in_scope(
+                        scope,
+                        worker.process_history_expiry_task(
+                            HistoryExpiryTaskRequest::new(lease, None).with_protection(protection),
+                        ),
+                    )
+                    .await
+                    .unwrap();
+            }
             // Keep the runtime lock and claim live. No next checkpoint, finalization
             // or registration cleanup can occur before the parent kills this process.
-            println!("\n{COMMITTED}{}", json!([batch, task]));
+            println!("\n{PAUSED}{}", json!([batch, task]));
             std::future::pending::<()>().await;
         },
     )
@@ -83,17 +93,21 @@ async fn ownership(pool: &PostgresPool, task: TaskId) -> (i64, i64) {
     .unwrap()
 }
 
-async fn crash_after_removal(signed: &SignedRestore<'_>, key: HistoryPolicyKey) -> (Uuid, TaskId) {
+async fn crash_worker(
+    signed: &SignedRestore<'_>,
+    key: HistoryPolicyKey,
+    stop: StopAfter,
+) -> (Uuid, TaskId) {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "restore_contract::history_expiry::worker::crash::worker_after_first_commit",
+            "restore_contract::history_expiry::worker::crash::pause_history_worker",
             "--ignored",
             "--nocapture",
         ])
         .env(
-            "HUBUUM_TEST_EXPIRY_POLICY",
-            serde_json::to_string(&key).unwrap(),
+            "HUBUUM_TEST_EXPIRY_CRASH",
+            serde_json::to_string(&(key, stop)).unwrap(),
         )
         .current_dir(signed.repository.parent().unwrap())
         .stdout(Stdio::piped())
@@ -101,16 +115,16 @@ async fn crash_after_removal(signed: &SignedRestore<'_>, key: HistoryPolicyKey) 
         .spawn()
         .unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let committed = timeout(Duration::from_secs(60), async {
+    let paused = timeout(Duration::from_secs(60), async {
         while let Ok(Some(line)) = lines.next_line().await {
-            if let Some(record) = line.strip_prefix(COMMITTED) {
+            if let Some(record) = line.strip_prefix(PAUSED) {
                 return serde_json::from_str(record).ok();
             }
         }
         None
     })
     .await;
-    let live = if matches!(committed, Ok(Some(_))) {
+    let live = if matches!(paused, Ok(Some(_))) {
         timeout(
             Duration::from_secs(15),
             signed
@@ -125,15 +139,15 @@ async fn crash_after_removal(signed: &SignedRestore<'_>, key: HistoryPolicyKey) 
     if child.try_wait().unwrap().is_none() {
         child.kill().await.unwrap();
     }
-    let committed = committed
+    let paused = paused
         .expect("worker timed out")
-        .expect("worker exited before a durable removal");
+        .expect("worker exited before reaching its crash point");
     assert_eq!(child.wait().await.unwrap().signal(), Some(libc::SIGKILL));
     assert!(
         matches!(live, Some(Err(ApiError::ServiceUnavailable(ref reason))) if reason.contains("Runtime isolation is busy")),
         "offline recovery must exclude a live worker: {live:?}"
     );
-    committed
+    paused
 }
 
 async fn assert_member_audit(worker: &PostgresStorage, intent: &HistoryExpiryIntent) {
@@ -188,12 +202,22 @@ async fn assert_member_audit(worker: &PostgresStorage, intent: &HistoryExpiryInt
     .await;
 }
 
+#[rstest]
+#[case::signed_manifest(StopAfter::SignedManifest)]
+#[case::first_removal(StopAfter::FirstRemoval)]
 #[tokio::test]
-async fn signed_recovery_reconciles_a_killed_history_worker_before_replay() {
-    with_signed_restore(StorageBackendKind::Postgres, verify_crash_recovery).await;
+async fn signed_recovery_reconciles_a_killed_history_worker_before_replay(#[case] stop: StopAfter) {
+    with_signed_restore(StorageBackendKind::Postgres, async |signed, admitted| {
+        verify_crash_recovery(signed, admitted, stop).await;
+    })
+    .await;
 }
 
-async fn verify_crash_recovery(signed: SignedRestore<'_>, admitted: &mut Option<AdmittedBackup>) {
+async fn verify_crash_recovery(
+    signed: SignedRestore<'_>,
+    admitted: &mut Option<AdmittedBackup>,
+    stop: StopAfter,
+) {
     let SignedRestore {
         fixture,
         pool,
@@ -213,7 +237,7 @@ async fn verify_crash_recovery(signed: SignedRestore<'_>, admitted: &mut Option<
     survivors.remove_expected(&closed);
     let previous = storage.read_application_control().await.unwrap();
     let before_recovery = AssertUnwindSafe(async {
-        let (batch, task) = crash_after_removal(&signed, key).await;
+        let (batch, task) = crash_worker(&signed, key, stop).await;
         assert_eq!(ownership(pool, task).await, (1, 1));
         let crashed = storage.capture_history_lifecycle().await.unwrap();
         let partial = crashed
@@ -292,8 +316,10 @@ async fn verify_crash_recovery(signed: SignedRestore<'_>, admitted: &mut Option<
     );
     assert!(!quarantined.is_released_for(&storage.read_deletion_control().await.unwrap()));
     assert_eq!(partial.manifest().members().len(), closed.len());
-    let [first] = partial.removals() else {
-        panic!("exactly one durable receipt at process loss")
+    let removed = match (stop, partial.removals()) {
+        (StopAfter::SignedManifest, []) => None,
+        (StopAfter::FirstRemoval, [first]) => Some(first.target()),
+        _ => panic!("unexpected removal receipts at {stop:?}"),
     };
     let blocked = fixture
         .reapply_recovered_control(repository, key_file)
@@ -318,7 +344,7 @@ async fn verify_crash_recovery(signed: SignedRestore<'_>, admitted: &mut Option<
     for &target in &closed {
         assert_eq!(
             race::copy_present(&mut observer, Family::Collection, target).await,
-            target != first.target()
+            Some(target) != removed
         );
     }
     timeout(Duration::from_secs(30), async {
@@ -340,7 +366,7 @@ async fn verify_crash_recovery(signed: SignedRestore<'_>, admitted: &mut Option<
         .reapply_recovered_control(repository, key_file)
         .await
         .unwrap();
-    trace.assert_captures(closed.len(), 1);
+    trace.assert_captures(closed.len(), partial.removals().len());
     let complete = storage.capture_history_lifecycle().await.unwrap();
     let intent = complete
         .control()
@@ -350,7 +376,9 @@ async fn verify_crash_recovery(signed: SignedRestore<'_>, admitted: &mut Option<
         .unwrap();
     assert_eq!(intent.manifest(), partial.manifest());
     assert!(intent.is_complete());
-    assert!(intent.removals().contains(first));
+    for receipt in partial.removals() {
+        assert!(intent.removals().contains(receipt));
+    }
     assert!(
         storage
             .read_application_control()

@@ -49,6 +49,10 @@ after each archive response. On supported listeners, budget one additional
 socket descriptor per connection for this check. Windows listeners and multiplexed connections currently
 report these modes as unsupported.
 
+See the [archive result contract](lifecycle_archive_contract.md) for shared
+request and response examples, the distinction between an empty answer and
+incomplete coverage, and the checks required before displaying a result.
+
 ## Archive request audit events
 
 A caller with `ReadAudit` on the original collection can filter
