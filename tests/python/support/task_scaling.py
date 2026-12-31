@@ -202,8 +202,20 @@ def _retention_operation(rows, acquired, commit):
         if len(locks) == 2:
             nested = max(locks, key=lambda r: (r["start_us"], r["end_us"]))
             require(acquired <= nested["start_us"], "Overlapping retention lock calls")
+            before = {"pre_relock": nested["start_us"] - acquired}
+            if "task_insert" in phases:
+                insert = phases["task_insert"]
+                require(sum(row["phase"] == "task_insert" for row in rows) == 1
+                        and type(insert.get("start_us")) is type(insert.get("end_us")) is int
+                        and acquired <= insert["start_us"] <= insert["end_us"] <= nested["start_us"],
+                        "Invalid admission insert timing")
+                before = {
+                    "pre_insert": insert["start_us"] - acquired,
+                    "task_insert": insert["end_us"] - insert["start_us"],
+                    "pre_receipt": nested["start_us"] - insert["end_us"],
+                }
             return "admission", {
-                "pre_relock": nested["start_us"] - acquired,
+                **before,
                 "relock": nested["end_us"] - nested["start_us"],
                 "post_relock": commit - nested["end_us"],
             }

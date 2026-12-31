@@ -32,6 +32,17 @@ END $$;
 CREATE TRIGGER observe_transition AFTER INSERT OR UPDATE OF receipt_checkpoint, lease_token, finished_at OR DELETE
     ON public.tasks FOR EACH ROW EXECUTE FUNCTION task_probe.transition();
 
+-- Keep the transaction start in 'prepared' for the producer clock. The
+-- statement trigger also covers capacity accounting in AFTER ROW triggers.
+CREATE FUNCTION task_probe.task_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO task_probe.marks (phase, started, ended)
+    VALUES ('task_insert', statement_timestamp(), clock_timestamp());
+    RETURN NULL;
+END $$;
+CREATE TRIGGER observe_task_insert AFTER INSERT ON public.tasks
+    FOR EACH STATEMENT EXECUTE FUNCTION task_probe.task_insert();
+
 CREATE FUNCTION task_probe.retired() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     INSERT INTO task_probe.marks VALUES ('retired', NULL, OLD.expires_at);

@@ -1221,6 +1221,52 @@ async fn native_adapter_satisfies_shared_protected_admission_contract() {
     result.unwrap();
 }
 
+#[tokio::test]
+async fn protected_admission_rolls_back_when_reapplication_exceeds_the_authority_revision() {
+    use hubuum_storage_core::{StorageErrorKind, TaskQueueStorage};
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    // Keep the incarnation valid. Only decoding the full application state
+    // catches a reapplication receipt ahead of the deletion authority.
+    let changed = with_transaction(&fixture.pool, async |connection| {
+        assume_owner(connection).await?;
+        let changed = sql_query(
+            "UPDATE hubuum_control.application_control a
+             SET checkpoint=NULL, reapplication_revision=(d.material->>'revision')::bigint+1
+             FROM hubuum_control.deletion_authority d WHERE a.id=1 AND d.id=1",
+        )
+        .execute(connection)
+        .await?;
+        Ok::<_, PostgresStorageError>(changed)
+    })
+    .await;
+    let result = storage.create_task(fixture.request()).await;
+    let retained = with_transaction(&fixture.pool, async |connection| {
+        assume_owner(connection).await?;
+        let rows = sql_query(
+            "SELECT (SELECT count(*) FROM public.tasks WHERE submitted_by=$1)
+                  + (SELECT count(*) FROM hubuum_control.task_receipts
+                     WHERE principal_identity=$2) AS count",
+        )
+        .bind::<Integer, _>(fixture.principal)
+        .bind::<SqlUuid, _>(Uuid::from_bytes(*fixture.owner.as_bytes()))
+        .get_result::<Count>(connection)
+        .await?;
+        Ok::<_, PostgresStorageError>(rows.count)
+    })
+    .await;
+    fixture.finish().await;
+
+    assert_eq!(changed.unwrap(), 1);
+    assert_eq!(
+        result.unwrap_err().kind(),
+        StorageErrorKind::ValidationFailed
+    );
+    assert_eq!(retained.unwrap(), 0);
+}
+
 #[rstest]
 #[case::commit(false)]
 #[case::connection_loss_before_commit(true)]
@@ -1332,6 +1378,114 @@ async fn protected_admission(
     .unwrap();
     let fence = storage.read_application_control().await.unwrap().fence();
     ProtectedTaskAdmission::new(ticket, checkpoint, fence).unwrap()
+}
+
+#[cfg(feature = "query-capture")]
+#[tokio::test]
+async fn fresh_protected_admission_needs_no_standalone_capacity_lock_or_readbacks() {
+    use hubuum_storage_core::{StorageTaskSubmissionOutcome, TaskQueueStorage};
+    use hubuum_storage_postgres::capture_queries;
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let (result, queries) = capture_queries(storage.create_task(fixture.request())).await;
+    fixture.finish().await;
+
+    assert!(matches!(
+        result.unwrap(),
+        StorageTaskSubmissionOutcome::PendingProtection(_)
+    ));
+    // Retention lock, key lookup with capacity, insert with identity and
+    // application control, then receipt admission.
+    assert_eq!(queries.domain_queries(), 4, "{queries:?}");
+}
+
+async fn capacity_wait_precedes_task_insert(
+    holder: &mut PostgresConnection,
+) -> Result<bool, PostgresStorageError> {
+    use diesel::OptionalExtension;
+
+    // The AFTER INSERT accounting trigger also takes capacity. At that point
+    // the waiting backend would already hold a write lock on the task table.
+    loop {
+        let wait = sql_query(
+            "SELECT NOT EXISTS (
+                 SELECT 1 FROM pg_locks held WHERE held.pid=waiting.pid
+                   AND held.relation='public.tasks'::regclass AND held.mode='RowExclusiveLock'
+             ) AS allowed FROM pg_locks waiting
+             WHERE NOT waiting.granted AND pg_backend_pid()=ANY(pg_blocking_pids(waiting.pid))",
+        )
+        .get_result::<Flag>(holder)
+        .await
+        .optional()?;
+        if let Some(wait) = wait {
+            return Ok(wait.allowed);
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+#[rstest]
+#[case::fresh(false)]
+#[case::pending_replay(true)]
+#[tokio::test]
+async fn only_fresh_protected_admission_waits_for_capacity_before_insert(#[case] replay: bool) {
+    use std::time::Duration;
+
+    use hubuum_storage_core::StorageTaskSubmissionOutcome::{
+        DuplicatePendingProtection, PendingProtection,
+    };
+    use hubuum_storage_core::TaskQueueStorage;
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let request = fixture.request();
+    let previous = if replay {
+        Some(protected_admission(&storage, request.clone()).await)
+    } else {
+        None
+    };
+    let holder = integration_test_pool(1);
+    let result = with_transaction(&holder, async |connection| {
+        connection
+            .batch_execute("SAVEPOINT capacity; SELECT public.hubuum_task_capacity_lock()")
+            .await?;
+        let race = async {
+            let submission = storage.create_task(request);
+            tokio::pin!(submission);
+            let before_insert = tokio::select! {
+                done = &mut submission => return Ok((None, done)),
+                wait = capacity_wait_precedes_task_insert(connection) => wait?,
+            };
+            connection
+                .batch_execute("ROLLBACK TO SAVEPOINT capacity")
+                .await?;
+            Ok::<_, PostgresStorageError>((Some(before_insert), submission.await))
+        };
+        tokio::time::timeout(Duration::from_secs(5), race)
+            .await
+            .map_err(|_| {
+                PostgresStorageError::database(
+                    "Admission neither completed nor waited for capacity",
+                )
+            })?
+    })
+    .await;
+    fixture.finish().await;
+
+    let (waited_before_insert, outcome) = result.unwrap();
+    if let Some(admission) = previous {
+        assert_eq!(waited_before_insert, None, "replay must bypass capacity");
+        assert_eq!(
+            outcome.unwrap(),
+            DuplicatePendingProtection(admission.ticket().clone())
+        );
+    } else {
+        assert_eq!(waited_before_insert, Some(true));
+        assert!(matches!(outcome.unwrap(), PendingProtection(_)));
+    }
 }
 
 #[cfg(feature = "query-capture")]

@@ -6,8 +6,8 @@
 
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use diesel::dsl::sql;
-use diesel::prelude::{ExpressionMethods, OptionalExtension, QueryDsl};
-use diesel::sql_types::Bool;
+use diesel::prelude::{ExpressionMethods, NullableExpressionMethods, OptionalExtension, QueryDsl};
+use diesel::sql_types::{Bool, Jsonb};
 use diesel::{Insertable, Queryable, Selectable, SelectableHelper};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{GroupId, ImportTaskResultId, PrincipalId, TaskId};
@@ -18,11 +18,11 @@ use hubuum_query::{CursorValue, FilterField, QueryOptions};
 use hubuum_storage_core::{
     HistoryArchiveCaptureRequest, HistoryArchiveExecutionPermit, StorageBackupOutput,
     StorageBackupOutputSummary, StorageExportOutput, StorageExportOutputSummary,
-    StorageImportTaskResult, StoragePage, StorageTask, StorageTaskAccess,
+    StorageIdentityEvidence, StorageImportTaskResult, StoragePage, StorageTask, StorageTaskAccess,
     StorageTaskChildListQuery, StorageTaskCreateRequest, StorageTaskDurations, StorageTaskEvent,
     StorageTaskKind, StorageTaskListQuery, StorageTaskOutputLookup, StorageTaskReadTarget,
     StorageTaskReview, StorageTaskSearch, StorageTaskStatus, StorageTaskSubmissionOutcome,
-    TaskReceiptActivation, TaskSubmissionResolution,
+    TaskReceiptActivation, TaskReceiptBinding, TaskSubmissionResolution,
 };
 use serde_json::{Value, json};
 
@@ -31,6 +31,7 @@ use crate::operations::event_record::append_event;
 use crate::worker_notifications::notify_task_queue;
 use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
 
+use super::task_retention::{self, KeyLookup, PendingTaskRow};
 use super::task_rows::TaskRow;
 
 const DEFAULT_PAGE_WITH_LOOKAHEAD: usize = 101;
@@ -359,6 +360,24 @@ pub async fn create_task(
         .await
 }
 
+enum InsertedTask<'a> {
+    Ready(Box<TaskRow>),
+    Pending {
+        task: PendingTaskRow,
+        binding: &'a TaskReceiptBinding,
+        evidence: StorageIdentityEvidence,
+    },
+}
+
+impl InsertedTask<'_> {
+    fn id(&self) -> i32 {
+        match self {
+            Self::Ready(task) => task.id,
+            Self::Pending { task, .. } => task.id,
+        }
+    }
+}
+
 pub(crate) async fn create_task_on(
     connection: &mut PostgresConnection,
     request: StorageTaskCreateRequest,
@@ -367,54 +386,62 @@ pub(crate) async fn create_task_on(
     let mut new_task = NewTaskRow::from_request(&request)?;
     let submitted_by = request.submitted_by().id();
     let kind = request.kind();
-    let header = super::task_retention::lock_on(connection).await?;
-    let protected = header.activation.is_protected();
-    if !matches!(header.activation, TaskReceiptActivation::Disabled) {
-        if let Some(binding) = request.receipt_binding() {
-            if header.activation.key_fingerprint() != Some(binding.key_fingerprint()) {
-                return Err(PostgresStorageError::unavailable(
-                    "Task control signing key does not match",
+    let header = task_retention::lock_on(connection).await?;
+    let receipts_enabled = !matches!(header.activation, TaskReceiptActivation::Disabled);
+    let binding = request.receipt_binding().filter(|_| receipts_enabled);
+    if let Some(binding) = binding {
+        if header.activation.key_fingerprint() != Some(binding.key_fingerprint()) {
+            return Err(PostgresStorageError::unavailable(
+                "Task control signing key does not match",
+            ));
+        }
+        match task_retention::resolve_on(
+            connection,
+            &header,
+            binding.lookup(),
+            KeyLookup::LockCapacityIfFresh,
+        )
+        .await?
+        {
+            TaskSubmissionResolution::Fresh => {}
+            TaskSubmissionResolution::PendingProtection(ticket) => {
+                return Ok(StorageTaskSubmissionOutcome::DuplicatePendingProtection(
+                    ticket,
                 ));
             }
-            match super::task_retention::resolve_on(connection, &header, binding.lookup()).await? {
-                TaskSubmissionResolution::Fresh => {}
-                TaskSubmissionResolution::PendingProtection(ticket) => {
-                    return Ok(StorageTaskSubmissionOutcome::DuplicatePendingProtection(
-                        ticket,
-                    ));
-                }
-                TaskSubmissionResolution::Available(task) => {
-                    return Ok(StorageTaskSubmissionOutcome::DuplicateAvailable(*task));
-                }
-                TaskSubmissionResolution::DetailsExpired(receipt) => {
-                    return Ok(StorageTaskSubmissionOutcome::DuplicateDetailsExpired(
-                        receipt,
-                    ));
-                }
-                TaskSubmissionResolution::ExpiryProtectionRequired(receipt) => {
-                    return Ok(StorageTaskSubmissionOutcome::ExpiryProtectionRequired(
-                        receipt,
-                    ));
-                }
-                TaskSubmissionResolution::LegacyUnverifiable(receipt) => {
-                    return Ok(StorageTaskSubmissionOutcome::LegacyUnverifiable(receipt));
-                }
-                TaskSubmissionResolution::ProtectionDisabled => {
-                    return Err(PostgresStorageError::conflict(
-                        "Task receipt activation changed",
-                    ));
-                }
+            TaskSubmissionResolution::Available(task) => {
+                return Ok(StorageTaskSubmissionOutcome::DuplicateAvailable(*task));
             }
-            new_task.idempotency_key = None;
-        } else if new_task.idempotency_key.is_some() {
+            TaskSubmissionResolution::DetailsExpired(receipt) => {
+                return Ok(StorageTaskSubmissionOutcome::DuplicateDetailsExpired(
+                    receipt,
+                ));
+            }
+            TaskSubmissionResolution::ExpiryProtectionRequired(receipt) => {
+                return Ok(StorageTaskSubmissionOutcome::ExpiryProtectionRequired(
+                    receipt,
+                ));
+            }
+            TaskSubmissionResolution::LegacyUnverifiable(receipt) => {
+                return Ok(StorageTaskSubmissionOutcome::LegacyUnverifiable(receipt));
+            }
+            TaskSubmissionResolution::ProtectionDisabled => {
+                return Err(PostgresStorageError::conflict(
+                    "Task receipt activation changed",
+                ));
+            }
+        }
+        new_task.idempotency_key = None;
+    } else {
+        if receipts_enabled && new_task.idempotency_key.is_some() {
             return Err(PostgresStorageError::unavailable(
                 "Protected task submission requires a receipt binding",
             ));
         }
+        diesel::sql_query("SELECT public.hubuum_task_capacity_lock()")
+            .execute(connection)
+            .await?;
     }
-    diesel::sql_query("SELECT public.hubuum_task_capacity_lock()")
-        .execute(connection)
-        .await?;
     // A concurrent matching submission may have committed while this
     // transaction waited. Reading it must not consume the approval again.
     if let Some(key) = new_task.idempotency_key.as_deref() {
@@ -441,18 +468,51 @@ pub(crate) async fn create_task_on(
         }
     }
     use crate::schema::tasks::dsl as stored;
-    let task = diesel::insert_into(stored::tasks)
-        .values(new_task)
-        .returning(TaskRow::as_returning())
-        .get_result::<TaskRow>(connection)
-        .await?;
+    let insert = diesel::insert_into(stored::tasks).values(new_task);
+    let mut inserted = match binding {
+        Some(binding) => {
+            // The BEFORE trigger mints logical_identity. The retention lock
+            // already protects application control, and receipt admission
+            // rechecks the incarnation and exact task in the same transaction.
+            let (task, identity) = insert
+                .returning((
+                    (
+                        stored::id,
+                        stored::created_at,
+                        sql::<Jsonb>("public.hubuum_application_control_read()"),
+                    ),
+                    stored::logical_identity.assume_not_null(),
+                ))
+                .get_result::<(PendingTaskRow, Value)>(connection)
+                .await?;
+            InsertedTask::Pending {
+                task,
+                binding,
+                evidence: task_retention::decode(identity)?,
+            }
+        }
+        None => InsertedTask::Ready(Box::new(
+            insert
+                .returning(TaskRow::as_returning())
+                .get_result::<TaskRow>(connection)
+                .await?,
+        )),
+    };
+    let task_id = inserted.id();
     let archive_scope = if let Some((capture, permit)) = archive {
-        let evidence =
-            super::task_retention::task_identity_evidence_on(connection, task.id).await?;
+        let ready_evidence;
+        let evidence = match &inserted {
+            InsertedTask::Pending { evidence, .. } => evidence,
+            InsertedTask::Ready(_) => {
+                ready_evidence =
+                    task_retention::task_identity_evidence_on(connection, task_id).await?;
+                &ready_evidence
+            }
+        };
         let (capture, saved) = crate::backend::history_archive::capture_on_admission(
             connection,
             capture,
-            Some((TaskId::new(task.id)?, &evidence)),
+            Some((TaskId::new(task_id)?, evidence)),
             permit,
         )
         .await?;
@@ -477,30 +537,44 @@ pub(crate) async fn create_task_on(
             &approval
                 .context()
                 .clone()
-                .with_task_id(TaskId::new(task.id)?),
+                .with_task_id(TaskId::new(task_id)?),
         )
         .await?;
     }
     if let Some(invocation) = request.remote_invocation() {
-        super::task_retention::capture_invocation_on(connection, task.id, invocation).await?;
+        let identity =
+            task_retention::capture_invocation_on(connection, task_id, invocation).await?;
+        // Capturing the invocation updates the task and runs the identity
+        // trigger again. Validate the final evidence when issuing a receipt.
+        if let InsertedTask::Pending { evidence, .. } = &mut inserted {
+            *evidence = task_retention::decode(identity)?;
+        }
     }
-    if protected && let Some(binding) = request.receipt_binding() {
-        let ticket = super::task_retention::record_admission_on(
-            connection,
-            &header,
-            &task,
+    match inserted {
+        InsertedTask::Pending {
+            task,
             binding,
-            archive_scope,
-        )
-        .await?;
-        Ok(StorageTaskSubmissionOutcome::PendingProtection(ticket))
-    } else {
-        emit_queued_on(connection, &task).await?;
-        super::task_retention::emit_invocation_on(connection, task.id).await?;
-        log_task_queued(&task);
-        Ok(StorageTaskSubmissionOutcome::CreatedReady(
-            task.into_storage()?,
-        ))
+            evidence,
+        } => {
+            let ticket = task_retention::record_admission_on(
+                connection,
+                &header,
+                task,
+                &evidence,
+                binding,
+                archive_scope,
+            )
+            .await?;
+            Ok(StorageTaskSubmissionOutcome::PendingProtection(ticket))
+        }
+        InsertedTask::Ready(task) => {
+            emit_queued_on(connection, &task).await?;
+            task_retention::emit_invocation_on(connection, task.id).await?;
+            log_task_queued(&task);
+            Ok(StorageTaskSubmissionOutcome::CreatedReady(
+                task.into_storage()?,
+            ))
+        }
     }
 }
 

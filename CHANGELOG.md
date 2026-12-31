@@ -763,6 +763,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- The PostgreSQL transaction that creates a fresh protected import now
+  needs four queries instead of seven. It takes the capacity lock during
+  the key lookup and returns the task identity and application state with
+  the insert (#785).
+
 - PostgreSQL workers use a single ordered index to find each principal's
   oldest eligible task during queue refills. The Project 3 offline migration
   includes the index and the scheduler's query settings (#785).

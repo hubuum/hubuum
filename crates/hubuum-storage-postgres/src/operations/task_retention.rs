@@ -131,6 +131,10 @@ pub(crate) async fn task_identity_on(
     task_id: i32,
 ) -> Result<TaskIdentity, PostgresStorageError> {
     let evidence = task_identity_evidence_on(connection, task_id).await?;
+    task_identity(&evidence)
+}
+
+fn task_identity(evidence: &StorageIdentityEvidence) -> Result<TaskIdentity, PostgresStorageError> {
     match evidence.subject() {
         Some(StorageIdentitySubject::Task {
             identity: IdentityReference::Known { identity },
@@ -163,6 +167,19 @@ pub(crate) async fn task_key_slot_on(
     connection: &mut PostgresConnection,
     identity: &TaskSubmissionIdentity,
 ) -> Result<TaskKeySlot, PostgresStorageError> {
+    lookup_key_on(connection, identity, KeyLookup::Read).await
+}
+
+pub(super) enum KeyLookup {
+    Read,
+    LockCapacityIfFresh,
+}
+
+async fn lookup_key_on(
+    connection: &mut PostgresConnection,
+    identity: &TaskSubmissionIdentity,
+    lookup: KeyLookup,
+) -> Result<TaskKeySlot, PostgresStorageError> {
     #[derive(QueryableByName)]
     struct KeySlot {
         #[diesel(sql_type = Nullable<Jsonb>)]
@@ -170,10 +187,29 @@ pub(crate) async fn task_key_slot_on(
         #[diesel(sql_type = Nullable<Jsonb>)]
         reservation: Option<Value>,
     }
-    let row = diesel::sql_query("SELECT public.hubuum_task_receipt_read($1,$2) AS receipt, public.hubuum_reserved_task_key($2) AS reservation")
+    // Keep this statement separate from the retention lock. A contender
+    // needs a new snapshot after waiting for the previous writer to commit.
+    // Materialize both reads once and skip capacity entirely on a replay.
+    let statement = match lookup {
+        KeyLookup::Read => {
+            "SELECT public.hubuum_task_receipt_read($1,$2) AS receipt,
+                    public.hubuum_reserved_task_key($2) AS reservation"
+        }
+        KeyLookup::LockCapacityIfFresh => {
+            "WITH slot AS MATERIALIZED (
+                 SELECT public.hubuum_task_receipt_read($1,$2) AS receipt,
+                        public.hubuum_reserved_task_key($2) AS reservation
+             ) SELECT receipt, reservation,
+                      CASE WHEN receipt IS NULL AND reservation IS NULL
+                           THEN public.hubuum_task_capacity_lock() END
+               FROM slot"
+        }
+    };
+    let row = diesel::sql_query(statement)
         .bind::<SqlUuid, _>(Uuid::from_bytes(*identity.principal().as_bytes()))
         .bind::<Text, _>(identity.protected_key().as_str())
-        .get_result::<KeySlot>(connection).await?;
+        .get_result::<KeySlot>(connection)
+        .await?;
     match (row.receipt, row.reservation) {
         (None, None) => Ok(TaskKeySlot::Fresh),
         (Some(receipt), None) => Ok(TaskKeySlot::Receipt(Box::new(decode(receipt)?))),
@@ -217,10 +253,11 @@ fn visible_task(identity: TaskIdentity) -> tasks::BoxedQuery<'static, Pg> {
         .into_boxed()
 }
 
-pub(crate) async fn resolve_on(
+pub(super) async fn resolve_on(
     connection: &mut PostgresConnection,
     header: &ControlHeader,
     lookup: &TaskSubmissionLookup,
+    mode: KeyLookup,
 ) -> Result<TaskSubmissionResolution, PostgresStorageError> {
     match header.activation {
         TaskReceiptActivation::Disabled => return Ok(TaskSubmissionResolution::ProtectionDisabled),
@@ -231,7 +268,7 @@ pub(crate) async fn resolve_on(
         }
         TaskReceiptActivation::Protected { .. } => {}
     }
-    let receipt = match task_key_slot_on(connection, lookup.identity()).await? {
+    let receipt = match lookup_key_on(connection, lookup.identity(), mode).await? {
         TaskKeySlot::Fresh => return Ok(TaskSubmissionResolution::Fresh),
         TaskKeySlot::Receipt(receipt) => receipt,
         TaskKeySlot::Erased(reserved) => {
@@ -327,15 +364,25 @@ pub async fn lookup_task_submission(
     runtime
         .with_read_only_snapshot(async move |connection| {
             let header = read_on(connection).await?;
-            resolve_on(connection, &header, &lookup).await
+            resolve_on(connection, &header, &lookup, KeyLookup::Read).await
         })
         .await
 }
 
-pub(crate) async fn record_admission_on(
+/// Only these fields are needed to issue a receipt. The task's full
+/// payload stays in PostgreSQL until a caller actually needs a ready task.
+#[derive(Queryable)]
+pub(super) struct PendingTaskRow {
+    pub(super) id: i32,
+    created_at: chrono::NaiveDateTime,
+    application: Value,
+}
+
+pub(super) async fn record_admission_on(
     connection: &mut PostgresConnection,
     header: &ControlHeader,
-    task: &TaskRow,
+    task: PendingTaskRow,
+    evidence: &StorageIdentityEvidence,
     binding: &TaskReceiptBinding,
     archive_scope: Option<HistoryArchiveReceiptScope>,
 ) -> Result<TaskAdmissionTicket, PostgresStorageError> {
@@ -354,11 +401,11 @@ pub(crate) async fn record_admission_on(
             "Task control signing key does not match",
         ));
     }
-    let application = crate::backend::deletion_control::read_application_on(connection).await?;
+    let application = crate::backend::deletion_control::decode_application(task.application)?;
     let receipt = TaskReceipt::admit(
         TaskReceiptAdmission::new(
             binding.lookup().clone(),
-            task_identity_on(connection, task.id).await?,
+            task_identity(evidence)?,
             application.fence().incarnation(),
             task.created_at.and_utc(),
         )?,

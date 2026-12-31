@@ -28,7 +28,7 @@ pub(crate) async fn capture_invocation_on(
     connection: &mut PostgresConnection,
     task_id: i32,
     invocation: &StorageTaskRemoteInvocation,
-) -> Result<(), PostgresStorageError> {
+) -> Result<Value, PostgresStorageError> {
     let row = diesel::sql_query("SELECT jsonb_build_object('target',t.id,'target_identity',t.logical_identity #>> '{subject,identity,identity}','name',t.name,'collection',c.id,'collection_identity',c.logical_identity #>> '{subject,identity,identity}','subject_type',$2::text,'subject',$3::integer,'context',$4::jsonb) AS material FROM public.remote_targets t JOIN public.collections c ON c.id=t.collection_id WHERE t.id=$1 FOR SHARE OF t,c")
         .bind::<Integer,_>(invocation.target_id().id())
         .bind::<Text,_>(invocation.subject_type().as_str())
@@ -64,12 +64,14 @@ pub(crate) async fn capture_invocation_on(
             "Task invocation provenance exceeds its bounded admission envelope",
         ));
     }
-    diesel::sql_query("UPDATE public.tasks SET admission_event=$2::jsonb WHERE id=$1")
-        .bind::<Integer, _>(task_id)
-        .bind::<Text, _>(encoded)
-        .execute(connection)
-        .await?;
-    Ok(())
+    let updated = diesel::sql_query(
+        "UPDATE public.tasks SET admission_event=$2::jsonb WHERE id=$1 RETURNING logical_identity AS material",
+    )
+    .bind::<Integer, _>(task_id)
+    .bind::<Text, _>(encoded)
+    .get_result::<MaterialRow>(connection)
+    .await?;
+    Ok(updated.material)
 }
 
 async fn lock_principal(

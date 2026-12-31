@@ -200,6 +200,26 @@ class TaskScalingTests(unittest.TestCase):
         self.assertEqual({k: v["total_us"] for k, v in result["phases"].items()},
                          {"pre_relock": 10, "relock": 1, "post_relock": 4})
 
+    def test_admission_insert_partitions_the_entire_hold_by_commit(self):
+        rows = [dict(phase="lock", xid="x", start_us=15, end_us=16, commit_us=20),
+                dict(phase="task_insert", xid="x", start_us=7, end_us=12, commit_us=20),
+                dict(phase="prepared", xid="x", start_us=1, commit_us=20),
+                dict(phase="lock", xid="x", start_us=2, end_us=5, commit_us=20)]
+        result = retention_lock_summary(rows, 10, 21)["by_operation"]["admission"]
+        self.assertEqual(result["observed_hold_us"], 10)
+        self.assertEqual({k: v["total_us"] for k, v in result["phases"].items()},
+                         {"pre_insert": 2, "task_insert": 5, "pre_receipt": 3,
+                          "relock": 1, "post_relock": 4})
+
+    def test_admission_insert_rejects_ambiguous_or_out_of_order_clocks(self):
+        base = [dict(phase="lock", xid="x", start_us=2, end_us=5, commit_us=20),
+                dict(phase="prepared", xid="x", commit_us=20),
+                dict(phase="lock", xid="x", start_us=15, end_us=16, commit_us=20)]
+        for start, end, count in ((4, 8, 1), (7, 6, 1), (7, 16, 1), (7, None, 1), (7, 12, 2)):
+            with self.subTest(start=start, end=end, count=count), self.assertRaisesRegex(ValueError, "insert timing"):
+                insert = dict(phase="task_insert", xid="x", start_us=start, end_us=end, commit_us=20)
+                retention_lock_summary([*base, *([insert] * count)], 0, 30)
+
     def test_completion_split_requires_a_terminal_clock_for_every_commit(self):
         rows = []
         for i, outcome in enumerate(("succeeded", "failed", "partially_succeeded", "cancelled"), 1):
