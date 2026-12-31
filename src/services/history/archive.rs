@@ -1217,7 +1217,7 @@ pub struct HistoryArchiveView {
 }
 impl HistoryArchiveView {
     /// A local test has consumed the result without handing bytes to a transport.
-    #[cfg(all(test, unix, feature = "integration-test-support"))]
+    #[cfg(all(test, feature = "integration-test-support"))]
     pub(crate) async fn finish_in_process(
         self,
         storage: &StorageHandle,

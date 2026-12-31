@@ -4,6 +4,14 @@ Status: accepted; current experimental release train is `0.20`.
 
 ## Upgrading from 0.19 to 0.20
 
+**Breaking for Project 3 storage adapters using earlier 0.20 builds.**
+Upgrade task writers together to implement the
+[hot expiry audit transaction](storage_boundary/transactions-and-events.md#native-history-expiry-admission)
+with `HistoryExpiryRunTransition`. This changes the required behavior of
+existing methods without changing signatures or tables. Earlier transitions
+are not backfilled. Policy consumers must handle inaccessible and expired
+reviews even when the expected policy revision has changed.
+
 **Breaking for Project 3 archive adapters, including earlier 0.20 builds.**
 Implement `HistoryArchiveStorage::validate_history_archive_path(&self,
 check: &HistoryArchivePathCheck) -> Result<(), StorageError>` as an async
@@ -1795,6 +1803,24 @@ authority while quarantined, clears transient previews, and replays original aud
 identities and clocks. Logical restore preserves control authority and rotates
 the application incarnation. Composite checkpoint capture must include history
 authority in the same consistent snapshot as deletion and task authority.
+
+Use `HistoryLifecycleControl::apply` before committing a policy. For supplied
+reviews, this checks the issuer, proposal and lifetime before revision
+conflicts. Even after a successful policy update, an unknown or other
+principal's reference yields `InaccessiblePreview`. Consumers that previously
+handled only `StalePreview` on replay should handle the [specific review
+outcomes](lifecycle_task_policy_contract.md#server-issued-review-and-application).
+No Rust signature or persisted format changed for this correction.
+
+Earlier 0.20 development adapters must also implement the
+[hot expiry run audit](history_retention.md#tracing-a-hot-expiry-run).
+Use `HistoryExpiryRunTransition::applies_to` before loading original identity
+evidence, then `event` with the authoritative transition time. Pass the newly
+queued or claimed task for admission or start. For settlement pass the locked
+task with its original payload and checkpoint before redaction. Commit any
+returned event in the same transaction as the task mutation. Roll back the
+whole transition on a conflict or append failure, including a batch of lease
+recoveries. Upgrade writers together. No backfill or schema change is needed.
 
 This required capability is an incompatible SDK change. Advance all ten exact
 SDK dependencies together to 0.20. Existing

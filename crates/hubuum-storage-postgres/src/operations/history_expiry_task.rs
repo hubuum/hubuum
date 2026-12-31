@@ -11,13 +11,14 @@ use diesel::prelude::*;
 use diesel::sql_types::{Nullable, Timestamp};
 use diesel_async::RunQueryDsl;
 use hubuum_storage_core::{
-    HistoryExpiryTaskCheckpoint, HistoryExpiryTaskRequest, HistoryWarmArchiveTask,
-    HistoryWarmMigrationTask, StorageExecutionPermit, StorageIdentityEvidence,
-    StorageRecordIdentity, StorageTaskEventInput,
+    HistoryExpiryRunTransition, HistoryExpiryTaskCheckpoint, HistoryExpiryTaskRequest,
+    HistoryWarmArchiveTask, HistoryWarmMigrationTask, StorageExecutionPermit,
+    StorageIdentityEvidence, StorageRecordIdentity, StorageTask, StorageTaskEventInput,
 };
 use uuid::Uuid;
 
 use super::database_now;
+use super::event_record::append_retained_lifecycle_event;
 use super::task_execution::{
     append_task_lifecycle_event, claimed_task, require_claimed_execution, runnable_claimed_task,
     worker_provenance,
@@ -162,14 +163,49 @@ pub(super) async fn validated_task_checkpoint(
 ) -> Result<Option<hubuum_storage_core::StorageTaskCheckpoint>, PostgresStorageError> {
     let stored = row.clone().into_storage()?;
     let evidence = task_evidence(connection, row.id).await?;
-    if HistoryWarmArchiveTask::from_task(&stored, &evidence)?.is_some()
-        || HistoryWarmMigrationTask::from_task(&stored, &evidence)?.is_some()
+    checkpoint_from_task(&stored, &evidence)
+}
+
+fn checkpoint_from_task(
+    stored: &StorageTask,
+    evidence: &StorageIdentityEvidence,
+) -> Result<Option<hubuum_storage_core::StorageTaskCheckpoint>, PostgresStorageError> {
+    if HistoryWarmArchiveTask::from_task(stored, evidence)?.is_some()
+        || HistoryWarmMigrationTask::from_task(stored, evidence)?.is_some()
     {
         return Ok(stored.checkpoint().cloned());
     }
     Ok(Some(
-        HistoryExpiryTaskCheckpoint::from_task(&stored, &evidence)?.encode()?,
+        HistoryExpiryTaskCheckpoint::from_task(stored, evidence)?.encode()?,
     ))
+}
+
+async fn append_run_event(
+    connection: &mut crate::PostgresConnection,
+    task: &StorageTask,
+    evidence: &StorageIdentityEvidence,
+    transition: HistoryExpiryRunTransition,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<(), PostgresStorageError> {
+    if let Some(event) = transition.event(task, evidence, at)? {
+        append_retained_lifecycle_event(connection, &event).await?;
+    }
+    Ok(())
+}
+
+/// Use the locked task before terminal settlement redacts its input and checkpoint.
+pub(super) async fn append_run_outcome(
+    connection: &mut crate::PostgresConnection,
+    row: &super::task_rows::TaskRow,
+    transition: HistoryExpiryRunTransition,
+    at: chrono::NaiveDateTime,
+) -> Result<(), PostgresStorageError> {
+    let task = row.clone().into_storage()?;
+    if !HistoryExpiryRunTransition::applies_to(&task) {
+        return Ok(());
+    }
+    let evidence = task_evidence(connection, row.id).await?;
+    append_run_event(connection, &task, &evidence, transition, at.and_utc()).await
 }
 
 async fn warm_source_retired(
@@ -296,6 +332,19 @@ pub(super) async fn claim_continuation(
     }
     let Some(work) = HistoryWarmArchiveTask::from_task(&stored, &evidence)? else {
         HistoryExpiryTaskCheckpoint::from_task(&stored, &evidence)?.encode()?;
+        if row.attempt_count == 1 {
+            let started = stored.started_at().ok_or_else(|| {
+                PostgresStorageError::database("Claimed history expiry task lacks a start time")
+            })?;
+            append_run_event(
+                connection,
+                &stored,
+                &evidence,
+                HistoryExpiryRunTransition::Started,
+                started,
+            )
+            .await?;
+        }
         return Ok((row, None));
     };
     if stored.checkpoint().is_some() {

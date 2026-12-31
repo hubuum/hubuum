@@ -8,6 +8,7 @@ mod notification_preview;
 mod receipt_erasure;
 #[cfg(unix)]
 mod reconnect;
+mod resume;
 
 fn review_request(ctx: &TestContext, point: &HistoryArchivePoint) -> HistoryArchiveCaptureRequest {
     HistoryArchiveCaptureRequest::new(
@@ -2140,32 +2141,39 @@ async fn lost_dispatch_reply_preserves_the_observed_attempt_for_a_later_task() {
     .await;
 }
 
-#[actix_web::test]
-async fn a_late_retrieval_conflict_rolls_back_task_and_earlier_block_reservations() {
+async fn publish_multiple_blocks(
+    ctx: &TestContext,
+) -> (HistoryArchiveRetrievalSource, HistoryArchivePoint) {
     use sha2::{Digest, Sha256};
     use std::fmt::Write;
 
-    with_overflow_backend(async |ctx| {
-        // Keep the actual compressed publication larger than one segment block.
-        let mut description = String::new();
-        for index in 0_u32..4096 {
-            for byte in Sha256::digest(index.to_be_bytes()) {
-                write!(description, "{byte:02x}").unwrap();
-            }
+    // Keep the actual compressed publication larger than one segment block.
+    let mut description = String::new();
+    for index in 0_u32..4096 {
+        for byte in Sha256::digest(index.to_be_bytes()) {
+            write!(description, "{byte:02x}").unwrap();
         }
-        ctx.storage
-            .collection_store()
-            .update_collection(
-                ctx.fixture.collection.id(),
-                StorageCollectionUpdate::new(None, Some(description)),
-                &EventContext::system(),
-            )
-            .await
-            .unwrap()
-            .into_value();
-        let (source, point) = published(ctx).await;
+    }
+    ctx.storage
+        .collection_store()
+        .update_collection(
+            ctx.fixture.collection.id(),
+            StorageCollectionUpdate::new(None, Some(description)),
+            &EventContext::system(),
+        )
+        .await
+        .unwrap()
+        .into_value();
+    let published = published(ctx).await;
+    assert!(published.0.manifest().block_count() > 1);
+    published
+}
+
+#[actix_web::test]
+async fn a_late_retrieval_conflict_rolls_back_task_and_earlier_block_reservations() {
+    with_overflow_backend(async |ctx| {
+        let (source, point) = publish_multiple_blocks(ctx).await;
         let count = source.manifest().block_count();
-        assert!(count > 1);
         let provider = DelayedArchiveProvider {
             store: ctx.storage.artifact_store(),
             requests: Arc::new(DelayedRetrievals {

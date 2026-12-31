@@ -15,6 +15,9 @@ use super::*;
 use crate::permissions::LocalPermissionBackend;
 use crate::storage::StorageHandle;
 
+mod review;
+mod run;
+
 #[rstest::rstest]
 #[case::manual_first(true)]
 #[case::periodic_first(false)]
@@ -95,6 +98,7 @@ async fn both_admission_services_share_the_original_initiation(#[case] manual_fi
             .unwrap();
             assert!(!repeated.created());
             assert_eq!(repeated.task(), original.task());
+            run::assert_run_audit(&fixture, original.task(), false).await;
             let denied = AppContext::new(
                 storage.clone(),
                 Arc::new(crate::permissions::test_support::MockTreetopBackend::new()),
@@ -342,6 +346,7 @@ async fn expiry_worker_protects_membership_once_and_receipts_before_completion()
             .unwrap();
             assert_eq!(completed.status(), StorageTaskStatus::Succeeded);
             assert!(completed.progress().succeeded() >= 3);
+            run::assert_run_audit(&fixture, admitted.task(), true).await;
             let seen = observer.seen.lock().unwrap().clone();
             assert_eq!(seen.len(), completed.progress().succeeded() as usize + 2);
             let mut distinct = seen.clone();
@@ -602,6 +607,11 @@ impl Fixture {
     }
 
     async fn bearer(&self, scoped: bool) -> String {
+        self.bearer_for(PrincipalId::new(self.admin.user.id).unwrap(), scoped)
+            .await
+    }
+
+    async fn bearer_for(&self, principal: PrincipalId, scoped: bool) -> String {
         use hubuum_storage_core::{
             StorageAuthenticationTokenScope, StorageTokenCreate, StorageTokenDigest,
             StorageTokenIssuancePolicy, TokenStorage,
@@ -611,7 +621,7 @@ impl Fixture {
         let token = storage_handle(&self.context)
             .create_token(
                 StorageTokenCreate::new(
-                    hubuum_domain::PrincipalId::new(self.admin.user.id).unwrap(),
+                    principal,
                     StorageTokenDigest::legacy_unidentified(&digest),
                     StorageTokenIssuancePolicy::try_new(24, 24).unwrap(),
                     crate::events::EventContext::system(),
@@ -623,10 +633,7 @@ impl Fixture {
             .await
             .unwrap()
             .into_value();
-        assert_eq!(
-            token.principal_id(),
-            hubuum_domain::PrincipalId::new(self.admin.user.id).unwrap()
-        );
+        assert_eq!(token.principal_id(), principal);
         raw
     }
     fn proposal(&self) -> HistoryPolicyChange {

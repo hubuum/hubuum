@@ -340,9 +340,11 @@ the current application incarnation.
 
 Policy, hold or deletion authority changes and application recovery invalidate
 old reviews. A hold expiring between issuance and application also makes the
-review stale. Application returns HTTP 409 with `stale_preview`,
-`preview_expired` or `preview_mismatch`; unknown/inaccessible references use 404.
-A conflict after a lost response does not prove the first application failed:
+review stale. An unknown review or one belonging to another principal returns
+HTTP 404 with `preview_not_found` even after a policy change. Application
+returns HTTP 409 with `stale_preview`, `preview_expired` or `preview_mismatch`
+for conflicts on an accessible review. Use the `class` label on
+`hubuum_api_errors_total` to count these four outcomes. After a lost response,
 inspect the immutable applied record and its retained review before reviewing
 another change.
 
@@ -748,27 +750,32 @@ This case uses a drained worker.
 
 ### A worker killed before or after the first removal
 
-A separate [PostgreSQL crash test](../tests/restore_contract/history_expiry/worker/crash.rs)
-keeps the leased worker in a subprocess. The worker pauses either just after
-signing the manifest or after committing the first collection-history removal.
-Offline recovery must refuse to run while the worker holds the runtime lock.
-The parent sends
+A [PostgreSQL crash test](../tests/restore_contract/history_expiry/worker/crash.rs)
+pauses a leased worker subprocess at four points. Offline recovery must
+refuse to run while the worker holds the runtime lock. The parent sends
 `SIGKILL` and checks that the runtime registration and task execution claim
 survive process death.
 
-The parent adds a finite hold before recovery. Signed recovery retires both
-stale owners, changes the application incarnation and keeps the application
-in quarantine. The hold blocks replay. Before the first commit all copies
-must remain present and no removal receipt may exist. After that commit
-only the first copy may be absent and its receipt must survive.
-When the database clock reaches the hold deadline, replay finishes the same
-manifest, preserves any committed receipt and releases quarantine. Restoring a
+| Last committed step | What recovery must preserve |
+| --- | --- |
+| Signed manifest | All copies and no removal receipts. |
+| First removal | Only the first copy is absent. Its original receipt survives. |
+| Last removal | All receipts survive even though the independent checkpoint still covers only the manifest. |
+| Protected completion | The signed receipts and completed batch survive before the worker can settle its task. |
+
+For the two incomplete batches, the parent adds a finite hold before
+recovery. Signed recovery retires both stale owners, changes the application
+incarnation and keeps the application in quarantine. The hold blocks replay
+until its deadline on the database clock. Reapplication checks every original
+member and protects all receipts before releasing quarantine. Restoring a
 full image from before submission must remove the closed copies again while
 preserving the surviving history, receipts, per-member audit IDs and clocks.
 
-This covers a local task execution claim and collection history on Unix.
-External claims, other interruption points and broader family coverage remain
-separate qualification work.
+These Unix cases cover collection history. Hot-only expiry creates no archive
+publication claim. The test checks that separately from the local execution
+claim. A [filesystem producer crash](../src/tests/storage_contract/history_archive/claim_crash.rs)
+requires independent provider reconciliation before release. Other history
+families and concurrent provider claims remain separate qualification work.
 
 The [Project 3 migration](deployment.md#project-3-workload-lifecycle) installs
 capacity and scheduling weights for history expiry and archive queries.
@@ -803,6 +810,28 @@ not erase earlier closure obligations; actual selection and removal still rechec
 governing rules and holds. Retained cleanup takes priority over a fresh scan for
 the same key. Both producers require original OnlineV1 admission; the production
 fleet continues to register Legacy and does not enable them.
+
+### Tracing a hot expiry run
+
+An unscoped administrator can filter `/api/v1/events` by `operation_id` using
+the expiry task's logical UUID. The system events describe one task.
+
+| Event | When storage records it |
+| --- | --- |
+| `lifecycle.run.requested` | Creation of a manual, scheduled or recovery task. Coalescing preserves the original initiator. |
+| `lifecycle.run.started` | First committed claim. A replacement lease resumes that run. |
+| `lifecycle.run.completed` | Settlement with the confirmed version count, including zero for an empty pass. |
+| `lifecycle.run.failed` | Terminal failure. The audit omits private failure text. |
+| `lifecycle.run.cancelled` | Cancellation or deadline settlement. A task stopped before its first claim has no start event. |
+
+Recovery has its own operation ID and keeps the original `run_id` and
+`batch_id`. A cancellation or failure leaves any physical cleanup obligations
+intact. Inspect the protected journal and collection erasure events for the
+exact members and removal receipts. Run summaries follow ordinary audit
+retention. They cannot reconstruct the journal after rollback.
+Upgrading does not backfill transitions that happened under an earlier writer.
+
+### Production qualification for history expiry tasks
 
 | Area | Implementation target and required evidence |
 | --- | --- |

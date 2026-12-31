@@ -1,6 +1,6 @@
 //! Atomic adoption and bounded wakeup of retained obligations.
 use super::*;
-use hubuum_storage_core::HistoryLifecycleQueuePayload;
+use hubuum_storage_core::{HistoryExpiryRunTransition, HistoryLifecycleQueuePayload};
 
 pub(crate) async fn recover_task(
     storage: &MemoryStorage,
@@ -188,5 +188,7 @@ pub(crate) fn create_on(
         ))
     });
     state.append_task_event_record_with_context(id, payload.admission_event(), actor.as_ref())?;
-    state.projected_task(id)
+    let task = state.projected_task(id)?;
+    state.append_expiry_run_event(&task, HistoryExpiryRunTransition::Requested, now)?;
+    Ok(task)
 }

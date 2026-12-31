@@ -168,6 +168,8 @@ impl HistoryLifecycleControl {
         next.previews.push(preview);
         self.change(next, fence)
     }
+    /// Validate a supplied review before reporting a revision conflict.
+    /// Missing and inaccessible reviews stay indistinguishable after an update.
     pub fn apply(
         &self,
         request: HistoryPolicyApplyRequest,
@@ -175,21 +177,6 @@ impl HistoryLifecycleControl {
         fence: HistoryReviewFence,
         now: DateTime<Utc>,
     ) -> Result<HistoryLifecycleControlChange, HistoryPolicyApplyError> {
-        if self.authority.revision() != fence.authority_revision() {
-            return Err(HistoryPolicyApplyError::Conflict(
-                HistoryPolicyReviewConflict::StalePreview,
-            ));
-        }
-        if request.proposal.expected_policy_revision()
-            != self
-                .authority
-                .policies()
-                .current_revision(request.proposal.key())
-        {
-            return Err(HistoryPolicyApplyError::Conflict(
-                HistoryPolicyReviewConflict::StalePreview,
-            ));
-        }
         let review = if let Some(reference) = &request.review {
             let issued = self
                 .previews
@@ -208,6 +195,17 @@ impl HistoryLifecycleControl {
         } else {
             None
         };
+        if self.authority.revision() != fence.authority_revision()
+            || request.proposal.expected_policy_revision()
+                != self
+                    .authority
+                    .policies()
+                    .current_revision(request.proposal.key())
+        {
+            return Err(HistoryPolicyApplyError::Conflict(
+                HistoryPolicyReviewConflict::StalePreview,
+            ));
+        }
         let mut next = self.clone();
         next.authority = self
             .authority

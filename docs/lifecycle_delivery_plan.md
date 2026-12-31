@@ -41,10 +41,10 @@ each feature from the checks still needed.
 
 | Issue | Existing evidence | Next check |
 | --- | --- | --- |
-| [#513](https://github.com/hubuum/hubuum/issues/513) Hot expiry | [Signed recovery](history_retention.md#a-worker-killed-before-or-after-the-first-removal) tests process death on either side of the first committed removal, stale claim retirement, a new hold and replay of the original removal and audit facts. | Exercise other history families, external claims and remaining interruption points. Keep production admission gated. |
+| [#513](https://github.com/hubuum/hubuum/issues/513) Hot expiry | [Signed recovery](history_retention.md#a-worker-killed-before-or-after-the-first-removal) tests process death after signing the manifest, after the first or last removal and after signing completion. [Run audit](history_retention.md#tracing-a-hot-expiry-run) distinguishes first claims, replacement workers and cleanup tasks. | Exercise other history families and concurrent external claims. Verify resource limits before enabling production admission. |
 | [#514](https://github.com/hubuum/hubuum/issues/514) Archive reads | [Grouped reads](history_archive_reads.md#sharing-a-read-allowance) share a durable 64 MiB limit. Readers and local grants are checked in one storage snapshot after the configured policy check. The [three-version diagnostic](performance/history_archive_budgets.md#combined-version-dependencies) met revision 3 P2. | Follow [cold exact retries](performance/history_archive_relocation.md) under #791. Qualify staging and worker memory across replicas under deployment load. |
 | [#515](https://github.com/hubuum/hubuum/issues/515) Warm movement | Tests distinguish publication from source retirement. The [single-transfer median](performance/lifecycle_budgets.md) was 1.735 MiB/s. | Interrupt each phase and verify continuous authorized reads. Measure sustained P5 throughput, WAL and expiry lag after #513 and #514. |
-| [#516](https://github.com/hubuum/hubuum/issues/516) Durable waits | A second consumer can complete after cancellation of the first, even after a lost provider reply. | Combine partial readiness, duplicate notifications and worker replacement. Verify one resume, physical retry charges and the original deadline. |
+| [#516](https://github.com/hubuum/hubuum/issues/516) Durable waits | Both adapters preserve a single wake and the original deadline through partial readiness, duplicate replies and lease replacement. The second verified read incurs its own charge. | Qualify restart and original availability windows with the elapsed-time fixture. Keep live provider qualification under #517. |
 | [#517](https://github.com/hubuum/hubuum/issues/517) Cold retrieval | The release decision permits AWS retrieval to remain disabled. | Run both [elapsed-time cases](artifact_s3.md) for delayed access, expiry and cleanup. Live provider verification remains separate. |
 | [#518](https://github.com/hubuum/hubuum/issues/518) Erasure | [Reviewed catalog windows](deletion_recovery.md) cover selected copies. Primary-only and displaced-only versions need separate handling. | After #513 and #515, race deletion with pinned reads, retrieval and restore. Verify survivor access and keep completion blocked until every managed obligation settles. |
 | [#519](https://github.com/hubuum/hubuum/issues/519) Timeline and search | Segment fixtures cover missing dependencies. The public archive service supports point lookups. | After #514 and #516, exercise a bounded timeline across hot and archived data. Distinguish incomplete coverage from an empty result and invalidate stale cursors. |
@@ -67,7 +67,7 @@ each feature from the checks still needed.
 | 8 | #512, #513 | Receipts and hot-only expiry after #511; #513 also requires #504. Consolidate only if both use the same bounded cleanup executor. |
 | 9 | #514 | Exact/as-of archive prototype after #504/#505/#508. Measure with hot copies retained. |
 | 10 | #515 | Connect #513/#514/#509 into movement and verified source retirement. |
-| 11 | #516 | Dormant checkpoint/wake-token foundation after #506; independently deliverable before step 10. Built-in producers remain disabled; see [durable waiting](task_admission.md#durable-waiting-foundation) for the remaining provider and activation gates. |
+| 11 | #516 | [Durable waiting](task_admission.md#durable-waiting-foundation) after #506. Archive query workers can wait on delayed providers. Production provider activation remains gated. |
 | 12 | #517 | Cold provider after #509/#515/#516, including actual provider evidence. |
 | 13 | #518 | Targeted erasure after #511/#513/#515, covering all enabled adapters. |
 | 14 | #519 | Bounded timeline/predicate tasks after #514/#516. |
@@ -148,8 +148,9 @@ status and acceptance evidence:
   cold exact retries of the first small row in a short history. Discovery,
   other history families and deployment qualification remain open. Track
   the cold retry cost separately in #791.
-- #516: #538 provides the dormant durable-waiting foundation. Provider
-  integration and production activation remain pending.
+- #516: Archive query workers use the [durable wait](task_admission.md#durable-waiting-foundation)
+  introduced by #538. Tests use a disconnected provider and exercise wake
+  tokens at the storage boundary. Live provider operation remains unqualified.
 - #521: [measurement and acceptance work](performance/api_admission.md) is
   available independently of those branches. Shared synchronous-request
   reservations and their recovery guarantees remain to be implemented.

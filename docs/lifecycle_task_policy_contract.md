@@ -238,8 +238,14 @@ reuse across a supported restore cannot recreate old deletion authority.
 | Review lifetime ended | 409, `preview_expired`. | Obtain a new review; an old fingerprint cannot renew authority. |
 | Scope/action/proposal differs | 409, `preview_mismatch`. | Stop; reconcile the intended change. |
 | Malformed request or omitted required review | 400 using the standard validation envelope. | Correct the request; never silently change retrospective application to prospective. |
-| Unknown/inaccessible preview reference or target | Normal authorized 404/403 behavior. | Do not infer hidden existence or permission. |
+| Unknown review or review issued to another principal | 404, `preview_not_found`, even after a policy update. | Do not infer hidden existence or permission. |
+| Unknown target or insufficient authority | Normal authorized 404/403 behavior. | Recheck scope and permission. |
 | Required protection unavailable | 503 with a bounded reason and meaningful retry guidance only where applicable. | Preserve the uncertain outcome and inspect authority; do not claim application succeeded. |
+
+When a review is supplied, the server checks its issuer, proposal and
+fixed lifetime before reporting stale revisions. A temporary hold invalidates
+the review even if someone releases that hold before application. A new
+session for the same authorized principal still uses the original deadline.
 
 Errors use the existing safe `error`/`message` envelope, `no-store`, and additive
 reason strings. After a lost response, retrying the identical apply cannot create

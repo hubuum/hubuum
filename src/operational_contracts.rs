@@ -1,4 +1,4 @@
-use hubuum_storage_core::TaskCapacityRejection;
+use hubuum_storage_core::{HistoryPolicyReviewConflict, TaskCapacityRejection};
 use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -405,6 +405,10 @@ fn metric_label_contract(metric: &str, label: &'static str) -> MetricLabelContra
                 "payload_too_large",
                 "database_error",
                 "conflict",
+                HistoryPolicyReviewConflict::StalePreview.as_str(),
+                HistoryPolicyReviewConflict::PreviewExpired.as_str(),
+                HistoryPolicyReviewConflict::PreviewMismatch.as_str(),
+                HistoryPolicyReviewConflict::InaccessiblePreview.as_str(),
                 "idempotency_key_conflict",
                 "idempotency_key_reserved",
                 "task_details_expired",

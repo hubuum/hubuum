@@ -8,13 +8,13 @@ use hubuum_domain::TaskId;
 use hubuum_events_core::MutationProvenance;
 use hubuum_storage_core::artifacts::DestinationId;
 use hubuum_storage_core::{
-    HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalPoll, HistoryWarmArchiveTask,
-    StorageTask, StorageTaskCancellationChange, StorageTaskCancellationOutcome,
-    StorageTaskCancellationRequest, StorageTaskCheckpoint, StorageTaskEventInput,
-    StorageTaskExecutionAdmission, StorageTaskExecutionObservation, StorageTaskKind,
-    StorageTaskLease, StorageTaskRemoteDispatch, StorageTaskResultCounts, StorageTaskResumeOutcome,
-    StorageTaskResumeRequest, StorageTaskStatus, StorageTaskWait, StorageTaskWaitRequest,
-    StorageTaskWaitToken,
+    HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalPoll, HistoryExpiryRunTransition,
+    HistoryWarmArchiveTask, StorageTask, StorageTaskCancellationChange,
+    StorageTaskCancellationOutcome, StorageTaskCancellationRequest, StorageTaskCheckpoint,
+    StorageTaskEventInput, StorageTaskExecutionAdmission, StorageTaskExecutionObservation,
+    StorageTaskKind, StorageTaskLease, StorageTaskRemoteDispatch, StorageTaskResultCounts,
+    StorageTaskResumeOutcome, StorageTaskResumeRequest, StorageTaskStatus, StorageTaskWait,
+    StorageTaskWaitRequest, StorageTaskWaitToken,
 };
 use hubuum_task_core::TaskStopReason;
 use serde_json::json;
@@ -682,6 +682,13 @@ pub(super) async fn finish_stopped_on(
     )
     .await?;
     let at = terminal_task_time(connection).await?;
+    if kind == StorageTaskKind::HistoryExpiry {
+        let stopped = HistoryExpiryRunTransition::Stopped {
+            reason,
+            actor: provenance.actor_kind(),
+        };
+        super::history_expiry_task::append_run_outcome(connection, &row, stopped, at).await?;
+    }
     let settled = diesel::update(tasks::tasks.filter(tasks::id.eq(row.id)))
         .set((
             tasks::status.eq(status.as_str()),

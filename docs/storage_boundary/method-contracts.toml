@@ -12,6 +12,33 @@
 # yields RecoveryGap, including for new reservations. Unassessed is not a
 # completeness assertion. See contract.md for the recovery boundary.
 
+# HistoryLifecycleStorage::capture_history_lifecycle supplies the issued
+# reviews, authority fence and observation time for HistoryLifecycleControl::apply.
+# Check review ownership, proposal and original expiry before revision conflicts.
+# Missing reviews and reviews issued to another principal stay indistinguishable.
+# A hold added and released since review still invalidates it. Replaying an
+# applied review cannot commit a second policy revision.
+
+# HistoryLifecycleStorage::submit_history_expiry_task and recover_history_expiry_task
+# commit one system audit request per new scoped expiry task. Coalescing retains
+# the first attribution. TaskExecutionStorage commits the start with the first
+# claim and the outcome with settlement. A queued cancellation has no start.
+# Preserve the initiator separately from the actor settling a stop. The original
+# stop reason wins over a racing success or failure. Audit failure rolls back
+# the transition or entire lease recovery batch, including ordinary task events,
+# leases and capacity changes. A new lease cannot duplicate the start.
+# Recovery keeps the original run and batch IDs across replacement tasks.
+# reapply_history_expiry checks current protection on the signed membership,
+# preserving committed removal receipts and member audit identities across crashes.
+
+# TaskExecutionStorage::wait_task releases execution while retaining admission,
+# the original deadline and resident checkpoint. Concurrent resume_task calls
+# with one token can queue the task only once. Charge the retained input on
+# each fresh claim. HistoryArchiveStorage::record_history_archive_retrieval_observation
+# rejects a consumed poll lease. Partial readiness spends no read budget.
+# A verified read lost before publication and its replacement both debit
+# the original capture.
+
 # Workflow mutations HistoryArchiveStorage::capture_history_archive,
 # reserve_history_archive_read, reserve_history_archive_retrieval and
 # resume_history_archive_retrieval use

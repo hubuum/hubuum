@@ -1,4 +1,4 @@
-//! Process death on either side of the first committed removal.
+//! Process death during an admitted batch, up to completion before task settlement.
 use super::*;
 use diesel::sql_types::{BigInt, Integer, Text};
 use hubuum::errors::ApiError;
@@ -19,6 +19,18 @@ const PAUSED: &str = "expiry-paused ";
 enum StopAfter {
     SignedManifest,
     FirstRemoval,
+    LastRemoval,
+    ProtectedCompletion,
+}
+
+impl StopAfter {
+    fn removals(self, members: usize) -> usize {
+        match self {
+            Self::SignedManifest => 0,
+            Self::FirstRemoval => 1,
+            Self::LastRemoval | Self::ProtectedCompletion => members,
+        }
+    }
 }
 
 #[tokio::test]
@@ -44,16 +56,48 @@ async fn pause_history_worker() {
             let protection = history_replay_fixture_protection(&pool, directory, key_file)
                 .await
                 .unwrap();
-            if matches!(stop, StopAfter::FirstRemoval) {
-                worker
+            let signed = protection.authority().expiry().intent(batch).unwrap();
+            assert!(signed.removals().is_empty());
+            let members = signed.manifest().members().len();
+            // The worker reuses the signed membership until the final removal
+            // requests independent receipt protection.
+            for index in 0..stop.removals(members) {
+                let next = worker
                     .run_in_scope(
-                        scope,
+                        scope.clone(),
                         worker.process_history_expiry_task(
-                            HistoryExpiryTaskRequest::new(lease, None).with_protection(protection),
+                            HistoryExpiryTaskRequest::new(lease.clone(), None)
+                                .with_protection(protection.clone()),
                         ),
                     )
                     .await
                     .unwrap();
+                assert!(next.admitted());
+                assert_eq!(next.needs_receipt_protection(), index + 1 == members);
+            }
+            if matches!(stop, StopAfter::ProtectedCompletion) {
+                let receipts = history_replay_fixture_protection(&pool, directory, key_file)
+                    .await
+                    .unwrap();
+                assert!(
+                    receipts
+                        .authority()
+                        .expiry()
+                        .intent(batch)
+                        .unwrap()
+                        .is_complete()
+                );
+                let completed = worker
+                    .run_in_scope(
+                        scope,
+                        worker.process_history_expiry_task(
+                            HistoryExpiryTaskRequest::new(lease, None).with_protection(receipts),
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                assert!(completed.finished());
+                assert_eq!(completed.removed_count() as usize, members);
             }
             // Keep the runtime lock and claim live. No next checkpoint, finalization
             // or registration cleanup can occur before the parent kills this process.
@@ -71,6 +115,8 @@ struct Ownership {
     runtimes: i64,
     #[diesel(sql_type = BigInt)]
     claims: i64,
+    #[diesel(sql_type = BigInt)]
+    archive_claims: i64,
 }
 
 async fn ownership(pool: &PostgresPool, task: TaskId) -> (i64, i64) {
@@ -82,11 +128,13 @@ async fn ownership(pool: &PostgresPool, task: TaskId) -> (i64, i64) {
         }
         let row = diesel::sql_query(
             "SELECT (SELECT count(*) FROM hubuum_control.runtime_registrations) AS runtimes,
-                    (SELECT count(*) FROM hubuum_control.task_execution_claims WHERE task_id=$1) AS claims",
+                    (SELECT count(*) FROM hubuum_control.task_execution_claims WHERE task_id=$1) AS claims,
+                    (SELECT count(*) FROM hubuum_control.history_archive_publication_claims) AS archive_claims",
         )
         .bind::<Integer, _>(task.id())
         .get_result::<Ownership>(connection)
         .await?;
+        assert_eq!(row.archive_claims, 0, "hot-only expiry must not claim a provider");
         Ok::<_, PostgresStorageError>((row.runtimes, row.claims))
     })
     .await
@@ -205,6 +253,8 @@ async fn assert_member_audit(worker: &PostgresStorage, intent: &HistoryExpiryInt
 #[rstest]
 #[case::signed_manifest(StopAfter::SignedManifest)]
 #[case::first_removal(StopAfter::FirstRemoval)]
+#[case::last_removal(StopAfter::LastRemoval)]
+#[case::protected_completion(StopAfter::ProtectedCompletion)]
 #[tokio::test]
 async fn signed_recovery_reconciles_a_killed_history_worker_before_replay(#[case] stop: StopAfter) {
     with_signed_restore(StorageBackendKind::Postgres, async |signed, admitted| {
@@ -249,6 +299,11 @@ async fn verify_crash_recovery(
 
         assert_member_audit(&worker, partial).await;
 
+        if partial.is_complete() {
+            // No remaining physical copy for a new hold to protect.
+            return (task, partial.clone(), None);
+        }
+
         // A new hold can arrive after admission. Productive release is itself
         // fenced during quarantine, so use PostgreSQL's clock for both boundaries.
         let until = with_worker(&worker, async |scope| {
@@ -273,7 +328,7 @@ async fn verify_crash_recovery(
             until
         })
         .await;
-        (task, partial.clone(), until)
+        (task, partial.clone(), Some(until))
     })
     .catch_unwind()
     .await;
@@ -316,25 +371,23 @@ async fn verify_crash_recovery(
     );
     assert!(!quarantined.is_released_for(&storage.read_deletion_control().await.unwrap()));
     assert_eq!(partial.manifest().members().len(), closed.len());
-    let removed = match (stop, partial.removals()) {
-        (StopAfter::SignedManifest, []) => None,
-        (StopAfter::FirstRemoval, [first]) => Some(first.target()),
-        _ => panic!("unexpected removal receipts at {stop:?}"),
-    };
-    let blocked = fixture
-        .reapply_recovered_control(repository, key_file)
-        .await
-        .unwrap_err();
-    assert!(
-        blocked
-            .to_string()
-            .contains("Current policy, hold or dependency blocks history removal"),
-        "{blocked}"
-    );
-    assert_eq!(
-        storage.read_application_control().await.unwrap(),
-        quarantined
-    );
+    assert_eq!(partial.removals().len(), stop.removals(closed.len()));
+    if until.is_some() {
+        let blocked = fixture
+            .reapply_recovered_control(repository, key_file)
+            .await
+            .unwrap_err();
+        assert!(
+            blocked
+                .to_string()
+                .contains("Current policy, hold or dependency blocks history removal"),
+            "{blocked}"
+        );
+        assert_eq!(
+            storage.read_application_control().await.unwrap(),
+            quarantined
+        );
+    }
     let held = storage.capture_history_lifecycle().await.unwrap();
     assert_eq!(
         held.control().authority().expiry().intent(batch),
@@ -344,22 +397,27 @@ async fn verify_crash_recovery(
     for &target in &closed {
         assert_eq!(
             race::copy_present(&mut observer, Family::Collection, target).await,
-            Some(target) != removed
+            !partial
+                .removals()
+                .iter()
+                .any(|receipt| receipt.target() == target)
         );
     }
-    timeout(Duration::from_secs(30), async {
-        while storage
-            .capture_history_lifecycle()
-            .await
-            .unwrap()
-            .observed_at()
-            < until
-        {
-            sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("database clock did not reach the hold expiry");
+    if let Some(until) = until {
+        timeout(Duration::from_secs(30), async {
+            while storage
+                .capture_history_lifecycle()
+                .await
+                .unwrap()
+                .observed_at()
+                < until
+            {
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("database clock did not reach the hold expiry");
+    }
 
     trace.operations.lock().unwrap().clear();
     fixture

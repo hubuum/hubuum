@@ -134,11 +134,10 @@ owners and cumulative charges remain detached when a task is absent.
 
 ## Durable waiting foundation
 
-The first slice of [#516](https://github.com/hubuum/hubuum/issues/516) adds
-`wait_task` and `resume_task` to the complete task execution storage contract.
-PostgreSQL and memory implement the same transitions. Existing built-in export
-and backup producers do not call them. No provider SDK, notification endpoint,
-polling loop, or shared retrieval service is enabled by this foundation.
+PostgreSQL and memory implement the same `wait_task` and `resume_task`
+transitions for [durable waiting](https://github.com/hubuum/hubuum/issues/516).
+The [archive query worker](history_archive_reads.md) uses a private checkpoint
+for delayed retrieval. Existing export and backup producers do not wait.
 
 A live, uncommitted export or backup claim can enter `waiting` after execution
 has admitted its absolute deadline. The transition persists a validated private
@@ -168,9 +167,9 @@ fresh claim charges the retained request and checkpoint bytes together; retries
 preserve earlier charges. The original deadline, start time, and progress remain
 unchanged across wait and resume.
 
-A notification supplies the task ID and matching opaque token. The first
-matching notification makes the task `queued` and consumes that token. It does
-not acquire execution capacity: normal queue claiming grants a fresh lease.
+At the storage boundary, a notification supplies the task ID and an opaque
+token. The first matching notification makes the task `queued` and consumes
+that token. Only a fresh claim grants a lease and acquires execution capacity.
 Missing, stale, and already-consumed tokens produce `Unchanged` without an event.
 This also fences notifications from an earlier wait of the same task. Old lease
 tokens cannot renew, update, or finalize the resumed task.
@@ -183,12 +182,20 @@ blocks a matching resume; entering wait under an existing live lease can release
 execution while the deployment drains. Terminal transitions remove the private
 checkpoint and release its resident bytes atomically.
 
-Current built-in executors reject any stored checkpoint before ordinary
-execution. A consumer must implement its exact checkpoint format before it can
-use resumption. Provider reservations, independently owned physical storage,
-polling limits, shared-consumer authorization, and cleanup obligations that
-outlive a task remain later #516 work. The foundation does not certify those
-resource or recovery guarantees.
+Each consumer must understand its exact checkpoint format. The archive worker
+checks one due wait per scheduling pass, starting fifteen minutes after the
+wait began. There is no public notification endpoint. Resuming a task does
+not authorize a read. The worker checks the original block observations and
+the consumer's access before preparing the result.
+
+The [archive retry test](../src/tests/storage_contract/history_archive/task/review/resume.rs)
+exercises both adapters after the provider's dispatch reply is lost. A duplicate
+poll result cannot settle a second block. Partial readiness reserves no read
+budget. Once every block is ready, two deliveries of the same wait token
+queue the task once. Losing the next lease after a verified read but before
+publication requires the replacement worker to reserve another read against
+the same capture. The original retrieval attempts and deadline stay in place.
+The worker publishes one result and records one readiness event.
 
 Logical backups retain terminal task history only. Pending waits and their
 checkpoint tokens are not exported or restarted by logical restore. Reusing an
@@ -197,9 +204,9 @@ to survive logical replacement need a later durable provider-obligation contract
 process restart alone preserves the currently stored wait.
 
 Durable waiting ships in the [Project 3 offline migration](deployment.md#project-3-workload-lifecycle).
-Drain old workers and deploy matching API and worker binaries even when no
-consumer uses waiting yet. Closed REST task-status enums
-must accept `waiting`; regenerate clients from OpenAPI. Administrator queue
+Drain old workers and deploy matching API and worker binaries.
+Clients with closed REST task-status enums must accept `waiting`. Regenerate
+these clients from OpenAPI. Administrator queue
 diagnostics expose `waiting_tasks` separately, leaving `active_tasks` limited to
 occupied validating/running work. Before downgrading, finish or cancel all tasks
 with checkpoints. The reverse migration refuses to discard a remaining wait or

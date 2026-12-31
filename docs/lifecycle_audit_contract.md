@@ -186,6 +186,15 @@ recorded observation, not a claimed provider commit time. Neither is advertised
 as a transaction's commit timestamp. New monotonic revisions/generations use
 positive decimal strings to avoid JavaScript precision loss.
 
+The [hot expiry implementation](history_retention.md#tracing-a-hot-expiry-run)
+uses the logical task UUID for its system operation. Request, first claim
+and terminal settlement use revisions 1, 2 and 3. A queued cancellation
+skips revision 2. A new recovery owner retains the original run ID,
+batch and initiator. For periodic work the retained policy revision names
+the trigger. The journal records the actual authority and exact membership
+at removal. The system summary does not replace those records. Its delivery
+eligibility applies only to system slots. Live subscriptions remain gated.
+
 Counts alone are not sufficient membership evidence. Before moving, retiring
 or erasing a batch, persist a fixed, scope-homogeneous manifest of stable
 resource UUID/version UUID pairs and its format version, digest, bounded count

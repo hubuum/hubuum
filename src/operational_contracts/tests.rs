@@ -648,7 +648,11 @@ fn closed_metric_label_domains_are_enumerated() {
 #[case(ApiError::TaskStopped(TaskStopReason::DeadlineExceeded))]
 #[case(ApiError::TaskCapacity(TaskCapacityRejection::Deployment))]
 #[case(ApiError::TaskCapacity(TaskCapacityRejection::IdentityUnavailable))]
-fn credential_and_task_error_classes_are_recordable(#[case] error: ApiError) {
+#[case(ApiError::HistoryPolicyReview(HistoryPolicyReviewConflict::StalePreview))]
+#[case(ApiError::HistoryPolicyReview(HistoryPolicyReviewConflict::PreviewExpired))]
+#[case(ApiError::HistoryPolicyReview(HistoryPolicyReviewConflict::PreviewMismatch))]
+#[case(ApiError::HistoryPolicyReview(HistoryPolicyReviewConflict::InaccessiblePreview))]
+fn api_error_classes_are_recordable(#[case] error: ApiError) {
     assert!(metric_label_value_is_allowed(
         "hubuum_api_errors_total",
         "class",
