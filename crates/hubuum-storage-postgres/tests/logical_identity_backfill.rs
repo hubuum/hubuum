@@ -1,14 +1,14 @@
 #![cfg(feature = "integration-test-support")]
 
-use diesel::QueryableByName;
 use diesel::sql_types::{BigInt, Integer, Jsonb, Text};
+use diesel::{QueryableByName, sql_query};
 use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
 use hubuum_storage_core::StorageIdentityEvidence;
 use hubuum_storage_postgres::test_support::{
     database_role_tests_enabled, integration_test_database_roles, integration_test_migration_pool,
     integration_test_pool,
 };
-use hubuum_storage_postgres::{PostgresStorageError, with_transaction};
+use hubuum_storage_postgres::{PostgresConnection, PostgresStorageError, with_transaction};
 use rstest::rstest;
 use serde_json::Value;
 use uuid::Uuid;
@@ -267,6 +267,123 @@ async fn backfill_preserves_retained_task_output_data(
     }).await.unwrap();
 }
 
+#[derive(QueryableByName)]
+struct IdentifiedRow {
+    #[diesel(sql_type = Integer)]
+    id: i32,
+    #[diesel(sql_type = Jsonb)]
+    logical_identity: Value,
+}
+
+const INSERT_ACTOR: &str = "INSERT INTO public.principals(kind,name)
+    VALUES ('human', gen_random_uuid()::text) RETURNING id,logical_identity";
+
+async fn identity_task(
+    connection: &mut PostgresConnection,
+) -> Result<IdentifiedRow, PostgresStorageError> {
+    assume_owner(connection).await?;
+    connection.batch_execute("SAVEPOINT identity_task").await?;
+    let submitter = sql_query(INSERT_ACTOR)
+        .get_result::<IdentifiedRow>(connection)
+        .await?;
+    // Start with both actor fields populated so changing the submitter alone
+    // cannot also change the initiator through the provenance trigger.
+    Ok(sql_query(
+        "INSERT INTO public.tasks(kind,status,finished_at,submitted_by)
+        VALUES ('export','succeeded',now(),$1) RETURNING id,logical_identity",
+    )
+    .bind::<Integer, _>(submitter.id)
+    .get_result(connection)
+    .await?)
+}
+
+#[rstest]
+#[case::submitter(INSERT_ACTOR, "submitted_by=$2", "/submitted_by")]
+#[case::initiator(INSERT_ACTOR, "initiator_user_id=$2", "/initiator_principal_id")]
+#[case::deletion(INSERT_ACTOR, "deleted_by=$2, deleted_at=now()", "/deleted_by")]
+#[case::cancellation(
+    INSERT_ACTOR,
+    "cancel_requested_by=$2, cancel_requested_at=now()",
+    "/cancel_requested_by"
+)]
+#[case::discovery(
+    "INSERT INTO public.hubuumclass(name,description,collection_id)
+     SELECT gen_random_uuid()::text,'',id FROM public.collections WHERE parent_collection_id IS NULL
+     RETURNING id,logical_identity",
+    "discovery_metadata=jsonb_build_object('version',1,'data',jsonb_build_object(
+        'kind','export','scope_kind','objects_in_class',
+        'target',jsonb_build_object('type','class','class_id',$2::integer)))",
+    "/discovery_metadata/data/target/class_id"
+)]
+#[tokio::test]
+async fn task_updates_capture_each_changed_reference(
+    #[case] target_sql: &str,
+    #[case] assignment: &str,
+    #[case] path: &str,
+) {
+    let _serial = BACKFILL_FIXTURES.lock().await;
+    let pool = integration_test_migration_pool(1);
+    with_transaction(&pool, async move |connection| {
+        let task = identity_task(connection).await?;
+        let target = sql_query(target_sql).get_result::<IdentifiedRow>(connection).await?;
+        let changed = sql_query(format!(
+            "UPDATE public.tasks SET {assignment} WHERE id=$1 RETURNING logical_identity AS document"
+        ))
+        .bind::<Integer, _>(task.id)
+        .bind::<Integer, _>(target.id)
+        .get_result::<RowDocument>(connection).await?;
+        connection.batch_execute("ROLLBACK TO SAVEPOINT identity_task").await?;
+        let expected = &target.logical_identity["subject"]["identity"];
+        assert_eq!(expected["state"], "known");
+        assert_ne!(&task.logical_identity["references"][path]["reference"], expected);
+        assert_eq!(&changed.document["references"][path]["reference"], expected);
+        Ok::<_, PostgresStorageError>(())
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn task_acknowledgement_preserves_identity_after_submitter_deletion() {
+    let _serial = BACKFILL_FIXTURES.lock().await;
+    let pool = integration_test_migration_pool(1);
+    with_transaction(&pool, async |connection| {
+        let task = identity_task(connection).await?;
+        sql_query("DELETE FROM public.principals WHERE id=(SELECT submitted_by FROM public.tasks WHERE id=$1)")
+            .bind::<Integer, _>(task.id).execute(connection).await?;
+        let retained = sql_query("UPDATE public.tasks SET acknowledged_at=now()
+            WHERE id=$1 AND submitted_by IS NULL RETURNING logical_identity AS document")
+            .bind::<Integer, _>(task.id).get_result::<RowDocument>(connection).await?;
+        connection.batch_execute("ROLLBACK TO SAVEPOINT identity_task").await?;
+        assert_eq!(task.logical_identity["references"]["/submitted_by"]["reference"]["state"], "known");
+        assert_eq!(retained.document, task.logical_identity);
+        Ok::<_, PostgresStorageError>(())
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn task_updates_reject_identity_injection_with_unchanged_references() {
+    use diesel::result::{DatabaseErrorKind, Error};
+
+    let _serial = BACKFILL_FIXTURES.lock().await;
+    let pool = integration_test_migration_pool(1);
+    with_transaction(&pool, async |connection| {
+        let task = identity_task(connection).await?;
+        let write = sql_query("UPDATE public.tasks SET logical_identity='{}' WHERE id=$1")
+            .bind::<Integer, _>(task.id)
+            .execute(connection)
+            .await;
+        connection
+            .batch_execute("ROLLBACK TO SAVEPOINT identity_task")
+            .await?;
+        assert!(
+            matches!(write, Err(Error::DatabaseError(DatabaseErrorKind::CheckViolation, ref info))
+            if info.message().contains("Logical identity evidence cannot be supplied"))
+        );
+        Ok::<_, PostgresStorageError>(())
+    })
+    .await
+    .unwrap();
+}
+
 /// Race the first update of an unassigned incarnation against bounded backfill.
 /// Both paths must use the same uniqueness-enforced legacy mapping.
 #[tokio::test]
@@ -415,9 +532,7 @@ async fn concurrent_writes_and_backfill_share_one_incarnation() {
 
 static BACKFILL_FIXTURES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn assume_owner(
-    connection: &mut hubuum_storage_postgres::PostgresConnection,
-) -> Result<(), PostgresStorageError> {
+async fn assume_owner(connection: &mut PostgresConnection) -> Result<(), PostgresStorageError> {
     if database_role_tests_enabled() {
         let roles = integration_test_database_roles();
         connection

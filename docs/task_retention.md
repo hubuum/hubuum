@@ -417,16 +417,26 @@ deletion and retention authority locks through its transaction, plus the exact
 task row lock. A worker can only lease a protected task after its exact
 activation commits.
 
-PostgreSQL takes the deletion authority lock before the retention control
-row. The following modes let a worker lease one task while another worker
-finishes an import. All receipt writers still take turns.
+PostgreSQL takes the deletion authority lock first. Each receipt update
+creates a new version of the retention control row. At `READ COMMITTED`,
+claims coordinate with full writers using a transaction advisory lock.
+This lets a worker lease a task without locking the row that changes
+each time another worker completes an import.
 
-| Operation | Retention control row | Can run alongside |
+| Operation | Locks after deletion authority, in order | Can run alongside |
 | --- | --- | --- |
-| Ordinary claim | `FOR KEY SHARE` | Activation and import completion |
-| Exact activation | `FOR SHARE` | Other activations and ordinary claims |
-| Import completion | `FOR NO KEY UPDATE` | Ordinary claims |
-| Admission, other completions, recovery, purge, policy and hold changes | `FOR UPDATE` | None of the above |
+| Ordinary claim | Shared advisory lock on `(785, 2)` | Activation and import completion |
+| Exact activation | Control row `FOR SHARE` | Other activations and ordinary claims |
+| Import completion | Exclusive advisory lock on `(785, 1)`, control row `FOR NO KEY UPDATE` | Ordinary claims |
+| Admission, other completions, recovery, purge, policy and hold changes | Exclusive advisory lock on `(785, 1)`, control row `FOR UPDATE`, exclusive advisory lock on `(785, 2)` | None of the above |
+
+The first key queues writers before they reach the control row.
+A full writer waits its turn before it starts blocking new claims. It
+must wait for existing claims to end before it can proceed. Locks last
+through commit or rollback. A claim reads the header after its wait.
+At other isolation levels a claim keeps the control row lock
+(`FOR KEY SHARE`) so PostgreSQL can reject a stale transaction snapshot.
+See the [worker measurements](performance/task_receipt_writers.md).
 
 The capacity lock still serializes scheduler turns. A claim cannot use the
 retention revision it reads to change a receipt. If a waiting archive task

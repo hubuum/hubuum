@@ -7,6 +7,13 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Admission during receipt expiry](task_admission_contention.md) measures
+  how often admission and completion lock requests overlap work by other
+  writers during the first wave of replacements.
+- [Queueing receipt writers](task_receipt_writers.md) compares worker
+  throughput, claim latency and how often a later completion finishes first.
+- [Finishing imports](task_import_completion.md) measures how fewer
+  database calls affect completion latency at one to eight processes.
 - [Concurrent claims and completions](task_claim_overlap.md) measures
   how often the two operations overlap and how that affects throughput.
 - [Scaling worker processes](task_worker_processes.md) measures how fast

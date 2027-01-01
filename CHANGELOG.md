@@ -764,11 +764,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Changed
 
 - PostgreSQL workers can claim a queued task while another worker finishes
-  an import. Both operations make fewer database calls. Recovery now
-  finds pending receipts in a single join. Rebuild databases created
-  with earlier Project 3 development builds to install the revised
-  offline migration. Checkpoint publication shares unchanged receipt
-  data in memory. Existing checkpoint files remain compatible (#785).
+  an import. Receipt writers queue before locking the retention row.
+  Ordinary claims at `READ COMMITTED` no longer lock that row. Completing
+  a protected import now takes seven queries, down from eleven. Output
+  cleanup skips the task scan when there are no artifact owners or due
+  inline outputs. PostgreSQL skips fully released tasks when checking
+  ordinary capacity limits and reuses unchanged task identity references.
+  Recovery finds pending receipts in a single join.
+  Rebuild databases created with earlier Project 3 development builds
+  to install the revised offline migration. Checkpoint publication
+  shares unchanged receipt data in memory. Existing checkpoint files
+  remain compatible (#785).
 
 - The PostgreSQL transaction that creates a fresh protected import now
   needs four queries instead of seven. It takes the capacity lock during

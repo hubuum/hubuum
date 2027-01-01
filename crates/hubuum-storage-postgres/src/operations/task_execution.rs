@@ -11,6 +11,7 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use diesel::dsl::sql;
 use diesel::prelude::{BoolExpressionMethods, ExpressionMethods, OptionalExtension, QueryDsl};
+use diesel::result::Error as DieselError;
 use diesel::sql_types::{
     Array, BigInt, Bool, Integer, Jsonb, Nullable, Text, Timestamp, Uuid as SqlUuid,
 };
@@ -27,7 +28,7 @@ use hubuum_storage_core::{
     StorageTaskCompletion, StorageTaskCompletionPayload, StorageTaskEventAppend,
     StorageTaskEventInput, StorageTaskFailure, StorageTaskKind, StorageTaskLease,
     StorageTaskLeaseDuration, StorageTaskOutputLookup, StorageTaskResultCounts, StorageTaskStatus,
-    StorageTaskTerminalUpdate,
+    StorageTaskTerminalUpdate, TaskReceiptActivation,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -38,6 +39,7 @@ use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
 use super::database_now;
 use super::schema_evolution::mark_schema_work_failed_on;
 use super::task_control::LeasePoll;
+use super::task_retention::{self, LockedSettlement};
 use super::task_rows::TaskRow;
 
 const DATABASE_UTC_NOW_SQL: &str = "clock_timestamp() AT TIME ZONE 'UTC'";
@@ -704,8 +706,15 @@ async fn finalize_task(
     event: StorageTaskEventInput,
     payload: StorageTaskCompletionPayload,
 ) -> Result<TaskRow, PostgresStorageError> {
-    let import = matches!(payload, StorageTaskCompletionPayload::Import);
     let artifact = match payload {
+        StorageTaskCompletionPayload::Import => {
+            return runtime
+                .with_transaction(async move |connection| {
+                    let locked = lock_import_completion(connection, claimed).await?;
+                    finalize_locked_task(connection, locked, update, event, None).await
+                })
+                .await;
+        }
         StorageTaskCompletionPayload::ArchiveQuery(output) => {
             if update.status != StorageTaskStatus::Succeeded {
                 return Err(PostgresStorageError::invalid_input(
@@ -714,8 +723,7 @@ async fn finalize_task(
             }
             Some(TaskArtifact::ArchiveQuery(output))
         }
-        StorageTaskCompletionPayload::Import
-        | StorageTaskCompletionPayload::HistoryExpiry
+        StorageTaskCompletionPayload::HistoryExpiry
         | StorageTaskCompletionPayload::Reindex
         | StorageTaskCompletionPayload::SchemaValidation => None,
         StorageTaskCompletionPayload::SchemaProfiling(output) => {
@@ -733,14 +741,7 @@ async fn finalize_task(
     };
     let publishes_archive = archive_permit.is_some();
     let finish = async move |connection: &mut PostgresConnection| {
-        // Import completion publishes no artifact and only releases its
-        // own capacity. Still serialize the receipt revision and recheck
-        // the execution fence, live lease and stop state under that lock.
-        if import {
-            super::task_retention::lock_settlement_on(connection).await?;
-        } else {
-            super::task_retention::lock_on(connection).await?;
-        }
+        task_retention::lock_on(connection).await?;
         require_claimed_execution(connection, claimed).await?;
         super::task_control::lock_reindex_cleanup(connection, &[claimed.id]).await?;
         // Finalization locks the live task and checks for a stop. Only artifact
@@ -947,6 +948,79 @@ async fn persist_artifact(
     Ok(None)
 }
 
+struct LockedCompletion {
+    claimed: ClaimedTask,
+    row: TaskRow,
+    checked_at: NaiveDateTime,
+    settlement: Option<LockedSettlement>,
+}
+
+/// Imports have no artifact publication or reindex cleanup. Check the kind
+/// again under the task lock before using the single-settlement revision.
+async fn lock_import_completion(
+    connection: &mut PostgresConnection,
+    claimed: ClaimedTask,
+) -> Result<LockedCompletion, PostgresStorageError> {
+    #[derive(QueryableByName)]
+    struct ImportRow {
+        #[diesel(embed)]
+        execution: ExecutionCheck,
+        #[diesel(embed)]
+        task: Option<TaskRow>,
+        #[diesel(sql_type = Timestamp)]
+        checked_at: NaiveDateTime,
+        #[diesel(sql_type = Nullable<Jsonb>)]
+        logical_identity: Option<Value>,
+        #[diesel(sql_type = Nullable<Jsonb>)]
+        receipt: Option<Value>,
+    }
+
+    // The application image must come from a new statement snapshot after
+    // the coordinator wait. The outer clock must also follow the row wait.
+    let header = task_retention::lock_settlement_on(connection).await?;
+    let fence = claimed.fence()?;
+    let row = diesel::sql_query(format!(
+        "WITH execution AS MATERIALIZED ({EXECUTION_CHECK_SQL}),
+              live AS MATERIALIZED (
+                  SELECT t.* FROM public.tasks t
+                  WHERE (SELECT allowed FROM execution)
+                    AND t.id=$1 AND t.lease_token=$2 AND t.status=ANY($5)
+                    AND t.lease_expires_at > ({DATABASE_UTC_NOW_SQL})
+                  FOR UPDATE OF t
+              )
+         SELECT execution.allowed, live.*,
+                live.logical_identity #>> '{{subject,identity,identity}}' AS stable_identity,
+                {DATABASE_UTC_NOW_SQL} AS checked_at,
+                CASE WHEN $6 AND live.id IS NOT NULL THEN public.hubuum_task_receipt_for_task(
+                    (live.logical_identity #>> '{{subject,identity,identity}}')::uuid
+                ) END AS receipt
+         FROM execution LEFT JOIN live ON true"
+    ))
+    .bind::<Integer, _>(claimed.id)
+    .bind::<SqlUuid, _>(claimed.token)
+    .bind::<SqlUuid, _>(fence.incarnation())
+    .bind::<BigInt, _>(fence.revision())
+    .bind::<Array<Text>, _>(active_statuses().as_slice())
+    .bind::<Bool, _>(!matches!(
+        header.activation,
+        TaskReceiptActivation::Disabled
+    ))
+    .get_result::<ImportRow>(connection)
+    .await?;
+    row.execution.require()?;
+    let task = row.task.ok_or(DieselError::NotFound)?;
+    if stored_task_kind(&task)? != StorageTaskKind::Import {
+        return Err(PostgresStorageError::conflict("Import task kind changed"));
+    }
+    let settlement = LockedSettlement::new(header, row.logical_identity, row.receipt)?;
+    Ok(LockedCompletion {
+        claimed,
+        row: task,
+        checked_at: row.checked_at,
+        settlement: Some(settlement),
+    })
+}
+
 async fn finalize_task_connection(
     connection: &mut PostgresConnection,
     claimed: ClaimedTask,
@@ -954,11 +1028,28 @@ async fn finalize_task_connection(
     event: StorageTaskEventInput,
     publication: Option<PublishedOutputTime>,
 ) -> Result<TaskRow, PostgresStorageError> {
+    let locked = LockedCompletion {
+        claimed,
+        row: live_claimed_task(connection, claimed).await?,
+        checked_at: database_now(connection).await?,
+        settlement: None,
+    };
+    finalize_locked_task(connection, locked, update, event, publication).await
+}
+
+async fn finalize_locked_task(
+    connection: &mut PostgresConnection,
+    locked: LockedCompletion,
+    update: TaskStateUpdate,
+    event: StorageTaskEventInput,
+    publication: Option<PublishedOutputTime>,
+) -> Result<TaskRow, PostgresStorageError> {
     use crate::schema::tasks::dsl as tasks;
-    let row = live_claimed_task(connection, claimed).await?;
+    let claimed = locked.claimed;
+    let row = locked.row;
     if let Some(reason) = row
         .control(stored_task_kind(&row)?)?
-        .stop_reason(database_now(connection).await?.and_utc())
+        .stop_reason(locked.checked_at.and_utc())
     {
         let provenance = worker_provenance(&row)?;
         return super::task_control::finish_stopped_on(connection, row, reason, &provenance).await;
@@ -1030,7 +1121,10 @@ async fn finalize_task_connection(
             super::event_record::append_archive_request_event(connection, event).await?;
         }
     }
-    super::task_retention::settle_on(connection, &finalized).await?;
+    match locked.settlement {
+        Some(settlement) => settlement.settle(connection, &finalized).await?,
+        None => task_retention::settle_on(connection, &finalized).await?,
+    }
     Ok(finalized)
 }
 
@@ -1149,31 +1243,49 @@ pub(super) async fn live_claimed_task(
         .map_err(PostgresStorageError::from)
 }
 
+impl ClaimedTask {
+    fn fence(self) -> Result<ApplicationFence, PostgresStorageError> {
+        self.execution_fence.ok_or_else(|| {
+            PostgresStorageError::unavailable("Task claim has no captured application generation")
+        })
+    }
+}
+
+const EXECUTION_CHECK_SQL: &str = "SELECT public.hubuum_task_execution_claim_allowed($1,$2)
+            AND (image.material->>'incarnation')::uuid=$3
+            AND (image.material->>'revision')::bigint=$4 AS allowed
+     FROM public.hubuum_application_control_read() AS image(material)";
+
+#[derive(QueryableByName)]
+struct ExecutionCheck {
+    #[diesel(sql_type = Bool)]
+    allowed: bool,
+}
+
+impl ExecutionCheck {
+    fn require(self) -> Result<(), PostgresStorageError> {
+        if !self.allowed {
+            return Err(PostgresStorageError::unavailable(
+                "Task claim belongs to a retired or quarantined application generation",
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub(super) async fn require_claimed_execution(
     connection: &mut PostgresConnection,
     claimed: ClaimedTask,
 ) -> Result<(), PostgresStorageError> {
-    let fence = claimed.execution_fence.ok_or_else(|| {
-        PostgresStorageError::unavailable("Task claim has no captured application generation")
-    })?;
-    let allowed = diesel::select(
-        sql::<Bool>("public.hubuum_task_execution_claim_allowed(")
-            .bind::<Integer, _>(claimed.id)
-            .sql(",")
-            .bind::<diesel::sql_types::Uuid, _>(claimed.token)
-            .sql(") AND (public.hubuum_application_control_read()->>'incarnation')::uuid=")
-            .bind::<diesel::sql_types::Uuid, _>(fence.incarnation())
-            .sql(" AND (public.hubuum_application_control_read()->>'revision')::bigint=")
-            .bind::<BigInt, _>(fence.revision()),
-    )
-    .get_result::<bool>(connection)
-    .await?;
-    if !allowed {
-        return Err(PostgresStorageError::unavailable(
-            "Task claim belongs to a retired or quarantined application generation",
-        ));
-    }
-    Ok(())
+    let fence = claimed.fence()?;
+    diesel::sql_query(EXECUTION_CHECK_SQL)
+        .bind::<Integer, _>(claimed.id)
+        .bind::<SqlUuid, _>(claimed.token)
+        .bind::<SqlUuid, _>(fence.incarnation())
+        .bind::<BigInt, _>(fence.revision())
+        .get_result::<ExecutionCheck>(connection)
+        .await?
+        .require()
 }
 
 pub(super) async fn runnable_claimed_task(

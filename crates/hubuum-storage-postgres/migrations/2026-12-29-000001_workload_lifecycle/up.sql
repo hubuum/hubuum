@@ -1005,6 +1005,10 @@ CREATE TABLE hubuum_control.task_accounting (
 -- without a current task_id. Keep that lookup independent of retained history.
 CREATE INDEX task_accounting_unresolved ON hubuum_control.task_accounting (task_identity)
     WHERE outstanding AND NOT identity_resolved AND NOT internal; -- hubuum-compat: bounded-transactional-index
+-- Only ordinary tasks still charged to a capacity limit belong in this scan.
+CREATE INDEX task_accounting_charged ON hubuum_control.task_accounting (task_identity)
+    WHERE task_id IS NOT NULL AND NOT internal
+        AND (outstanding OR lease_token IS NOT NULL OR resident_input_bytes>0 OR resident_output_bytes>0); -- hubuum-compat: bounded-transactional-index
 CREATE INDEX task_accounting_principal ON hubuum_control.task_accounting (principal_identity) WHERE task_id IS NOT NULL; -- hubuum-compat: bounded-transactional-index
 CREATE INDEX task_accounting_kind ON hubuum_control.task_accounting (internal, kind) WHERE task_id IS NOT NULL; -- hubuum-compat: bounded-transactional-index
 CREATE INDEX task_accounting_collections ON hubuum_control.task_accounting USING GIN (collection_identities) WHERE task_id IS NOT NULL; -- hubuum-compat: bounded-transactional-index
@@ -1633,6 +1637,9 @@ BEGIN
     IF check_outstanding AND EXISTS(SELECT 1 FROM hubuum_control.capacity_occupancy WHERE outstanding AND NOT identity_resolved AND NOT internal) THEN
         RETURN 'task_capacity_reconciliation_required';
     END IF;
+    -- Terminal tasks can keep their IDs after releasing the last charge.
+    -- Include a row if it contributes to any count or byte sum. The separate
+    -- unresolved-owner check above must also see rows without a current ID.
     -- Each ordinary reservation contributes to several limits. Aggregate the
     -- same live occupancy once, retaining separate counters and refusal order.
     -- SUM(bigint) returns numeric, so even the combined bytes stay exact.
@@ -1654,6 +1661,7 @@ BEGIN
             principal_identity=candidate.principal_identity AS same_principal, kind=candidate.kind AS same_kind
         FROM hubuum_control.capacity_occupancy
         WHERE task_identity<>candidate.task_identity AND task_id IS NOT NULL AND NOT internal
+            AND (outstanding OR lease_token IS NOT NULL OR resident_input_bytes>0 OR resident_output_bytes>0)
     ) AS ordinary;
     rejection := public.hubuum_task_scope_rejection(policy->'deployment',scope.active,scope.occupied,scope.bytes,
         next_active,next_occupied,next_bytes,'task_capacity_deployment',check_outstanding,check_execution,check_resident);
@@ -1676,6 +1684,7 @@ BEGIN
             count(*) FILTER (WHERE lease_token IS NOT NULL) AS occupied,
             COALESCE(sum(resident_input_bytes::NUMERIC + resident_output_bytes),0) AS bytes INTO scope
         FROM hubuum_control.capacity_occupancy WHERE task_identity<>candidate.task_identity AND task_id IS NOT NULL AND NOT internal
+            AND (outstanding OR lease_token IS NOT NULL OR resident_input_bytes>0 OR resident_output_bytes>0)
             AND collection_identities @> ARRAY[member];
         rejection := public.hubuum_task_scope_rejection(policy->'collection',scope.active,scope.occupied,scope.bytes,
             next_active,next_occupied,next_bytes,'task_capacity_collection',check_outstanding,check_execution,check_resident);
@@ -2667,27 +2676,38 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
 $$;
 REVOKE ALL ON FUNCTION public.hubuum_task_retention_read() FROM PUBLIC;
 
+-- Queue all receipt writers on (785,1) before locking the changing control
+-- row. Only a full writer also excludes ordinary claims on (785,2). Take
+-- that lock last so a writer waiting its turn cannot stall the scheduler.
+-- Both keys are transaction scoped, including nested settlement calls.
 CREATE FUNCTION public.hubuum_task_retention_lock() RETURNS JSONB
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
     PERFORM 1 FROM hubuum_control.deletion_authority WHERE id=1 FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Deletion authority is unavailable'; END IF;
+    PERFORM pg_advisory_xact_lock(785,1);
     PERFORM 1 FROM hubuum_control.task_retention_control WHERE id=1 FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Task retention authority is unavailable'; END IF;
+    PERFORM pg_advisory_xact_lock(785,2);
     RETURN public.hubuum_task_retention_read();
 END $$;
 REVOKE ALL ON FUNCTION public.hubuum_task_retention_lock() FROM PUBLIC;
 
--- A lease changes a queued task, never its receipt. KEY SHARE fences it
--- against the full FOR UPDATE coordinator (recovery, purge, policy changes
--- and admission). Capacity still serializes scheduler turns. The header
--- is validated, but its revision cannot authorize a write in this mode.
+-- A claim never writes a receipt or upgrades to a full writer. At READ
+-- COMMITTED, read a fresh header after the shared lock without marking
+-- every version of the control row as locked. A transaction snapshot
+-- instead needs the row lock to reject a concurrent revision change.
 CREATE FUNCTION public.hubuum_task_claim_lock() RETURNS JSONB
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
     PERFORM 1 FROM hubuum_control.deletion_authority WHERE id=1 FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Deletion authority is unavailable'; END IF;
-    PERFORM 1 FROM hubuum_control.task_retention_control WHERE id=1 FOR KEY SHARE;
+    IF current_setting('transaction_isolation')='read committed' THEN
+        PERFORM pg_advisory_xact_lock_shared(785,2);
+        PERFORM 1 FROM hubuum_control.task_retention_control WHERE id=1;
+    ELSE
+        PERFORM 1 FROM hubuum_control.task_retention_control WHERE id=1 FOR KEY SHARE;
+    END IF;
     IF NOT FOUND THEN RAISE EXCEPTION 'Task retention authority is unavailable'; END IF;
     RETURN public.hubuum_task_retention_read();
 END $$;
@@ -2702,6 +2722,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
     PERFORM 1 FROM hubuum_control.deletion_authority WHERE id=1 FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Deletion authority is unavailable'; END IF;
+    PERFORM pg_advisory_xact_lock(785,1);
     PERFORM 1 FROM hubuum_control.task_retention_control WHERE id=1 FOR NO KEY UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Task retention authority is unavailable'; END IF;
     RETURN public.hubuum_task_retention_read();
@@ -3116,6 +3137,17 @@ BEGIN
     SELECT * INTO STRICT c FROM hubuum_control.task_retention_control WHERE id=1;
     IF c.activation->>'state'<>'protected' THEN RAISE EXCEPTION 'Task retention is not activated'; END IF;
     PERFORM public.hubuum_task_capacity_lock();
+    -- An empty output sweep should not walk every terminal task while
+    -- holding both the retention and capacity locks. Inline outputs have
+    -- expiry indexes. An artifact may need cleanup even before its deadline,
+    -- so any owner still requires the full candidate and blocker checks.
+    IF scope='expired_outputs'
+       AND NOT EXISTS (SELECT 1 FROM public.artifact_task_owners)
+       AND NOT EXISTS (SELECT 1 FROM public.export_task_outputs WHERE output_expires_at<=cutoff AT TIME ZONE 'UTC')
+       AND NOT EXISTS (SELECT 1 FROM public.backup_task_outputs WHERE output_expires_at<=cutoff AT TIME ZONE 'UTC')
+       AND NOT EXISTS (SELECT 1 FROM public.schema_profile_outputs WHERE output_expires_at<=cutoff AT TIME ZONE 'UTC') THEN
+        RETURN NULL;
+    END IF;
     -- PostgreSQL can evaluate a volatile blocker before cheaper filters
     -- or a sort. Walk the eligible IDs in order and skip existing targets
     -- before checking blockers. A held task must not consume a slot.
@@ -5146,8 +5178,8 @@ CREATE OR REPLACE FUNCTION public.hubuum_manage_logical_identity()
 RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $function$
 DECLARE
     layout RECORD;
-    source_row JSONB := to_jsonb(NEW);
-    previous_row JSONB := CASE WHEN TG_OP = 'UPDATE' THEN to_jsonb(OLD) ELSE NULL END;
+    source_row JSONB;
+    previous_row JSONB;
     evidence JSONB;
     subject JSONB;
     class_reference JSONB;
@@ -5161,6 +5193,24 @@ BEGIN
         END IF;
         RETURN NEW;
     END IF;
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.logical_identity IS DISTINCT FROM OLD.logical_identity THEN
+            RAISE EXCEPTION 'Logical identity evidence cannot be supplied by an update' USING ERRCODE = '23514';
+        END IF;
+        -- Task identity depends only on the actors and discovery metadata.
+        -- Compare the values after earlier BEFORE triggers have run. A lease
+        -- or receipt update can then skip encoding both full task payloads.
+        IF TG_TABLE_NAME = 'tasks' AND OLD.logical_identity IS NOT NULL THEN
+            IF (NEW.submitted_by, NEW.initiator_user_id, NEW.deleted_by, NEW.cancel_requested_by, NEW.discovery_metadata)
+                IS NOT DISTINCT FROM
+               (OLD.submitted_by, OLD.initiator_user_id, OLD.deleted_by, OLD.cancel_requested_by, OLD.discovery_metadata) THEN
+                NEW.logical_identity := OLD.logical_identity;
+                RETURN NEW;
+            END IF;
+        END IF;
+        previous_row := to_jsonb(OLD);
+    END IF;
+    source_row := to_jsonb(NEW);
     SELECT * INTO STRICT layout FROM public.hubuum_identity_layout() WHERE relation_name = TG_TABLE_NAME;
     IF TG_OP = 'INSERT' AND NEW.logical_identity IS NOT NULL
         AND layout.mode NOT IN ('history', 'schema_history') THEN
@@ -5172,9 +5222,6 @@ BEGIN
         RAISE EXCEPTION 'New records cannot supply logical identity evidence' USING ERRCODE = '23514';
     END IF;
     IF TG_OP = 'UPDATE' THEN
-        IF NEW.logical_identity IS DISTINCT FROM OLD.logical_identity THEN
-            RAISE EXCEPTION 'Logical identity evidence cannot be supplied by an update' USING ERRCODE = '23514';
-        END IF;
         evidence := COALESCE(OLD.logical_identity, public.hubuum_legacy_identity(TG_TABLE_NAME, previous_row));
         previous_row := jsonb_set(previous_row, '{logical_identity}', evidence);
         subject := evidence->'subject';

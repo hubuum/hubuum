@@ -6,18 +6,19 @@ use diesel::{QueryableByName, sql_query};
 use diesel_async::{AsyncConnection, RunQueryDsl, SimpleAsyncConnection};
 use hubuum_domain::{PrincipalIdentity, TaskIdentity};
 use hubuum_storage_core::{
-    ProtectedTaskAdmission, ProtectedTaskKey, StorageTaskClaimRequest, StorageTaskCompletion,
-    StorageTaskCreateRequest, StorageTaskLease, TaskAdmissionPolicy, TaskByteLimit,
-    TaskCapacityLimit, TaskCapacityRejection, TaskHoldChange, TaskHoldId, TaskHoldReason,
-    TaskPurgeScope, TaskPurgeTicket, TaskReceiptGeneration, TaskReceiptReference,
-    TaskRetentionHold, TaskScopeCapacity, TaskSubmissionIdentity, TaskWorkerKinds,
+    ProtectedTaskAdmission, ProtectedTaskKey, StorageTaskClaim, StorageTaskClaimRequest,
+    StorageTaskCompletion, StorageTaskCreateRequest, StorageTaskLease, StorageTaskLeaseDuration,
+    TaskAdmissionPolicy, TaskByteLimit, TaskCapacityLimit, TaskCapacityRejection, TaskHoldChange,
+    TaskHoldId, TaskHoldReason, TaskPurgeScope, TaskPurgeTicket, TaskReceiptGeneration,
+    TaskReceiptReference, TaskRetentionHold, TaskScopeCapacity, TaskSubmissionIdentity,
+    TaskWorkerKinds,
 };
 use hubuum_storage_postgres::test_support::{
     database_role_tests_enabled, integration_test_database_roles, integration_test_migration_pool,
     integration_test_pool,
 };
 use hubuum_storage_postgres::{
-    PostgresConnection, PostgresStorage, PostgresStorageError, with_transaction,
+    PostgresConnection, PostgresFaultPoint, PostgresStorage, PostgresStorageError, with_transaction,
 };
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -268,6 +269,45 @@ async fn ordinary_capacity_checks_exact_scopes_in_order(
     let pool = integration_test_migration_pool(1);
     let decision = with_transaction(&pool, async move |connection| {
         setup_ordinary_capacity(connection, policy).await?;
+        ordinary_rejection(connection).await
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        decision.as_deref(),
+        expected.map(TaskCapacityRejection::as_str)
+    );
+}
+
+#[rstest]
+#[case::released("outstanding=false", None)]
+#[case::pending("outstanding=true", Some(TaskCapacityRejection::Deployment))]
+#[case::lease(
+    "lease_token=gen_random_uuid()",
+    Some(TaskCapacityRejection::Deployment)
+)]
+#[case::input("resident_input_bytes=1", Some(TaskCapacityRejection::ResidentBytes))]
+#[case::output("resident_output_bytes=1", Some(TaskCapacityRejection::ResidentBytes))]
+#[tokio::test]
+async fn ordinary_admission_counts_each_remaining_charge(
+    #[case] change: &str,
+    #[case] expected: Option<TaskCapacityRejection>,
+) {
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let pool = integration_test_migration_pool(1);
+    let decision = with_transaction(&pool, async |connection| {
+        // The candidate alone fills all three deployment limits. Keep every
+        // other task ID live, with just one possible charge on the second row.
+        let policy = TaskAdmissionPolicy::default().with_deployment(scope_limits([1, 1, 1]));
+        setup_ordinary_capacity(connection, policy).await?;
+        connection
+            .batch_execute(&format!(
+                "UPDATE hubuum_control.task_accounting
+                    SET outstanding=false, lease_token=NULL, resident_input_bytes=0,
+                        resident_output_bytes=0 WHERE task_id<>-1;
+                 UPDATE hubuum_control.task_accounting SET {change} WHERE task_id=-2;"
+            ))
+            .await?;
         ordinary_rejection(connection).await
     })
     .await
@@ -705,16 +745,30 @@ async fn purge_ticket_timestamp_roundtrip_preserves_exact_instant(#[case] change
     .unwrap();
 }
 
+#[rstest]
+#[case::profile(
+    "schema_profiling",
+    "INSERT INTO schema_profile_outputs(task_id,report,output_expires_at)
+     VALUES($1,'{}',(clock_timestamp() AT TIME ZONE 'UTC')-interval '1 minute')"
+)]
+#[case::backup(
+    "backup",
+    "INSERT INTO backup_task_outputs(task_id,document,byte_size,sha256,output_expires_at)
+     VALUES($1,'retained',8,repeat('0',64),(clock_timestamp() AT TIME ZONE 'UTC')-interval '1 minute')"
+)]
 #[tokio::test]
-async fn output_only_purge_preserves_task_and_owned_results_without_a_details_deadline() {
+async fn output_only_purge_preserves_task_and_owned_results_without_a_details_deadline(
+    #[case] kind: &str,
+    #[case] insert_output: &str,
+) {
     let _guard = CONTROL_TEST_LOCK.lock().await;
     let pool = integration_test_migration_pool(1);
     with_transaction(&pool,async |connection| {
         setup(connection).await?;
-        let id=task(connection,"schema_profiling").await?;
+        let id=task(connection,kind).await?;
         sql_query("UPDATE tasks SET detail_expires_at=NULL WHERE id=$1").bind::<Integer,_>(id).execute(connection).await?;
         sql_query("INSERT INTO import_task_results(task_id,entity_kind,action,outcome) VALUES($1,'object','create','success')").bind::<Integer,_>(id).execute(connection).await?;
-        sql_query("INSERT INTO schema_profile_outputs(task_id,report,output_expires_at) VALUES($1,'{}',now()-interval '1 minute')").bind::<Integer,_>(id).execute(connection).await?;
+        sql_query(insert_output).bind::<Integer,_>(id).execute(connection).await?;
         let (ticket,proof)=prepare(connection,TaskPurgeScope::ExpiredOutputs).await?;
         let result=execute(connection,&ticket,&proof,100,16_777_216).await?;
         assert_eq!(result["state"],"removed");
@@ -817,10 +871,31 @@ async fn purge_rejects_an_inherited_repeatable_read_snapshot() {
     );
 }
 
-#[tokio::test]
-async fn purge_skips_a_deadline_extended_while_waiting_for_the_parent_lock() {
+async fn wait_for_blocked_backend(
+    holder: &mut PostgresConnection,
+    pid: i32,
+    timeout_message: &'static str,
+) -> Result<(), PostgresStorageError> {
     use std::time::Duration;
 
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let wait = sql_query("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS allowed")
+                .bind::<Integer, _>(pid)
+                .get_result::<Flag>(holder)
+                .await?;
+            if wait.allowed {
+                return Ok(());
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| PostgresStorageError::database(timeout_message))?
+}
+
+#[tokio::test]
+async fn purge_skips_a_deadline_extended_while_waiting_for_the_parent_lock() {
     let _guard = CONTROL_TEST_LOCK.lock().await;
     let pool = integration_test_migration_pool(2);
     // Commit only the row both transactions need to see. Keep activation,
@@ -859,23 +934,7 @@ async fn purge_skips_a_deadline_extended_while_waiting_for_the_parent_lock() {
                 .await?;
             locked.send(()).unwrap();
             // The selector must already have observed the old deadline.
-            tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    let wait =
-                        sql_query("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS allowed")
-                            .bind::<Integer, _>(pid)
-                            .get_result::<Flag>(writer)
-                            .await?;
-                    if wait.allowed {
-                        break Ok::<_, PostgresStorageError>(());
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .map_err(|_| {
-                PostgresStorageError::database("Purge did not wait for the parent row")
-            })??;
+            wait_for_blocked_backend(writer, pid, "Purge did not wait for the parent row").await?;
             sql_query(
                 "UPDATE public.tasks
                  SET detail_expires_at=(now() AT TIME ZONE 'UTC')+interval '2 days' WHERE id=$1",
@@ -1145,6 +1204,25 @@ impl AdmissionFixture {
         .try_build()
         .unwrap()
     }
+    async fn claim_import(
+        &self,
+        storage: &PostgresStorage,
+        duration: StorageTaskLeaseDuration,
+    ) -> StorageTaskClaim {
+        use hubuum_storage_core::{TaskActivationOutcome, TaskQueueStorage};
+        use hubuum_storage_postgres::test_support::claim_task_by_id_with_lease;
+
+        let admission = protected_admission(storage, self.request()).await;
+        let TaskActivationOutcome::Activated(task) =
+            storage.activate_task_submission(admission).await.unwrap()
+        else {
+            panic!("fixture must activate the import");
+        };
+        claim_task_by_id_with_lease(&self.pool, task.id(), duration)
+            .await
+            .unwrap()
+    }
+
     async fn unregister_workers(&self, requests: &[StorageTaskClaimRequest]) {
         let workers: Vec<_> = requests
             .iter()
@@ -1304,7 +1382,7 @@ async fn contending_protected_submissions_reserve_one_generation(#[case] disconn
         StorageErrorKind, TaskCapacityStorage, TaskQueueStorage, TaskRetentionStorage,
     };
     use hubuum_storage_postgres::test_support::terminate_backend;
-    use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint, with_connection};
+    use hubuum_storage_postgres::{PostgresFaultController, with_connection};
     use tokio::time::timeout;
 
     let _guard = CONTROL_TEST_LOCK.lock().await;
@@ -1424,13 +1502,13 @@ async fn fresh_protected_admission_needs_no_standalone_capacity_lock_or_readback
     assert_eq!(queries.domain_queries(), 4, "{queries:?}");
 }
 
-async fn capacity_wait_precedes_task_insert(
+async fn wait_precedes_task_write(
     holder: &mut PostgresConnection,
 ) -> Result<bool, PostgresStorageError> {
     use diesel::OptionalExtension;
 
-    // The AFTER INSERT accounting trigger also takes capacity. At that point
-    // the waiting backend would already hold a write lock on the task table.
+    // Distinguish a pre-write wait from one in an accounting trigger,
+    // where the backend would already hold a write lock on the task table.
     loop {
         let wait = sql_query(
             "SELECT NOT EXISTS (
@@ -1480,7 +1558,7 @@ async fn only_fresh_protected_admission_waits_for_capacity_before_insert(#[case]
             tokio::pin!(submission);
             let before_insert = tokio::select! {
                 done = &mut submission => return Ok((None, done)),
-                wait = capacity_wait_precedes_task_insert(connection) => wait?,
+                wait = wait_precedes_task_write(connection) => wait?,
             };
             connection
                 .batch_execute("ROLLBACK TO SAVEPOINT capacity")
@@ -1591,7 +1669,10 @@ async fn protected_import_completion_locks_the_live_task_once() {
     let locked_reads: usize = queries
         .query_counts()
         .iter()
-        .filter(|(sql, _)| sql.contains("FROM \"tasks\"") && sql.contains("FOR UPDATE"))
+        .filter(|(sql, _)| {
+            sql.contains("FOR UPDATE")
+                && (sql.contains("FROM \"tasks\"") || sql.contains("FROM public.tasks"))
+        })
         .map(|(_, count)| count)
         .sum();
     assert_eq!(locked_reads, 1, "{queries:?}");
@@ -1600,9 +1681,9 @@ async fn protected_import_completion_locks_the_live_task_once() {
         1,
         "{queries:?}"
     );
-    // One read for the current revision, full identity evidence and receipt.
-    // A separate statement for any of those would exceed this budget.
-    assert!(queries.domain_queries() <= 11, "{queries:?}");
+    // Kind, settlement lock, fenced live task with receipt, event, review
+    // clock, terminal update and settlement. No class lookup for imports.
+    assert_eq!(queries.domain_queries(), 7, "{queries:?}");
 }
 
 #[tokio::test]
@@ -1766,7 +1847,7 @@ async fn activation_rejects_a_reused_initiator_id_despite_matching_submitter_id(
 }
 
 fn standard_claim_request() -> StorageTaskClaimRequest {
-    use hubuum_storage_core::{StorageTaskLeaseDuration, TaskWorkerId};
+    use hubuum_storage_core::TaskWorkerId;
     StorageTaskClaimRequest::new(
         TaskWorkerId::generate(),
         StorageTaskLeaseDuration::from_milliseconds(60_000).unwrap(),
@@ -1778,11 +1859,19 @@ async fn before_worker_commit<A: Future, B: Future>(
     held: A,
     other: B,
 ) -> Result<(A::Output, B::Output), tokio::time::error::Elapsed> {
+    while_worker_paused(PostgresFaultPoint::TransactionBeforeCommit, held, other).await
+}
+
+async fn while_worker_paused<A: Future, B: Future>(
+    point: PostgresFaultPoint,
+    held: A,
+    other: B,
+) -> Result<(A::Output, B::Output), tokio::time::error::Elapsed> {
     use std::time::Duration;
 
-    use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint};
+    use hubuum_storage_postgres::PostgresFaultController;
 
-    let pause = PostgresFaultController::pausing(PostgresFaultPoint::TransactionBeforeCommit);
+    let pause = PostgresFaultController::pausing(point);
     let concurrent = async {
         let result = tokio::time::timeout(Duration::from_secs(5), async {
             pause.wait_until_reached().await;
@@ -1794,6 +1883,204 @@ async fn before_worker_commit<A: Future, B: Future>(
     };
     let (held, other) = tokio::join!(pause.run(held), concurrent);
     other.map(|other| (held, other))
+}
+
+#[derive(Debug)]
+enum InvalidImportExecution {
+    MissingFence,
+    OtherIncarnation,
+    OtherRevision,
+    MissingClaim,
+}
+
+#[rstest]
+#[case::missing_fence(InvalidImportExecution::MissingFence)]
+#[case::other_incarnation(InvalidImportExecution::OtherIncarnation)]
+#[case::other_revision(InvalidImportExecution::OtherRevision)]
+#[case::missing_claim(InvalidImportExecution::MissingClaim)]
+#[tokio::test]
+async fn protected_import_completion_rejects_unfenced_execution(
+    #[case] invalid: InvalidImportExecution,
+) {
+    use hubuum_storage_core::{
+        ApplicationFence, StorageErrorKind, TaskExecutionStorage, TaskQueueStorage,
+        TaskRetentionStorage,
+    };
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let (task, lease) = fixture
+        .claim_import(&storage, standard_claim_request().lease_duration())
+        .await
+        .into_parts();
+    // Keep the real live token in every case. The stored execution claim
+    // and both components of the caller's fence must independently match.
+    let fence = lease.execution_fence().unwrap();
+    let lease = match invalid {
+        InvalidImportExecution::MissingFence => {
+            StorageTaskLease::new(task.id(), lease.token().clone())
+        }
+        InvalidImportExecution::OtherIncarnation => lease
+            .with_execution_fence(ApplicationFence::new(Uuid::new_v4(), fence.revision()).unwrap()),
+        InvalidImportExecution::OtherRevision => lease.with_execution_fence(
+            ApplicationFence::new(fence.incarnation(), fence.revision() + 1).unwrap(),
+        ),
+        InvalidImportExecution::MissingClaim => {
+            with_transaction(&fixture.pool, async |connection| {
+                assume_owner(connection).await?;
+                sql_query("DELETE FROM hubuum_control.task_execution_claims WHERE task_id=$1")
+                    .bind::<Integer, _>(task.id().id())
+                    .execute(connection)
+                    .await?;
+                Ok::<_, PostgresStorageError>(())
+            })
+            .await
+            .unwrap();
+            lease
+        }
+    };
+    let before = storage.read_task_control().await.unwrap();
+    let result = storage.complete_task(successful_import(lease)).await;
+    let persisted = storage.get_task_access(task.id()).await;
+    let after = storage.read_task_control().await;
+    fixture.finish().await;
+
+    assert_eq!(result.unwrap_err().kind(), StorageErrorKind::Unavailable);
+    assert_eq!(persisted.unwrap().into_parts().0, task);
+    assert_eq!(after.unwrap(), before);
+}
+
+#[tokio::test]
+async fn protected_import_expiring_after_the_event_rolls_back_completion() {
+    use hubuum_storage_core::{
+        StorageErrorKind, TaskExecutionStorage, TaskQueueStorage, TaskRetentionStorage,
+    };
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let (task, lease) = fixture
+        .claim_import(
+            &storage,
+            StorageTaskLeaseDuration::from_milliseconds(1_500).unwrap(),
+        )
+        .await
+        .into_parts();
+    let before = storage.read_task_control().await.unwrap();
+    // A plain read sees the original lease while the writer holds the task
+    // row. Wait on PostgreSQL's clock after the event has been inserted.
+    let expiry = with_transaction(&fixture.pool, async |connection| {
+        assume_owner(connection).await?;
+        sql_query("SELECT pg_sleep_until(lease_expires_at AT TIME ZONE 'UTC') FROM public.tasks WHERE id=$1")
+            .bind::<Integer, _>(task.id().id())
+            .execute(connection)
+            .await?;
+        Ok::<_, PostgresStorageError>(())
+    });
+    let result = while_worker_paused(
+        PostgresFaultPoint::TaskFinalizeAfterEvent,
+        storage.complete_task(successful_import(lease)),
+        expiry,
+    )
+    .await;
+    let persisted = storage.get_task_access(task.id()).await;
+    let after = storage.read_task_control().await;
+    let events = with_transaction(&fixture.pool, async |connection| {
+        assume_owner(connection).await?;
+        let row = sql_query(
+            "SELECT count(*) AS count FROM public.events
+             WHERE entity_type='task' AND entity_id=$1 AND action='succeeded'",
+        )
+        .bind::<Integer, _>(task.id().id())
+        .get_result::<Count>(connection)
+        .await?;
+        Ok::<_, PostgresStorageError>(row.count)
+    })
+    .await;
+    fixture.finish().await;
+
+    let (completed, expired) = result.expect("completion must reach the post-event pause");
+    expired.unwrap();
+    assert_eq!(completed.unwrap_err().kind(), StorageErrorKind::NotFound);
+    assert_eq!(events.unwrap(), 0);
+    assert_eq!(persisted.unwrap().into_parts().0, task);
+    assert_eq!(after.unwrap(), before);
+}
+
+#[tokio::test]
+async fn protected_import_checks_the_deadline_after_waiting_for_the_live_task() {
+    use std::time::Duration;
+
+    use hubuum_storage_core::{
+        StorageTaskExecutionAdmission, StorageTaskStatus, StorageTaskTerminalStatus,
+        TaskExecutionStorage, TaskReceiptOutcome, TaskRetentionStorage,
+    };
+    use hubuum_task_core::{TaskExecutionLimit, TaskStopReason};
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let (task, lease) = fixture
+        .claim_import(&storage, standard_claim_request().lease_duration())
+        .await
+        .into_parts();
+    storage
+        .admit_task_execution(StorageTaskExecutionAdmission::new(
+            lease.clone(),
+            TaskExecutionLimit::from_milliseconds(1_500).unwrap(),
+        ))
+        .await
+        .unwrap();
+    let race = with_transaction(&fixture.pool, async |connection| {
+        assume_owner(connection).await?;
+        connection.batch_execute("SAVEPOINT hold_import").await?;
+        sql_query("SELECT id FROM public.tasks WHERE id=$1 FOR UPDATE")
+            .bind::<Integer, _>(task.id().id())
+            .get_result::<Id>(connection)
+            .await?;
+        let completion = storage.complete_task(successful_import(lease));
+        tokio::pin!(completion);
+        let waited = tokio::select! {
+            done = &mut completion => return Ok((false, done)),
+            wait = wait_precedes_task_write(connection) => wait?,
+        };
+        // Require that the deadline is still in the future when the worker
+        // blocks. Leave the row unchanged so PostgreSQL need not re-project it.
+        sql_query(
+            "SELECT id, pg_sleep_until(execution_deadline_at AT TIME ZONE 'UTC')
+             FROM public.tasks WHERE id=$1 AND execution_deadline_at > clock_timestamp() AT TIME ZONE 'UTC'",
+        )
+        .bind::<Integer, _>(task.id().id())
+        .get_result::<Id>(connection)
+        .await?;
+        connection
+            .batch_execute("ROLLBACK TO SAVEPOINT hold_import")
+            .await?;
+        Ok::<_, PostgresStorageError>((waited, completion.await))
+    });
+    let result = tokio::time::timeout(Duration::from_secs(5), race).await;
+    let control = storage.read_task_control().await;
+    fixture.finish().await;
+
+    let (waited, completed) = result
+        .expect("completion must finish after the row is released")
+        .unwrap();
+    assert!(waited);
+    let stopped = completed.unwrap();
+    assert_eq!(stopped.status(), StorageTaskStatus::Cancelled);
+    assert_eq!(
+        stopped.control().terminal_reason(),
+        Some(TaskStopReason::DeadlineExceeded)
+    );
+    assert_eq!(
+        control.unwrap().receipts()[0].outcome(),
+        &TaskReceiptOutcome::Terminal {
+            status: StorageTaskTerminalStatus::Cancelled,
+            finished_at: stopped.finished_at().unwrap(),
+            remote_side_effect: None,
+        }
+    );
 }
 
 #[rstest]
@@ -1992,7 +2279,7 @@ async fn claim_rechecks_draining_after_waiting_for_capacity(#[case] kinds: TaskW
         tokio::pin!(claim);
         let waited = tokio::select! {
             done = &mut claim => return Ok((false, done)),
-            wait = capacity_wait_precedes_task_insert(connection) => wait?,
+            wait = wait_precedes_task_write(connection) => wait?,
         };
         // The first maintenance read has already passed. Commit the change
         // separately while the worker is still blocked on the policy row.
@@ -2072,8 +2359,8 @@ async fn standard_claim_checks_maintenance_capacity_and_poll_time_together() {
 async fn invalid_claim_projection_rolls_back_the_lease_and_scheduler_turn() {
     use hubuum_domain::TaskId;
     use hubuum_storage_core::{
-        StorageErrorKind, StorageTaskClaimRequest, StorageTaskKind, StorageTaskLeaseDuration,
-        TaskCapacityStorage, TaskExecutionStorage, TaskQueueStorage, TaskWorkerId,
+        StorageErrorKind, StorageTaskClaimRequest, StorageTaskKind, TaskCapacityStorage,
+        TaskExecutionStorage, TaskQueueStorage, TaskWorkerId,
     };
 
     let _guard = CONTROL_TEST_LOCK.lock().await;
@@ -2138,7 +2425,7 @@ async fn invalid_claim_projection_rolls_back_the_lease_and_scheduler_turn() {
 #[tokio::test]
 async fn concurrent_activation_retries_after_rollback_emit_one_queued_event() {
     use hubuum_storage_core::{TaskActivationOutcome, TaskQueueStorage};
-    use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint};
+    use hubuum_storage_postgres::PostgresFaultController;
 
     let _guard = CONTROL_TEST_LOCK.lock().await;
     let fixture = AdmissionFixture::new().await;
@@ -2191,7 +2478,7 @@ async fn submission_lookup_during_settlement_uses_one_snapshot() {
         StorageTaskCancellationRequest, StorageTaskStatus, TaskActivationOutcome,
         TaskExecutionStorage, TaskQueueStorage, TaskSubmissionResolution,
     };
-    use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint};
+    use hubuum_storage_postgres::PostgresFaultController;
 
     let _guard = CONTROL_TEST_LOCK.lock().await;
     let fixture = AdmissionFixture::new().await;
@@ -2273,7 +2560,7 @@ async fn protected_activation_proceeds_while_another_activation_holds_control_st
     ));
 }
 
-const CLAIM_LOCK: &str = "SELECT public.hubuum_task_claim_lock()";
+const CLAIM_LOCK: &str = "SELECT public.hubuum_task_claim_lock() AS material";
 const SETTLEMENT_LOCK: &str = "SELECT public.hubuum_task_settlement_lock()";
 const ACTIVATION_LOCK: &str = "SELECT public.hubuum_task_admission_lock()";
 const RETENTION_LOCK: &str = "SELECT public.hubuum_task_retention_lock()";
@@ -2284,7 +2571,11 @@ const DELETION_WRITE: &str =
     "SELECT id FROM hubuum_control.deletion_authority WHERE id=1 FOR NO KEY UPDATE";
 
 #[rstest]
+#[case::retention_blocks_claim(RETENTION_LOCK, CLAIM_LOCK)]
+#[case::retention_blocks_activation(RETENTION_LOCK, ACTIVATION_LOCK)]
+#[case::retention_blocks_settlement(RETENTION_LOCK, SETTLEMENT_LOCK)]
 #[case::activation_blocks_retention(ACTIVATION_LOCK, RETENTION_LOCK)]
+#[case::activation_blocks_settlement(ACTIVATION_LOCK, SETTLEMENT_LOCK)]
 #[case::activation_blocks_restore(ACTIVATION_LOCK, RESTORE)]
 #[case::claim_blocks_retention(CLAIM_LOCK, RETENTION_LOCK)]
 #[case::claim_blocks_restore(CLAIM_LOCK, RESTORE)]
@@ -2295,7 +2586,7 @@ const DELETION_WRITE: &str =
 #[case::settlement_blocks_settlement(SETTLEMENT_LOCK, SETTLEMENT_LOCK)]
 #[case::settlement_blocks_activation(SETTLEMENT_LOCK, ACTIVATION_LOCK)]
 #[tokio::test]
-async fn worker_control_locks_exclude_incompatible_writers(
+async fn worker_control_locks_exclude_incompatible_operations(
     #[case] held: &str,
     #[case] competing: &str,
 ) {
@@ -2325,6 +2616,120 @@ async fn worker_control_locks_exclude_incompatible_writers(
     assert!(
         matches!(write, Err(DieselError::DatabaseError(_, ref info)) if info.message().contains("lock timeout")),
         "{competing} must wait for {held}: {write:?}"
+    );
+}
+
+async fn advance_retention_revision(
+    writer: &mut PostgresConnection,
+) -> Result<Value, PostgresStorageError> {
+    assume_owner(writer).await?;
+    sql_query(RETENTION_LOCK).execute(writer).await?;
+    let changed = sql_query(
+        "UPDATE hubuum_control.task_retention_control SET revision=revision+1
+         WHERE id=1 RETURNING to_jsonb(revision) AS material",
+    )
+    .get_result::<Material>(writer)
+    .await?;
+    Ok(changed.material)
+}
+
+#[tokio::test]
+async fn claim_can_pass_a_full_writer_queued_behind_import_settlement() {
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let pool = integration_test_pool(2);
+    let mut writer = pool.get().await.unwrap();
+    let pid = sql_query("SELECT pg_backend_pid() AS id")
+        .get_result::<Id>(&mut writer)
+        .await
+        .unwrap()
+        .id;
+    let (locked, ready) = tokio::sync::oneshot::channel();
+    let settlement = with_transaction(&fixture.pool, async |holder| {
+        sql_query(SETTLEMENT_LOCK).execute(holder).await?;
+        locked.send(()).unwrap();
+        wait_for_blocked_backend(holder, pid, "Full writer did not wait for settlement").await?;
+        // The writer must wait its turn before it starts excluding claims.
+        with_transaction(&pool, async |claimant| {
+            claimant
+                .batch_execute("SET LOCAL lock_timeout='1s'")
+                .await?;
+            sql_query(CLAIM_LOCK).execute(claimant).await?;
+            Ok::<_, PostgresStorageError>(())
+        })
+        .await
+    });
+    let full = async {
+        ready.await.unwrap();
+        sql_query(RETENTION_LOCK).execute(&mut writer).await
+    };
+    let (claimed, resumed) = tokio::join!(settlement, full);
+    fixture.finish().await;
+    claimed.expect("the claim must finish before settlement releases the writer lock");
+    resumed.expect("the full writer must resume after settlement");
+}
+
+#[tokio::test]
+async fn claim_reads_the_revision_committed_while_it_waited_for_retention() {
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let pool = integration_test_pool(1);
+    let mut claimant = pool.get().await.unwrap();
+    let pid = sql_query("SELECT pg_backend_pid() AS id")
+        .get_result::<Id>(&mut claimant)
+        .await
+        .unwrap()
+        .id;
+    let (locked, ready) = tokio::sync::oneshot::channel();
+    let writer = with_transaction(&fixture.pool, async move |writer| {
+        let revision = advance_retention_revision(writer).await?;
+        locked.send(()).unwrap();
+        wait_for_blocked_backend(writer, pid, "Claim did not wait for retention").await?;
+        Ok::<_, PostgresStorageError>(revision)
+    });
+    let claim = async {
+        ready.await.unwrap();
+        sql_query(CLAIM_LOCK)
+            .get_result::<Material>(&mut claimant)
+            .await
+    };
+    let (changed, claimed) = tokio::join!(writer, claim);
+    fixture.finish().await;
+    assert_eq!(claimed.unwrap().material["revision"], changed.unwrap());
+}
+
+#[tokio::test]
+async fn claim_rejects_a_repeatable_read_snapshot_before_a_retention_change() {
+    use diesel::result::{DatabaseErrorKind, Error as DieselError};
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let pool = integration_test_pool(1);
+    let mut claimant = pool.get().await.unwrap();
+    let result = claimant
+        .transaction::<_, DieselError, _>(async |connection| {
+            connection
+                .batch_execute(
+                    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+                     SELECT public.hubuum_task_retention_read()",
+                )
+                .await?;
+            with_transaction(&fixture.pool, advance_retention_revision)
+                .await
+                .expect("the writer must advance the revision after the snapshot");
+            sql_query(CLAIM_LOCK).execute(connection).await
+        })
+        .await;
+    fixture.finish().await;
+    assert!(
+        matches!(
+            result,
+            Err(DieselError::DatabaseError(
+                DatabaseErrorKind::SerializationFailure,
+                _
+            ))
+        ),
+        "an old snapshot must not authorize a claim: {result:?}"
     );
 }
 
@@ -2709,6 +3114,23 @@ async fn released_hold_requires_a_checkpoint_covering_its_release_revision() {
     }).await.unwrap();
 }
 
+// A scan can discard every task before calling the blocker. Count both heap
+// and index entries so the work check is independent of the selected plan.
+async fn task_entries_read(
+    connection: &mut PostgresConnection,
+) -> Result<i64, PostgresStorageError> {
+    let row = sql_query(
+        "SELECT sum(pg_stat_get_xact_tuples_returned(relation))::bigint AS count
+         FROM (
+             SELECT 'public.tasks'::regclass::oid AS relation
+             UNION ALL SELECT indexrelid FROM pg_index WHERE indrelid='public.tasks'::regclass
+         ) inputs",
+    )
+    .get_result::<Count>(connection)
+    .await?;
+    Ok(row.count)
+}
+
 #[rstest]
 #[case::full_page("task_details", 0, 64)]
 #[case::past_held_page("task_details", 64, 3)]
@@ -2760,6 +3182,7 @@ async fn purge_preparation_checks_only_candidates_needed_to_fill_the_manifest(
                      FROM PUBLIC;",
             )
             .await?;
+        let before = task_entries_read(connection).await?;
         let result = sql_query(
             "SELECT coalesce(public.hubuum_task_purge_prepare($1,$2,$3),'null'::jsonb) AS material",
         )
@@ -2768,6 +3191,7 @@ async fn purge_preparation_checks_only_candidates_needed_to_fill_the_manifest(
         .bind::<Integer, _>(limit)
         .get_result::<Material>(connection)
         .await?;
+        let entries = task_entries_read(connection).await? - before;
         let calls = sql_query(
             "SELECT coalesce(jsonb_object_agg(task_identity,calls),'{}'::jsonb) AS material
              FROM (SELECT task_identity,count(*) AS calls FROM pg_temp.purge_checks
@@ -2787,7 +3211,9 @@ async fn purge_preparation_checks_only_candidates_needed_to_fill_the_manifest(
         }
         if scope == "expired_outputs" {
             assert!(ticket.is_none());
+            assert_eq!(entries, 0, "empty output purge must skip the task queue");
         } else {
+            assert!(entries > 0, "details selection must observe task entries");
             // Select in task ID order, then canonicalize the manifest by identity.
             let mut expected: Vec<_> = eligible[..limit as usize]
                 .iter()

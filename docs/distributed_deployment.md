@@ -416,41 +416,49 @@ across the deployment. A single slot is shared. Check `scheduling` in
 `GET /api/v1/admin/task-capacity` for the [active limits and reservation
 mode](task_scheduling.md#worker-availability-and-reservations).
 
-The [worker scaling measurements](performance/task_worker_processes.md)
-at `ca80d6dd` used a preloaded queue, two slots per Hubuum process and PostgreSQL 18.7.
-Each entry is the mean number of completed tasks per second over two
-runs. The CPU limits below apply to the database container.
+For small imports, start with **four processes at two slots each**.
+The [worker measurements](performance/task_admission_contention.md#scaling-hubuum-worker-processes)
+used 5,000 queued dry-run imports of one collection each. PostgreSQL
+18.7 had four CPUs throughout. Each value is the mean of two runs at
+one and two processes and four runs at four and eight processes.
+Completion p95 covers the first completion lock request through commit.
 
-| Hubuum processes | Ordinary slots | Small imports, 4 CPUs | Large imports, 4 CPUs | Large imports, 8 CPUs |
+| Hubuum processes | Ordinary slots | Backlog tasks/s | Whole drain tasks/s | Completion p95, ms |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1 | 38.24 | 3.77 | 3.89 |
-| 2 | 3 | 97.53 | 6.99 | 8.53 |
-| 4 | 7 | 118.33 | 13.44 | 14.13 |
-| 8 | 15 | 118.38 | 12.93 | 23.29 |
+| 1 | 1 | 44.1 | 45.1 | 3.4 |
+| 2 | 3 | 105.1 | 105.6 | 5.2 |
+| 4 | 7 | 158.3 | 154.9 | 11.3 |
+| 8 | 15 | 177.1 | 163.0 | 50.1 |
 
-Small imports planned one collection. Four processes already kept the
-retention lock busy 93% of the time. With eight total slots, one process
-completed 124.93 tasks/s and eight single-slot processes completed 113.59.
-Multiple processes can still be useful for availability.
+Going from four to eight processes improved throughput in all four
+pairs. The average gain was 11.9% while the queue stayed full and
+5.2% over the whole drain. Workers waiting to write the terminal
+receipt still count as active leases. Check completion latency
+alongside lease counts before adding more processes.
 
-Large imports planned 128 collections. With eight processes, PostgreSQL
-hit its four-CPU quota in every sampled period. Raising the quota to
-eight CPUs eliminated throttling and allowed the extra processes to
-increase throughput. These local results depend on the task mix and host.
+If clients continuously replace expired tasks, also check how quickly
+they make new work ready. In the [live refill test](performance/task_admission_contention.md#refill-through-second-360),
+two worker processes completed 60.6 replacements/s while clients and
+cleanup competed with workers for receipt and checkpoint locks.
 
-Workers can now [claim another task during import completion](performance/task_claim_overlap.md).
-In a fresh comparison with 5,000 small imports, two slots per process and
-four PostgreSQL CPUs, one, two, four and eight worker processes completed
-41.2, 101.8, 168.9 and 173.2 tasks/s respectively. Four processes drained
-the whole queue slightly faster than eight. The p95 time from requesting
-the completion lock to commit rose from 15.5 ms at four processes to
-104.5 ms at eight.
+If you need eight processes for availability, try one slot per process.
+Earlier [fixed-slot measurements](performance/task_claim_overlap.md#eight-slots-across-different-numbers-of-processes)
+show how to compare replica counts with eight slots in total. Those
+runs predate the [shorter import transaction](performance/task_import_completion.md)
+and the change to receipt locking.
 
-For this workload, start with two processes at four slots each or four
-processes at two slots each. Both completed about 169 tasks/s. If you
-need eight processes for availability, try one slot per process. That
-configuration completed 160.2 tasks/s with a 16.4 ms completion p95.
-See the [fixed-slot measurements](performance/task_claim_overlap.md#eight-slots-across-different-numbers-of-processes).
+For larger imports, check the PostgreSQL CPU quota. In a separate
+[comparison at `ca80d6dd`](performance/task_worker_processes.md), each
+import planned 128 collections. With eight processes the database hit
+its four-CPU quota in every sampled period. Raising the quota to eight
+CPUs cleared the throttling and let the extra processes do more work.
+
+| Hubuum processes | Ordinary slots | Tasks/s with 4 PostgreSQL CPUs | Tasks/s with 8 PostgreSQL CPUs |
+| ---: | ---: | ---: | ---: |
+| 1 | 1 | 3.77 | 3.89 |
+| 2 | 3 | 6.99 | 8.53 |
+| 4 | 7 | 13.44 | 14.13 |
+| 8 | 15 | 12.93 | 23.29 |
 
 To size a deployment, keep the queue supplied and change one setting at a
 time. First vary slots per process, then vary the replica count with slots

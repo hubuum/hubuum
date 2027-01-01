@@ -132,14 +132,13 @@ complete trace in the comparison.
 
 ## Next measurements
 
-For a preloaded queue, shorten the time spent settling an import while
-holding the writer lock. At eight processes, 3.25 ms of the mean 5.03 ms
-hold elapsed through the terminal update and 1.79 ms followed it. Separate the
-cost of the live lease and execution checks, the task update, the event
-and the receipt write. Keep the atomic outcome and measure completion
-p95 alongside throughput. For live refill, measure checkpoint capture
-and publication under concurrent cleanup. Faster claims alone left
-the first expiry wave underfilled.
+At eight processes, 3.25 ms of the mean 5.03 ms writer hold elapsed
+through the terminal update and 1.79 ms followed it. The
+[import completion follow-up](task_import_completion.md) uses this build
+as its control. It splits the hold at the terminal update and the nested
+settlement call, then repeats the worker and refill tests. For live
+refill, measure checkpoint capture and publication under concurrent
+cleanup. Faster claims alone left the first expiry wave underfilled.
 
 ## Worker startup
 
@@ -161,10 +160,10 @@ startup when deciding how many processes to launch.
 
 ## What a claim can do
 
-The [PostgreSQL adapter](../../crates/hubuum-storage-postgres/src/operations/task_execution.rs)
-takes a shared lock on deletion authority before it touches the retention
-control row. The [migration](../../crates/hubuum-storage-postgres/migrations/2026-12-29-000001_workload_lifecycle/up.sql)
-uses two compatible modes on that row.
+In the build measured here (`681e655a`), the PostgreSQL adapter locked
+deletion authority first, then used two compatible modes on the
+retention control row. The [later change to receipt locking](task_receipt_writers.md)
+moved ordinary claims at `READ COMMITTED` off that row.
 
 - An ordinary claim takes `FOR KEY SHARE`. It discards the retention
   revision after decoding the header. It still takes the capacity lock,

@@ -138,16 +138,15 @@ pub(super) async fn lock_claim_on(
     Ok(())
 }
 
-/// Take before the live task lock. The receipt writer reads the current
-/// revision again after recording the terminal transition.
+/// A single import holds this writer lock through its only settlement.
+/// Recovery, which can advance the revision repeatedly, reads it per task.
 pub(super) async fn lock_settlement_on(
     connection: &mut PostgresConnection,
-) -> Result<(), PostgresStorageError> {
+) -> Result<ControlHeader, PostgresStorageError> {
     let row = diesel::sql_query("SELECT public.hubuum_task_settlement_lock() AS material")
         .get_result::<MaterialRow>(connection)
         .await?;
-    decode::<ControlHeader>(row.material)?;
-    Ok(())
+    decode(row.material)
 }
 
 pub(crate) async fn task_identity_on(
@@ -476,54 +475,89 @@ pub(crate) async fn settle_on(
     .bind::<Integer, _>(task.id)
     .get_result::<SettlementRow>(connection)
     .await?;
-    let header: ControlHeader = decode(row.header)?;
-    if matches!(header.activation, TaskReceiptActivation::Disabled) {
-        return Ok(());
+    LockedSettlement::new(decode(row.header)?, row.evidence, row.receipt)?
+        .settle(connection, task)
+        .await
+}
+
+/// The task identity and receipt were read while holding both the writer
+/// lock and the live task. Consume the revision at most once.
+pub(super) struct LockedSettlement {
+    revision: TaskControlRevision,
+    receipt: Option<TaskReceipt>,
+}
+
+impl LockedSettlement {
+    pub(super) fn new(
+        header: ControlHeader,
+        evidence: Option<Value>,
+        receipt: Option<Value>,
+    ) -> Result<Self, PostgresStorageError> {
+        let receipt = if matches!(header.activation, TaskReceiptActivation::Disabled) {
+            None
+        } else {
+            let evidence = evidence.ok_or_else(|| {
+                PostgresStorageError::database("Terminal task has no logical identity evidence")
+            })?;
+            let identity = task_identity(&decode(evidence)?)?;
+            let receipt = receipt.map(decode::<TaskReceipt>).transpose()?;
+            if receipt
+                .as_ref()
+                .is_some_and(|r| r.reference().task() != identity)
+            {
+                return Err(PostgresStorageError::conflict(
+                    "Task receipt does not match the terminal task identity",
+                ));
+            }
+            receipt
+        };
+        Ok(Self {
+            revision: header.revision,
+            receipt,
+        })
     }
-    let evidence = row.evidence.ok_or_else(|| {
-        PostgresStorageError::database("Terminal task has no logical identity evidence")
-    })?;
-    let identity = task_identity(&decode(evidence)?)?;
-    let Some(receipt) = row.receipt.map(decode::<TaskReceipt>).transpose()? else {
-        return Ok(());
-    };
-    if receipt.reference().task() != identity {
-        return Err(PostgresStorageError::conflict(
-            "Task receipt does not match the terminal task identity",
-        ));
+
+    pub(super) async fn settle(
+        self,
+        connection: &mut PostgresConnection,
+        task: &TaskRow,
+    ) -> Result<(), PostgresStorageError> {
+        let Some(receipt) = self.receipt else {
+            return Ok(());
+        };
+        let status = StorageTaskStatus::from_persisted(&task.status)
+            .ok_or_else(|| PostgresStorageError::database("Invalid terminal task status"))?;
+        let finished_at = task
+            .finished_at
+            .ok_or_else(|| {
+                PostgresStorageError::database("Terminal task has no original completion clock")
+            })?
+            .and_utc();
+        let outcome = TaskReceiptOutcome::Terminal {
+            status: StorageTaskTerminalStatus::try_from_status(status)?,
+            finished_at,
+            remote_side_effect: (receipt.kind() == StorageTaskKind::RemoteCall).then_some(
+                if task.remote_dispatched_at.is_some() {
+                    TaskRemoteSideEffectState::PossiblySent
+                } else if task.execution_deadline_at.is_some() {
+                    TaskRemoteSideEffectState::NotSent
+                } else {
+                    TaskRemoteSideEffectState::LegacyUnknown
+                },
+            ),
+        };
+        let settled = receipt.settle(outcome)?;
+        if settled == receipt {
+            return Ok(());
+        }
+        diesel::sql_query("SELECT public.hubuum_task_receipt_settle($1,$2,$3) AS changed")
+            .bind::<Integer, _>(task.id)
+            .bind::<BigInt, _>(self.revision.value())
+            .bind::<Text, _>(canonical(&settled)?)
+            .get_result::<ChangedRow>(connection)
+            .await?;
+        Ok(())
     }
-    let status = StorageTaskStatus::from_persisted(&task.status)
-        .ok_or_else(|| PostgresStorageError::database("Invalid terminal task status"))?;
-    let finished_at = task
-        .finished_at
-        .ok_or_else(|| {
-            PostgresStorageError::database("Terminal task has no original completion clock")
-        })?
-        .and_utc();
-    let outcome = TaskReceiptOutcome::Terminal {
-        status: StorageTaskTerminalStatus::try_from_status(status)?,
-        finished_at,
-        remote_side_effect: (receipt.kind() == StorageTaskKind::RemoteCall).then_some(
-            if task.remote_dispatched_at.is_some() {
-                TaskRemoteSideEffectState::PossiblySent
-            } else if task.execution_deadline_at.is_some() {
-                TaskRemoteSideEffectState::NotSent
-            } else {
-                TaskRemoteSideEffectState::LegacyUnknown
-            },
-        ),
-    };
-    let settled = receipt.settle(outcome)?;
-    if settled == receipt {
-        return Ok(());
-    }
-    diesel::sql_query("SELECT public.hubuum_task_receipt_settle($1,$2,$3) AS changed")
-        .bind::<Integer, _>(task.id)
-        .bind::<BigInt, _>(header.revision.value())
-        .bind::<Text, _>(canonical(&settled)?)
-        .get_result::<ChangedRow>(connection)
-        .await?;
-    Ok(())
 }
 
 #[cfg(test)]
