@@ -1,6 +1,8 @@
 //! One bounded maintenance loop, independent of foreground task claims.
 
 use super::*;
+use crate::config::AppConfig;
+use hubuum_storage_core::StorageRuntimeSettingsGroup;
 
 pub(super) fn spawn(context: AppContext, poll_interval: Duration) {
     spawn_background_worker("task-retention-maintenance", move |shutdown| {
@@ -11,16 +13,32 @@ pub(super) fn spawn(context: AppContext, poll_interval: Duration) {
     });
 }
 
-pub(super) async fn run(context: AppContext, poll_interval: Duration, shutdown: ShutdownSignal) {
+fn maintenance_interval(config: &AppConfig, startup: Duration) -> Duration {
+    if config.runtime_manages(StorageRuntimeSettingsGroup::Tasks) {
+        Duration::from_millis(config.task_poll_interval_ms)
+    } else {
+        startup
+    }
+}
+
+pub(super) async fn run(context: AppContext, startup: Duration, shutdown: ShutdownSignal) {
     let tasks = Mutex::new(CleanupSchedule::default());
     let artifacts = Mutex::new(CleanupSchedule::default());
+    let mut changes = context.backend().subscribe_runtime_settings();
     loop {
         if shutdown.is_requested() {
             break;
         }
+        // Use the same policy snapshot for the shared pause and local retry.
+        let mut poll_interval = startup;
         let work = Box::pin(async {
             let config = crate::config::runtime::for_storage(context.backend())?;
-            crate::config::runtime::scope(config, iteration(&context, &tasks, &artifacts)).await
+            poll_interval = maintenance_interval(&config, startup);
+            crate::config::runtime::scope(
+                config,
+                iteration(&context, &tasks, &artifacts, poll_interval),
+            )
+            .await
         });
         let next = match with_storage_call_site(&context, StorageCallSite::TaskWorker, work).await {
             Ok(next) => next,
@@ -32,22 +50,13 @@ pub(super) async fn run(context: AppContext, poll_interval: Duration, shutdown: 
         // Release the cross-process publication lock between bounded passes,
         // including productive ones. A runtime yield alone cannot give another
         // process an opportunity to publish a hold, admission, or checkpoint.
-        let pause = next_pause(next, poll_interval);
+        let pause = next.pause(poll_interval);
         tokio::select! {
             biased;
             _ = shutdown.requested() => break,
+            Ok(()) = changes.changed() => {}
             _ = sleep(pause) => {}
         }
-    }
-}
-
-fn next_pause(next: RetentionPoll, poll_interval: Duration) -> Duration {
-    match next {
-        RetentionPoll::Idle => poll_interval,
-        RetentionPoll::Prompt => poll_interval.min(Duration::from_millis(100)),
-        // Repeated sweeps take the same control row as task claims and
-        // completion. Let light work accumulate between detail selections.
-        RetentionPoll::Grouping => poll_interval.min(Duration::from_millis(300)),
     }
 }
 
@@ -55,6 +64,7 @@ async fn iteration(
     context: &AppContext,
     tasks: &Mutex<CleanupSchedule>,
     artifacts: &Mutex<CleanupSchedule>,
+    poll_interval: Duration,
 ) -> Result<RetentionPoll, ApiError> {
     let interval = task_worker_settings().export_output_cleanup_interval();
     // Protected receipt/detail deadlines can be much shorter than the legacy
@@ -90,7 +100,7 @@ async fn iteration(
                 });
         let next = crate::tasks::history::run(
             storage,
-            maybe_cleanup_expired_task_outputs(context, tasks, artifacts),
+            maybe_cleanup_expired_task_outputs(context, tasks, artifacts, poll_interval),
         )
         .await?;
         Ok(if retry_history {

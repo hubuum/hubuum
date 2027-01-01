@@ -7,6 +7,9 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Coordinating worker sweeps](task_sweep_coordination.md) measures how
+  sharing the pause between cleanup passes affects throughput, queue
+  time and expiry lag at one to eight Hubuum processes.
 - [Decoding task checkpoints](task_checkpoint_decode.md) separates how
   often APIs publish checkpoints from the time spent reading, capturing
   and publishing each one.

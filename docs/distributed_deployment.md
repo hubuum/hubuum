@@ -422,33 +422,34 @@ across the deployment. A single slot is shared. Check `scheduling` in
 mode](task_scheduling.md#worker-availability-and-reservations).
 
 For small imports, start with **four processes at two slots each**.
-The [worker measurements](performance/task_admission_contention.md#scaling-hubuum-worker-processes)
-used 5,000 queued dry-run imports of one collection each. PostgreSQL
-18.7 had four CPUs throughout. Each value is the mean of two runs at
-one and two processes and four runs at four and eight processes.
-Completion p95 covers the first completion lock request through commit.
+The [shared cleanup comparison](performance/task_sweep_coordination.md)
+used two slots per process and four PostgreSQL 18.7 CPUs. Each entry
+is the mean of two runs. The preloaded queue held 5,000 dry-run imports
+of one collection each. During live refill, 32 clients submitted
+replacements as old receipts expired.
 
-| Hubuum processes | Ordinary slots | Backlog tasks/s | Whole drain tasks/s | Completion p95, ms |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 1 | 44.1 | 45.1 | 3.4 |
-| 2 | 3 | 105.1 | 105.6 | 5.2 |
-| 4 | 7 | 158.3 | 154.9 | 11.3 |
-| 8 | 15 | 177.1 | 163.0 | 50.1 |
+| Hubuum processes | Ordinary slots | Backlog tasks/s | Whole drain tasks/s | Backlog completion p95, ms | Live refill tasks/s |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 45.9 | 45.8 | 3.3 | 32.0 |
+| 2 | 3 | 101.7 | 103.0 | 5.3 | 59.1 |
+| 4 | 7 | 169.3 | 165.0 | 9.5 | 62.3 |
+| 8 | 15 | 178.4 | 169.9 | 46.1 | 52.4 |
 
-Going from four to eight processes improved throughput in all four
-pairs. The average gain was 11.9% while the queue stayed full and
-5.2% over the whole drain. Workers waiting to write the terminal
-receipt still count as active leases. Check completion latency
-alongside lease counts before adding more processes.
+Going from four to eight processes improved throughput by 5.3% while
+the queue stayed full and 3.0% over the whole drain. Completion p95
+covers the first completion lock request through commit. Workers
+waiting to write the terminal receipt still count as active leases.
+Check completion latency alongside lease counts before adding workers.
+[Earlier worker measurements](performance/task_admission_contention.md#scaling-hubuum-worker-processes)
+show how these gains vary across builds.
 
-If clients continuously replace expired tasks, also measure time
-waiting for a lease and how often the ready queue empties. In a
-[separate live comparison](performance/task_checkpoint_decode.md#scaling-hubuum-workers-during-live-refill),
-four processes averaged 62.3 completions/s on the revised build.
-Eight reached 46.4/s in a single run. At eight processes, worker
-maintenance held the shared repository lock for longer and the
-ready queue was empty 66% of the time. Check that admission can
-keep up before adding workers.
+During [live refill](performance/task_sweep_coordination.md#scaling-during-live-refill),
+eight processes had no ready tasks to claim 61% of the time. Two
+processes kept the queue busy but queue wait p95 averaged 48 seconds.
+Measure how quickly clients can make new work ready and how long it
+waits for a lease. Compare the result with a
+[preloaded queue](performance/task_sweep_coordination.md#scaling-with-a-preloaded-queue)
+to isolate worker capacity.
 
 If you need eight processes for availability, try one slot per process.
 Earlier [fixed-slot measurements](performance/task_claim_overlap.md#eight-slots-across-different-numbers-of-processes)

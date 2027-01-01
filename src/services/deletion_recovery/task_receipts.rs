@@ -46,7 +46,7 @@ const DETAIL_BATCH_WINDOW: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum SweepSource {
-    Worker,
+    Worker(Duration),
     Administrator,
 }
 
@@ -82,7 +82,8 @@ struct DetailBatchSchedule {
 
 impl DetailBatchSchedule {
     fn deferred(&self, source: SweepSource, now: Instant) -> bool {
-        source == SweepSource::Worker && self.resume_at.is_some_and(|resume| now < resume)
+        matches!(source, SweepSource::Worker(_))
+            && self.resume_at.is_some_and(|resume| now < resume)
     }
 
     fn prepared(&mut self, ticket: &TaskPurgeTicket, selection: TaskPurgeSelection, now: Instant) {
@@ -125,6 +126,15 @@ pub(crate) enum RetentionPoll {
 }
 
 impl RetentionPoll {
+    pub(crate) fn pause(self, poll_interval: Duration) -> Duration {
+        match self {
+            Self::Idle => poll_interval,
+            Self::Prompt => poll_interval.min(Duration::from_millis(100)),
+            // Let light work accumulate between detail selections.
+            Self::Grouping => poll_interval.min(Duration::from_millis(300)),
+        }
+    }
+
     pub(crate) fn more(self) -> bool {
         self != Self::Idle
     }
@@ -399,14 +409,15 @@ impl TaskReceiptService {
             .ok_or_else(repository_busy)
     }
 
-    /// None means another publisher owns the exclusive repository session.
-    /// No retention mutation or acknowledgment has occurred in that case.
+    /// None means publication is busy or a peer just finished a sweep.
+    /// Neither deferral mutates retention state or acknowledges work.
     pub(crate) async fn try_sweep_task_retention(
         &self,
         context: &impl StorageContext,
+        poll_interval: Duration,
     ) -> Result<Option<TaskRetentionSweep>, ApiError> {
         Ok(self
-            .try_sweep_with_checkpoint(context, SweepSource::Worker)
+            .try_sweep_with_checkpoint(context, SweepSource::Worker(poll_interval))
             .await?
             .map(|outcome| outcome.progress()))
     }
@@ -433,7 +444,13 @@ impl TaskReceiptService {
         let wait = CheckpointTimer::start(CheckpointOperation::CoalescingWait);
         let mut schedule = configuration.publication.lock().await;
         wait.finish(true);
-        let Some(session) = try_open_session(configuration).await? else {
+        let request = match source {
+            SweepSource::Administrator => SessionRequest::Publisher,
+            SweepSource::Worker(interval) => {
+                SessionRequest::WorkerSweep(RetentionPoll::Prompt.pause(interval))
+            }
+        };
+        let (request, Some(session)) = try_requested_session(configuration, request).await? else {
             return Ok(None);
         };
         let mut clock = SessionClock::new(&session);
@@ -537,15 +554,25 @@ impl TaskReceiptService {
                 require_purge_completion(&session, &ticket, revision)?;
             }
         }
-        let checkpoint = session.into_checkpoint();
-        let complete_us = clock.mark();
+        // Mark only fully protected passes, after all required read-backs.
+        // Keep filesystem work and lock ownership together on cancellation.
+        // Stop the clock on the thread that closes LOCK, before waking the caller.
+        let mut finish = move |checkpoint| (checkpoint, clock.mark(), clock.elapsed_us);
+        let (checkpoint, complete_us, hold_us) = match request {
+            SessionRequest::WorkerSweep(pause) if !pause.is_zero() => {
+                tokio::task::spawn_blocking(move || finish(session.finish_worker_sweep()))
+                    .await
+                    .map_err(|_| unavailable("Task control repository worker failed"))?
+            }
+            _ => finish(session.into_checkpoint()),
+        };
         // Emit only after closing LOCK. Stage durations include blocking I/O,
         // storage calls and scheduling. No task or repository identities.
-        if source == SweepSource::Worker {
+        if matches!(source, SweepSource::Worker(_)) {
             tracing::debug!(
                 target: "hubuum::task_sweep",
                 message = "Task retention sweep completed",
-                hold_us = clock.elapsed_us,
+                hold_us,
                 open_us,
                 select_us,
                 initial_us,

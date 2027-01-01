@@ -331,6 +331,9 @@ in place. Compare four and eight processes on both the live and
 preloaded workloads. Track queue wait and completions alongside
 time spent holding the repository lock.
 
+[Coordinating worker sweeps](task_sweep_coordination.md) follows up on
+these measurements with a shared pause between cleanup passes.
+
 ## Excluded attempts
 
 We retained the failed attempts separately. We repeated the timing

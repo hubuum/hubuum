@@ -40,7 +40,7 @@ async fn combined_worker_captures_pristine_history_only_in_the_task_sweep() {
     settle_expired_hold(&context).await.unwrap();
     fixture
         .service
-        .try_sweep_task_retention(&context)
+        .try_sweep_task_retention(&context, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -121,7 +121,10 @@ async fn combined_worker_rejects_pristine_history_behind_an_independent_hold() {
     // A pristine primary alone must never authorize activating the ticket.
     settle_expired_hold(&context).await.unwrap();
     assert!(matches!(
-        fixture.service.try_sweep_task_retention(&context).await,
+        fixture
+            .service
+            .try_sweep_task_retention(&context, Duration::from_secs(5))
+            .await,
         Err(ApiError::ServiceUnavailable(_))
     ));
     assert_eq!(fixture.storage.read_task_control().await.unwrap(), before);

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use chrono::Utc;
 use hubuum_domain::{PrincipalId, TaskId};
@@ -204,6 +204,25 @@ impl Fixture {
                 .unwrap();
         after_lock_release(|| repository.latest())
     }
+
+    fn worker_deadline(&self) -> SystemTime {
+        let bytes = fs::read(self.root.join("repository/LOCK")).unwrap();
+        let stamp = bytes.strip_prefix(b"HUBSWP01").unwrap();
+        SystemTime::UNIX_EPOCH + Duration::from_nanos(u64::from_be_bytes(stamp.try_into().unwrap()))
+    }
+
+    fn set_worker_deadline(&self, until: SystemTime) -> SystemTime {
+        let nanos = u64::try_from(
+            until
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        )
+        .unwrap();
+        let bytes = [b"HUBSWP01".as_slice(), &nanos.to_be_bytes()].concat();
+        fs::write(self.root.join("repository/LOCK"), bytes).unwrap();
+        self.worker_deadline()
+    }
 }
 
 impl Drop for Fixture {
@@ -226,13 +245,174 @@ async fn contended_background_retention_leaves_authority_and_task_details_untouc
     assert!(
         fixture
             .service
-            .try_sweep_task_retention(&fixture.storage)
+            .try_sweep_task_retention(&fixture.storage, Duration::from_secs(5))
             .await
             .unwrap()
             .is_none()
     );
     assert_eq!(fixture.storage.read_task_control().await.unwrap(), before);
     assert!(fixture.storage.get_task_access(task).await.is_ok());
+}
+
+#[rstest::rstest]
+#[case::prompt_cap(Duration::from_secs(5), Duration::from_millis(100))]
+#[case::short_poll(Duration::from_millis(25), Duration::from_millis(25))]
+#[actix_web::test]
+async fn worker_recovers_pending_admissions_and_replaces_a_skewed_deadline(
+    #[case] interval: Duration,
+    #[case] pause: Duration,
+) {
+    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    fixture.admit("abandoned", StorageTaskKind::Import).await;
+    fixture.set_worker_deadline(SystemTime::now() + Duration::from_secs(3600));
+
+    // Bracket the time of publication. The deadline may already have passed
+    // when this test resumes after the blocking filesystem work.
+    let earliest = SystemTime::now() + pause;
+    let progress = sweep_progress(&fixture, SweepSource::Worker(interval)).await;
+    let latest = SystemTime::now() + pause;
+    assert!((earliest..=latest).contains(&fixture.worker_deadline()));
+    assert!(matches!(
+        progress,
+        TaskRetentionSweep::Protected {
+            next: RetentionPoll::Prompt,
+            ..
+        }
+    ));
+    assert!(
+        fixture
+            .storage
+            .list_pending_task_admissions(1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[rstest::rstest]
+#[case::truncated(b"HUBSWP01")]
+#[case::unrecognized(b"not a sweep hint")]
+#[case::extended(b"HUBSWP01untouched-extra")]
+#[actix_web::test]
+async fn worker_leaves_unknown_lock_contents_alone(#[case] bytes: &[u8]) {
+    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    fixture
+        .admit("unexpected-lock", StorageTaskKind::Import)
+        .await;
+    let lock = fixture.root.join("repository/LOCK");
+    fs::write(&lock, bytes).unwrap();
+    sweep_progress(&fixture, SweepSource::Worker(Duration::from_secs(5))).await;
+    assert_eq!(fs::read(&lock).unwrap(), bytes);
+    assert!(
+        fixture
+            .storage
+            .list_pending_task_admissions(1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[actix_web::test]
+async fn another_worker_can_resume_pending_admissions_after_the_previous_worker_exits() {
+    let mut fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    let interval = Duration::from_secs(5);
+    sweep_progress(&fixture, SweepSource::Worker(interval)).await;
+    fixture
+        .admit("pending-at-exit", StorageTaskKind::Import)
+        .await;
+    drop(std::mem::take(&mut fixture.service));
+    // Advance past the hint without depending on the test runner's timing.
+    fixture.set_worker_deadline(SystemTime::UNIX_EPOCH);
+    let options = serde_json::from_value(json!({
+        "directory": fixture.root.join("repository"),
+        "key": fixture.root.join("key"),
+    }))
+    .unwrap();
+    fixture.service = TaskReceiptService::configured(&options).await.unwrap();
+    sweep_progress(&fixture, SweepSource::Worker(interval)).await;
+    assert!(
+        fixture
+            .storage
+            .list_pending_task_admissions(1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[actix_web::test]
+async fn deferred_worker_skips_head_read_until_its_next_attempt_is_due() {
+    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    let configuration = fixture.service.configuration().unwrap();
+    fs::write(fixture.root.join("repository/HEAD"), b"invalid").unwrap();
+    // Exercise the session request directly so the test need not complete
+    // a round trip inside the production 100 ms scheduling window.
+    let pause = Duration::from_secs(60);
+    let request = || try_requested_session(configuration, SessionRequest::WorkerSweep(pause));
+    let deadline = fixture.set_worker_deadline(SystemTime::now() + pause);
+    // A shared mount may round modification times to whole seconds.
+    // Only the scheduling record inside LOCK should matter.
+    fs::File::options()
+        .write(true)
+        .open(fixture.root.join("repository/LOCK"))
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH)
+        .unwrap();
+    let (_, session) = request().await.unwrap();
+    assert!(session.is_none());
+    assert_eq!(fixture.worker_deadline(), deadline);
+
+    fixture.set_worker_deadline(SystemTime::UNIX_EPOCH);
+    assert!(request().await.is_err());
+}
+
+#[rstest::rstest]
+#[case::administrator(false)]
+#[case::submission(true)]
+#[actix_web::test]
+async fn foreground_publication_preserves_the_worker_deadline(#[case] submission: bool) {
+    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    let ticket = fixture.admit("foreground", StorageTaskKind::Import).await;
+    let deadline = fixture.set_worker_deadline(SystemTime::now() + Duration::from_millis(100));
+    if submission {
+        fixture
+            .service
+            .protect_admission(&fixture.storage, ticket)
+            .await
+            .unwrap();
+    } else {
+        fixture
+            .service
+            .sweep_task_retention(&fixture.storage)
+            .await
+            .unwrap();
+    }
+    assert_eq!(fixture.worker_deadline(), deadline);
+    assert!(
+        fixture
+            .storage
+            .list_pending_task_admissions(1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[actix_web::test]
+async fn failed_worker_preparation_leaves_the_previous_deadline_untouched() {
+    let fixture = Fixture::new(Some(Duration::ZERO), TaskPurgeBudget::new(1, 1).unwrap()).await;
+    fixture
+        .complete("oversized", StorageTaskCompletionPayload::Import)
+        .await;
+    let previous = fixture.set_worker_deadline(SystemTime::UNIX_EPOCH);
+    let result = fixture
+        .service
+        .try_sweep_task_retention(&fixture.storage, Duration::from_secs(5))
+        .await;
+    assert!(matches!(result, Err(ApiError::ServiceUnavailable(message))
+        if message == "Task purge manifest exceeds the selection byte budget"));
+    assert_eq!(fixture.worker_deadline(), previous);
 }
 
 // Complete exactly one unsuccessful poll while the initial publisher still
@@ -267,7 +447,7 @@ async fn waiting_status_gets_the_next_session_before_another_worker_sweep() {
     assert!(
         fixture
             .service
-            .try_sweep_task_retention(&fixture.storage)
+            .try_sweep_task_retention(&fixture.storage, Duration::from_secs(5))
             .await
             .unwrap()
             .is_none()
@@ -400,7 +580,7 @@ async fn background_retention_preserves_protection_failures(#[case] failure: Cle
     assert!(
         fixture
             .service
-            .try_sweep_task_retention(&fixture.storage)
+            .try_sweep_task_retention(&fixture.storage, Duration::from_secs(5))
             .await
             .is_err()
     );
@@ -532,8 +712,14 @@ async fn expiry_reuses_only_a_checkpoint_covering_the_selected_revision_and_anch
     assert_eq!(receipt_expiry_is_covered(&session, &batch), covered);
 }
 
+#[rstest::rstest]
+#[case::normal_poll(Duration::from_millis(50), false)]
+#[case::runtime_refresh(Duration::from_secs(30), true)]
 #[actix_web::test]
-async fn idle_protected_maintenance_rechecks_new_work_before_the_output_cleanup_interval() {
+async fn idle_protected_maintenance_rechecks_new_work_before_the_output_cleanup_interval(
+    #[case] interval: Duration,
+    #[case] refresh: bool,
+) {
     let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
     let context = AppContext::new(
         fixture.storage.clone(),
@@ -548,7 +734,7 @@ async fn idle_protected_maintenance_rechecks_new_work_before_the_output_cleanup_
     let shutdown = crate::lifecycle::ShutdownSignal::new();
     let maintenance = actix_rt::spawn(crate::tasks::run_task_maintenance_for_test(
         context,
-        Duration::from_millis(50),
+        interval,
         shutdown.clone(),
     ));
     let completed = tokio::time::timeout(Duration::from_secs(5), async {
@@ -568,6 +754,11 @@ async fn idle_protected_maintenance_rechecks_new_work_before_the_output_cleanup_
             .await;
         let ticket = fixture.admit("after-idle", StorageTaskKind::Import).await;
         drop(idle);
+        if refresh {
+            // Applying the initial snapshot must wake the worker even if
+            // its previous idle timer has another 30 seconds left.
+            fixture.storage.refresh_runtime_settings().await.unwrap();
+        }
         while fixture
             .storage
             .list_pending_task_admissions(8)
@@ -897,7 +1088,7 @@ async fn a_full_pass_of_held_manifests_allows_fresh_worker_cleanup() {
     }
     // Record an attempt on every blocker. Polling promptly here would spin.
     assert!(matches!(
-        sweep_progress(&fixture, SweepSource::Worker).await,
+        sweep_progress(&fixture, SweepSource::Worker(Duration::ZERO)).await,
         TaskRetentionSweep::Protected {
             next: RetentionPoll::Idle,
             ..
@@ -907,7 +1098,7 @@ async fn a_full_pass_of_held_manifests_allows_fresh_worker_cleanup() {
         .complete("free", StorageTaskCompletionPayload::Import)
         .await;
     assert!(matches!(
-        sweep_progress(&fixture, SweepSource::Worker).await,
+        sweep_progress(&fixture, SweepSource::Worker(Duration::ZERO)).await,
         TaskRetentionSweep::Protected {
             next: RetentionPoll::Prompt,
             ..
@@ -989,7 +1180,7 @@ async fn sweep_during_grouping(fixture: &Fixture) -> RetentionPoll {
         .resume_at = Some(Instant::now() + DETAIL_BATCH_WINDOW);
     let progress = fixture
         .service
-        .try_sweep_task_retention(&fixture.storage)
+        .try_sweep_task_retention(&fixture.storage, Duration::from_secs(5))
         .await
         .unwrap();
     let Some(TaskRetentionSweep::Protected { next, .. }) = progress else {
@@ -1053,7 +1244,11 @@ async fn only_spare_receipt_capacity_allows_grouping(
 #[actix_web::test]
 async fn background_detail_selections_group_arrivals_after_a_partial_manifest() {
     let fixture = Fixture::new(Some(Duration::ZERO), TaskPurgeBudget::default()).await;
-    let sweep = || fixture.service.try_sweep_task_retention(&fixture.storage);
+    let sweep = || {
+        fixture
+            .service
+            .try_sweep_task_retention(&fixture.storage, Duration::ZERO)
+    };
     fixture
         .complete("first", StorageTaskCompletionPayload::Import)
         .await;
@@ -1104,9 +1299,14 @@ async fn background_detail_selections_group_arrivals_after_a_partial_manifest() 
 
 #[rstest::rstest]
 #[case::explicit_sweep(SweepSource::Administrator, 64, Duration::ZERO, false)]
-#[case::partial(SweepSource::Worker, 64, Duration::ZERO, true)]
-#[case::full_budget(SweepSource::Worker, 1, Duration::ZERO, false)]
-#[case::end_of_window(SweepSource::Worker, 64, DETAIL_BATCH_WINDOW, false)]
+#[case::partial(SweepSource::Worker(Duration::from_secs(5)), 64, Duration::ZERO, true)]
+#[case::full_budget(SweepSource::Worker(Duration::from_secs(5)), 1, Duration::ZERO, false)]
+#[case::end_of_window(
+    SweepSource::Worker(Duration::from_secs(5)),
+    64,
+    DETAIL_BATCH_WINDOW,
+    false
+)]
 #[actix_web::test]
 async fn only_a_partial_detail_manifest_defers_worker_selection(
     #[case] source: SweepSource,
@@ -1155,7 +1355,7 @@ async fn deferred_details_do_not_block_prepared_purges() {
         .resume_at = Some(Instant::now() + DETAIL_BATCH_WINDOW);
     fixture
         .service
-        .try_sweep_task_retention(&fixture.storage)
+        .try_sweep_task_retention(&fixture.storage, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1168,7 +1368,7 @@ async fn deferred_details_do_not_block_prepared_purges() {
 }
 
 #[rstest::rstest]
-#[case::worker(SweepSource::Worker)]
+#[case::worker(SweepSource::Worker(Duration::ZERO))]
 #[case::administrator(SweepSource::Administrator)]
 #[actix_web::test]
 async fn each_sweep_acknowledges_only_its_page_of_pending_purges(#[case] source: SweepSource) {
@@ -1410,7 +1610,7 @@ async fn mixed_sweep_fixture(budget: TaskPurgeBudget) -> (Fixture, Arc<Recording
 }
 
 #[rstest::rstest]
-#[case::worker(SweepSource::Worker)]
+#[case::worker(SweepSource::Worker(Duration::from_secs(5)))]
 #[case::administrator(SweepSource::Administrator)]
 #[actix_web::test]
 async fn mixed_sweep_shares_expiry_publication_with_purge_intents(#[case] source: SweepSource) {
@@ -1455,7 +1655,7 @@ async fn worker_sweep_reports_one_complete_hold_without_task_identifiers() {
         );
     fixture
         .service
-        .try_sweep_task_retention(&fixture.storage)
+        .try_sweep_task_retention(&fixture.storage, Duration::from_secs(5))
         .with_subscriber(subscriber)
         .await
         .unwrap()
@@ -1493,7 +1693,7 @@ async fn mixed_sweep_acknowledges_expiry_even_when_the_manifest_exceeds_its_budg
     assert!(
         fixture
             .service
-            .try_sweep_task_retention(&fixture.storage)
+            .try_sweep_task_retention(&fixture.storage, Duration::from_secs(5))
             .await
             .is_err()
     );

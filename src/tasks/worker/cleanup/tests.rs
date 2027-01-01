@@ -8,9 +8,11 @@ use hubuum_storage_core::artifacts::{
     VerifiedArtifact,
 };
 use hubuum_storage_core::{
-    DeletionControlStorage, HistoryLifecycleStorage, StorageTaskLease, TaskWorkerId,
+    DeletionControlStorage, HistoryLifecycleStorage, StorageRuntimeSettingsValue, StorageTaskLease,
+    TaskWorkerId,
 };
 
+use crate::config::runtime::deployment_document;
 use crate::storage::StorageHandle;
 
 use super::*;
@@ -27,8 +29,31 @@ fn maintenance_pause_respects_the_worker_interval(
     #[case] expected: u64,
 ) {
     assert_eq!(
-        next_pause(next, Duration::from_millis(interval)),
+        next.pause(Duration::from_millis(interval)),
         Duration::from_millis(expected)
+    );
+}
+
+#[rstest::rstest]
+#[case::startup(None, 500)]
+#[case::faster(Some(25), 25)]
+#[case::slower(Some(1200), 1200)]
+fn maintenance_uses_the_current_task_policy(
+    #[case] poll_ms: Option<u64>,
+    #[case] expected_ms: u64,
+) {
+    let mut config = get_config().unwrap();
+    if let Some(ms) = poll_ms {
+        let group = StorageRuntimeSettingsGroup::Tasks;
+        let mut document = deployment_document(&config, group).unwrap();
+        document["poll_interval_ms"] = ms.into();
+        config.apply_runtime_policy(
+            &StorageRuntimeSettingsValue::from_document(group, &document).unwrap(),
+        );
+    }
+    assert_eq!(
+        maintenance_interval(&config, Duration::from_millis(500)),
+        Duration::from_millis(expected_ms)
     );
 }
 
@@ -131,7 +156,7 @@ async fn paused_maintenance_does_not_block_the_task_claim_loop(#[case] online: b
     let maintenance = actix_rt::spawn(async move {
         let tasks = Mutex::new(CleanupSchedule::default());
         let artifacts = Mutex::new(CleanupSchedule::default());
-        iteration(&background, &tasks, &artifacts).await
+        iteration(&background, &tasks, &artifacts, Duration::from_secs(1)).await
     });
     tokio::time::timeout(Duration::from_secs(2), paused.entered.notified())
         .await
@@ -169,7 +194,7 @@ fn maintenance_future_fits_the_worker_stack_budget() {
     );
     let tasks = Mutex::new(CleanupSchedule::default());
     let artifacts = Mutex::new(CleanupSchedule::default());
-    let work = iteration(&context, &tasks, &artifacts);
+    let work = iteration(&context, &tasks, &artifacts, Duration::from_secs(1));
     assert!(std::mem::size_of_val(&work) < 16 * 1024);
 }
 
@@ -188,6 +213,8 @@ async fn artifact_cleanup_runs_when_history_protection_is_unavailable() {
     .with_history_retention(options);
     let tasks = Mutex::new(CleanupSchedule::default());
     let artifacts = Mutex::new(CleanupSchedule::default());
-    iteration(&context, &tasks, &artifacts).await.unwrap();
+    iteration(&context, &tasks, &artifacts, Duration::from_secs(1))
+        .await
+        .unwrap();
     assert!(artifacts.lock().unwrap().last_completed_at.is_some());
 }

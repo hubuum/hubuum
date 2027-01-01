@@ -198,6 +198,7 @@ nav = [
       { "Finishing imports" = "performance/task_import_completion.md" },
       { "Queueing receipt writers" = "performance/task_receipt_writers.md" },
       { "Admission during receipt expiry" = "performance/task_admission_contention.md" },
+      { "Coordinating worker sweeps" = "performance/task_sweep_coordination.md" },
       { "Decoding task checkpoints" = "performance/task_checkpoint_decode.md" },
       { "API admission measurements" = "performance/api_admission.md" },
       { "Release profiles" = "performance/release_profiles.md" },

@@ -763,6 +763,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Workers sharing a recovery repository now coordinate the short pause
+  between task cleanup passes. API submissions and administrator sweeps
+  can still proceed during that pause. Applying runtime settings wakes
+  sleeping maintenance workers to pick up the new poll interval (#785).
+
 - PostgreSQL workers can claim a queued task while another worker finishes
   an import. Receipt writers queue before locking the retention row.
   Ordinary claims at `READ COMMITTED` no longer lock that row. Completing

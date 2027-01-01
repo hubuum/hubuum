@@ -854,6 +854,7 @@ async fn maybe_cleanup_expired_task_outputs(
     backend: &AppContext,
     schedule: &Mutex<CleanupSchedule>,
     artifacts: &Mutex<CleanupSchedule>,
+    poll_interval: Duration,
 ) -> Result<RetentionPoll, ApiError> {
     let cleanup_interval = task_worker_settings().export_output_cleanup_interval();
     cleanup_artifacts_when_due(artifacts, cleanup_interval, async {
@@ -866,11 +867,11 @@ async fn maybe_cleanup_expired_task_outputs(
     .await?;
     let Some(sweep) = backend
         .task_receipts()
-        .try_sweep_task_retention(backend)
+        .try_sweep_task_retention(backend, poll_interval)
         .await?
     else {
-        // Contention says nothing about remaining work. Retry after the bounded
-        // publisher pause instead of treating a busy repository as idle.
+        // A deferred sweep says nothing about remaining work. Retry after
+        // the bounded publisher pause even if another worker just finished.
         // Independent task claimants never await this maintenance loop.
         return Ok(RetentionPoll::Prompt);
     };
@@ -958,7 +959,7 @@ pub(crate) async fn run_task_maintenance_for_test(
 pub(crate) async fn cleanup_task_outputs_for_test(backend: &AppContext) -> Result<(), ApiError> {
     let schedule = Mutex::new(CleanupSchedule::default());
     let artifacts = Mutex::new(CleanupSchedule::default());
-    maybe_cleanup_expired_task_outputs(backend, &schedule, &artifacts).await?;
+    maybe_cleanup_expired_task_outputs(backend, &schedule, &artifacts, Duration::ZERO).await?;
     Ok(())
 }
 

@@ -194,9 +194,25 @@ new detail expirations, a worker pauses for 300 ms if it found no pending
 admissions or purge manifests and selected fewer receipts and reservations
 than the expiry limit. This gives task claims and completions more time to
 use the shared control row. A pending history retry keeps the 100 ms pause.
-The configured worker poll interval caps both pauses. Idle, blocked-only
-and failed passes retain the configured worker poll interval.
-Shutdown interrupts that wait. Artifact cleanup uses the same maintenance loop.
+The current worker poll interval caps both pauses. Idle, blocked-only
+and failed passes use that poll interval. Shutdown or a runtime settings
+change interrupts the wait. Artifact cleanup uses the same maintenance loop.
+
+Worker processes sharing a recovery repository also share the short pause
+between protected cleanup passes. After a successful pass, a worker
+writes a 16-byte scheduling hint to the existing `LOCK` file while
+holding its exclusive lock. The hint gives a retry time at most 100 ms
+ahead, capped by the poll interval in the current task policy. A peer
+that sees a future time within its own short retry interval releases
+the lock before reading the checkpoint. It retries after the normal
+short pause. No worker has to stay alive to release a turn. Workers
+ignore stale or implausibly distant times and leave unknown file
+contents untouched. Older versions ignore the hint.
+
+The timestamp is only a scheduling hint. It grants no authority, carries
+no receipt state and needs no recovery. Any worker that proceeds must
+still authenticate the checkpoint. Admissions, status reads, recovery and
+explicit administrator sweeps ignore the hint.
 
 Each detail purge consumes one retained recovery manifest even when it covers
 only one task. After preparing a detail manifest below its task or row limit,

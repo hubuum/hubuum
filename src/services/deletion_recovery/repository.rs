@@ -1,9 +1,8 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
-#[cfg(unix)]
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hmac::{Hmac, KeyInit, Mac};
@@ -105,6 +104,7 @@ pub(super) struct DurableCheckpoint {
 /// every session, including read-only status and every recovery operation.
 pub(super) enum SessionRequest {
     Publisher,
+    WorkerSweep(Duration),
     Status,
     WaitingStatus(StatusTurn),
 }
@@ -134,8 +134,61 @@ impl StatusTurn {
 // Fields drop in declaration order. Close LOCK before reporting elapsed time,
 // including on a failed read or when a session is consumed for its checkpoint.
 struct SessionLock {
-    _file: File,
+    file: File,
     hold: SessionHold,
+    worker_pause: Option<Duration>,
+}
+
+// Some shared filesystems round modification times to whole seconds.
+// Store a short-lived hint in LOCK itself, never in the recovery evidence.
+// Earlier versions leave this file empty and ignore its contents.
+const PAUSE_TAG: &[u8; 8] = b"HUBSWP01";
+
+impl SessionLock {
+    /// Called once on the freshly opened, exclusively locked descriptor.
+    /// Leave unknown contents untouched, including a partial first write.
+    fn worker_deadline(&self) -> Option<SystemTime> {
+        match self.file.metadata().ok()?.len() {
+            0 => Some(SystemTime::UNIX_EPOCH),
+            16 => {
+                let mut record = [0; 16];
+                (&self.file).read_exact(&mut record).ok()?;
+                let stamp = record.strip_prefix(PAUSE_TAG)?;
+                let nanos = u64::from_be_bytes(stamp.try_into().ok()?);
+                SystemTime::UNIX_EPOCH.checked_add(Duration::from_nanos(nanos))
+            }
+            _ => None,
+        }
+    }
+
+    fn record_worker_pause(&mut self) {
+        let Some(pause) = self.worker_pause else {
+            return;
+        };
+        let Some(stamp) = SystemTime::now()
+            .checked_add(pause)
+            .and_then(|until| until.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .and_then(|elapsed| u64::try_from(elapsed.as_nanos()).ok())
+        else {
+            return;
+        };
+        let mut record = [0; 16];
+        record[..8].copy_from_slice(PAUSE_TAG);
+        record[8..].copy_from_slice(&stamp.to_be_bytes());
+        // No sync is needed. Losing the hint only loses coalescing.
+        let _ = self
+            .file
+            .rewind()
+            .and_then(|()| self.file.write_all(&record));
+    }
+}
+
+// Only trust a short, positive remainder within this worker's own retry
+// budget. Ignore stale or skewed clocks.
+fn within_worker_pause(until: SystemTime, now: SystemTime, pause: Duration) -> bool {
+    until
+        .duration_since(now)
+        .is_ok_and(|remaining| !remaining.is_zero() && remaining <= pause)
 }
 
 struct SessionHold(Instant);
@@ -157,6 +210,13 @@ pub(super) struct CheckpointSession {
 impl CheckpointSession {
     pub(super) fn acquired_at(&self) -> Instant {
         self.lock.hold.0
+    }
+
+    /// Only a successful worker pass leaves a scheduling hint. Use the
+    /// descriptor already checked and locked for this session.
+    pub(super) fn finish_worker_sweep(mut self) -> DurableCheckpoint {
+        self.lock.record_worker_pause();
+        self.into_checkpoint()
     }
 
     pub(super) fn into_checkpoint(self) -> DurableCheckpoint {
@@ -390,7 +450,9 @@ impl CheckpointRepository {
         // status polls. The shared turn lasts only through a single attempt.
         let started = Instant::now();
         let turn = match request {
-            SessionRequest::Publisher => self.directory.try_lock_shared(),
+            SessionRequest::Publisher | SessionRequest::WorkerSweep(_) => {
+                self.directory.try_lock_shared()
+            }
             SessionRequest::Status => self.directory.try_lock(),
             SessionRequest::WaitingStatus(turn) => {
                 turn.check_directory(&self.directory)?;
@@ -414,9 +476,10 @@ impl CheckpointRepository {
             }
             return Ok(None);
         };
-        let lock = SessionLock {
-            _file: lock,
+        let mut lock = SessionLock {
+            file: lock,
             hold: SessionHold(Instant::now()),
+            worker_pause: None,
         };
         // Release the turn before authentication or database work. A queued
         // status owns a distinct descriptor from the freshly opened directory.
@@ -426,6 +489,17 @@ impl CheckpointRepository {
             self.directory
                 .unlock()
                 .map_err(|_| unavailable("Cannot release control repository turn"))?;
+        }
+        // Test the hint under LOCK so a finishing peer cannot race us.
+        // Deferral returns no proof and releases LOCK before the caller waits.
+        if let SessionRequest::WorkerSweep(pause) = request
+            && !pause.is_zero()
+            && let Some(until) = lock.worker_deadline()
+        {
+            if within_worker_pause(until, SystemTime::now(), *pause) {
+                return Ok(None);
+            }
+            lock.worker_pause = Some(*pause);
         }
         let read = CheckpointTimer::start(CheckpointOperation::SessionRead);
         let checkpoint = self.latest_locked()?;
@@ -921,6 +995,27 @@ mod tests {
         fn head(&self) -> PathBuf {
             self.repository.root.join("HEAD")
         }
+    }
+
+    #[rstest]
+    #[case::past(99, 100, false)]
+    #[case::due(100, 100, false)]
+    #[case::just_before(101, 100, true)]
+    #[case::full_pause(200, 100, true)]
+    #[case::clock_skew(201, 100, false)]
+    #[case::shorter_local_poll(151, 50, false)]
+    #[case::disabled(101, 0, false)]
+    fn only_a_bounded_worker_pause_can_defer_a_sweep(
+        #[case] deadline_ms: u64,
+        #[case] pause_ms: u64,
+        #[case] expected: bool,
+    ) {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_millis(100);
+        let until = SystemTime::UNIX_EPOCH + Duration::from_millis(deadline_ms);
+        assert_eq!(
+            within_worker_pause(until, now, Duration::from_millis(pause_ms)),
+            expected
+        );
     }
 
     #[test]
