@@ -195,7 +195,7 @@ impl Group {
                         })
                     })
                     .collect();
-                authorize_path(policy.as_ref(), &reader, scopes, resources).await?;
+                authorize_collections(policy.as_ref(), &reader, scopes, resources).await?;
                 if !same_group {
                     return Ok::<_, ApiError>(Coverage::DependencyIncomplete);
                 }
@@ -289,7 +289,7 @@ impl HistoryArchiveQuery {
     }
 }
 
-async fn authorize_path(
+pub(super) async fn authorize_collections(
     policy: &dyn PermissionBackend,
     principal: &PrincipalRef,
     scopes: Option<&TokenScope>,

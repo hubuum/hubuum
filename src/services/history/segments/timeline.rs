@@ -42,6 +42,13 @@ impl Default for SegmentTimelineBudget {
 }
 
 impl SegmentTimelineBudget {
+    pub(in crate::services::history) fn with_read_limit(bytes: usize) -> Self {
+        Self {
+            reads: ByteLimit::new(bytes.min(HISTORY_ARCHIVE_READ_BYTES as usize)).start(),
+            ..Self::default()
+        }
+    }
+
     pub fn reads(&mut self) -> &mut ByteBudget {
         &mut self.reads
     }
@@ -91,6 +98,10 @@ impl VerifiedCatalogWindow {
 
     pub fn rows(&self) -> &[SegmentRecord] {
         &self.rows
+    }
+
+    pub(in crate::services::history) fn into_rows(self) -> Vec<SegmentRecord> {
+        self.rows
     }
 
     /// Encode the confirmed frames in deterministic chronological order. Reject a

@@ -2,11 +2,16 @@
 mod output;
 mod path;
 mod submission;
+mod timeline;
 mod worker;
 pub(crate) use output::{ArchiveDownloadBody, ArchiveTaskDocument};
 pub use output::{ArchiveTaskDownload, StagedArchiveTaskResult};
 pub use path::{HistoryArchiveDependencies, HistoryArchivePath};
 pub use submission::{ArchiveTaskReference, ArchiveTaskSubmission};
+pub use timeline::{
+    HistoryArchiveTimeline, PreparedTimeline, TimelineCancellation, TimelineCursor,
+    TimelineOmission, TimelinePage, TimelinePredicate,
+};
 pub(crate) use worker::{execute_task, poll_provider};
 
 #[cfg(test)]
@@ -525,6 +530,23 @@ async fn authorize_capture<S: AuthzSubject + ?Sized>(
     .await
 }
 
+async fn admit_archive_read(
+    storage: &StorageHandle,
+) -> Result<HistoryArchiveExecutionOwner, ApiError> {
+    let permit = storage.admit_application_work().await?;
+    if permit.owner().is_none() {
+        return Err(ApiError::ServiceUnavailable(
+            "Archive reads require a registered Legacy runtime".into(),
+        ));
+    }
+    let scope = storage
+        .current_execution_scope()
+        .with_application_access(permit);
+    Ok(storage
+        .run_in_scope(scope, storage.admit_history_archive_execution())
+        .await?)
+}
+
 impl HistoryArchiveQuery {
     pub const fn id(&self) -> Uuid {
         self.id
@@ -536,18 +558,7 @@ impl HistoryArchiveQuery {
         request: HistoryArchiveRequest,
     ) -> Result<HistoryArchiveAdmission, ApiError> {
         let storage = storage_handle(context);
-        let permit = storage.admit_application_work().await?;
-        if permit.owner().is_none() {
-            return Err(ApiError::ServiceUnavailable(
-                "Archive reads require a registered Legacy runtime".into(),
-            ));
-        }
-        let scope = storage
-            .current_execution_scope()
-            .with_application_access(permit);
-        let owner = storage
-            .run_in_scope(scope, storage.admit_history_archive_execution())
-            .await?;
+        let owner = admit_archive_read(&storage).await?;
         let permit = owner.permit().clone();
         let scope = permit.reenter_scope(&storage.current_execution_scope())?;
         storage

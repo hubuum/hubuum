@@ -60,13 +60,13 @@ async fn forward(
 }
 
 #[derive(Default)]
-struct WireTraffic {
+pub(super) struct WireTraffic {
     requests: AtomicU64,
     replies: AtomicU64,
 }
 
 impl WireTraffic {
-    async fn start() -> (Arc<Self>, Url, tokio::task::JoinHandle<()>) {
+    pub(super) async fn start() -> (Arc<Self>, Url, tokio::task::JoinHandle<()>) {
         let traffic = Arc::new(WireTraffic::default());
         let mut runtime_url = Url::parse(&archive_test_runtime_database_url()).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -81,7 +81,7 @@ impl WireTraffic {
         (traffic, runtime_url, relay)
     }
 
-    fn observed(&self) -> [u64; 2] {
+    pub(super) fn observed(&self) -> [u64; 2] {
         [
             self.requests.load(Ordering::Relaxed),
             self.replies.load(Ordering::Relaxed),
@@ -301,7 +301,7 @@ fn grant_on(ctx: &TestContext, collection: CollectionId) -> StorageAuthorization
     )
 }
 
-async fn authorize_reader(ctx: &mut TestContext) {
+pub(super) async fn authorize_reader(ctx: &mut TestContext) {
     ctx.storage
         .apply_local_collection_grant(local_grant(ctx))
         .await

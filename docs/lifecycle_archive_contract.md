@@ -62,6 +62,63 @@ result expiry (404) and a POST replay of an erased receipt (404). The last
 case concerns the original idempotency key. None conveys a coverage reason.
 A hold on stored bytes does not extend public download access.
 
+## Internal collection timelines
+
+The server can prepare a single collection window in process. HTTP discovery
+continues to report timeline and predicate modes as unsupported. The point
+task examples above do not accept a window or a cursor.
+
+The window includes its start and excludes its end. Select every intersecting
+version or require exact, case-sensitive equality with the name stored on
+each version. Return the original validity intervals in chronological order.
+A version with a hot and an archived copy appears once. Its assigned archive
+must verify against the captured primary evidence. A readable hot twin cannot
+replace an unavailable publication.
+
+Capture fixes the collection UUID, principal, selector, catalog generation,
+locations and source deadlines. The service rejects overlapping catalog
+intervals before filtering. It consults hot history at each uncovered boundary
+and advances only as far as that version proves coverage. A point with no row
+cannot prove an entire empty interval. A later closure leaves the captured
+open version unchanged. The captures share a generation and execution owner.
+They are separate storage operations and do not provide a database-wide
+snapshot.
+
+| Observation | Outcome |
+| --- | --- |
+| Every interval verified and no names match | Complete, empty and no continuation. |
+| A source cannot cover an interval or its publication is unreadable | Incomplete with `unavailable`. |
+| A frame fails verification, needs unresolved dependencies or uses an unsupported format | Incomplete with `corrupt`, `dependency_incomplete` or `unsupported`. |
+| A captured source is over budget, or scanning or result encoding exhausts its allowance | Incomplete with `budget_limited`. Discard any accumulated rows. |
+| A complete result has more matching rows than the page size | Return an opaque continuation. Coverage refers to the search across the whole window. |
+| Invalid window, overlapping assignments, excessive admission work or a refused reservation | Fail the operation before returning a page. |
+| Wrong request, changed generation, expired or lost pin, cancellation, revoked access or invalid execution fence | Refuse access. A continuation cannot repair an invalidated request. |
+
+Incomplete results expose no rows or continuation. Omission intervals describe
+the observed failure. A failed scan can withhold the entire window without
+attributing damage to a particular version. An incomplete search may stop
+at the first failure.
+
+The service checks the submitting principal, current collection and historical
+names at capture, execution and every page, including names excluded by the
+predicate. Access reloads each original pin and the catalog after the policy
+check. An in-process cursor names one immutable result and its next offset.
+A fresh principal lookup cannot extend the earliest deadline. The service
+limits it to 48 hours after capture.
+
+The current implementation admits at most 1,000 point captures and 10,000
+candidates including dependency references. The canonical catalog, captured
+inputs and verified artifact reads share 64 MiB. Each archived pin reserves
+its ordinary 16 MiB attempt. The shared scan uses at most one such attempt
+across all locations. Retained frames and the encoded result array each have
+a 16 MiB ceiling. The existing capture store enforces its own staging limits.
+Database protocol traffic for capture and access checks is measured separately.
+
+Public activation still requires durable task discovery across sign-ins,
+restartable retrieval, a joint storage check at disclosure, durable cursor
+binding and result expiry, and an independently verified output envelope.
+Those requirements also apply to revocation, erasure and shared consumers.
+
 ## Consumer review on 31 December 2026
 
 The [server encoding tests](../src/services/history/archive/output/contract.rs)
