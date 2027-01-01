@@ -97,6 +97,28 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
             self.assertEqual([call.args[1:] for call in measured.call_args_list],
                              [(root / f"run-{i}", i) for i in (1, 2, 3)])
 
+    def test_checkpoint_timing_requires_an_explicit_opt_in(self):
+        for extra in ([], ["--checkpoint-timing"]):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(RETENTION, "measured_run") as measured:
+                RETENTION.main(["--image", "fixture", "--scale-binary", __file__, "--admin-binary", __file__,
+                                "--output-directory", str(Path(directory) / "output"), *extra])
+                self.assertIs(measured.call_args.args[0].checkpoint_timing, bool(extra))
+
+    def test_checkpoint_timing_is_consistent_across_actors_despite_host_environment(self):
+        key = "HUBUUM_CONTROL_CHECKPOINT_TIMING"
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(RETENTION.RetentionDeployment, "docker", return_value=SimpleNamespace(stdout="{}")), \
+                    patch.object(RETENTION.os, "getuid", return_value=1000, create=True), \
+                    patch.object(RETENTION.os, "getgid", return_value=1000, create=True), \
+                    patch.dict(RETENTION.os.environ, {key: str(not enabled).lower()}):
+                deployment = RETENTION.RetentionDeployment("fixture", Path(directory), checkpoint_timing=enabled)
+                deployment.database_ip = "192.0.2.1"
+                deployment.host_url = "postgres://owned-fixture/source"
+                self.assertEqual(deployment.host_environment()[key], str(enabled).lower())
+                self.assertIs(f"{key}=true" in deployment.environment("source"), enabled)
+
     def test_invalid_refill_bounds_fail_before_provisioning(self):
         for batch in ("0", "1001"):
             with self.subTest(batch=batch), patch.object(RETENTION, "measured_run") as measured, \
@@ -329,6 +351,7 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
         deployment.repository = Path("/tmp/owned-fixture/repository")
         deployment.key = Path("/tmp/owned-fixture/key")
         deployment.affinity = False
+        deployment.checkpoint_timing = False
         with patch.dict(RETENTION.os.environ, {
                 "HUBUUM_DATABASE_URL": "postgres://unrelated/runtime",
                 "HUBUUM_MIGRATION_DATABASE_URL": "postgres://unrelated/privileged",
@@ -407,6 +430,7 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
                 profile="diagnostic", steady_seconds=0, refill_max_batch=256,
                 recovery_probes=False,
                 cpu_affinity=False,
+                checkpoint_timing=False,
                 direct_container_network=False,
                 output_probe=False,
                 physical_recovery_probes=False,
@@ -427,6 +451,7 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
             deployment.host_environment.return_value = {}
             deployment.host_command.side_effect = lambda command: command
             deployment.cpu_plan = {}
+            deployment.checkpoint_timing = False
             deployment.engine = {}
             deployment.containers = []
             deployment.application_containers = []
@@ -449,6 +474,7 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
             report = json.loads((root / "resources.json").read_text(encoding="utf-8"))
             self.assertFalse(report["workload_completed"])
             self.assertFalse(report["p6_acceptance"])
+            self.assertFalse(report["selected_probes"]["checkpoint_timing"])
             self.assertEqual(report["refill_max_batch"], 256)
             self.assertEqual(report["samples"], 3)
             self.assertEqual(report["publication_lock_samples_by_unix_second"], {"1": {"api-0": 3}})

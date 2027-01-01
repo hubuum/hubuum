@@ -166,9 +166,15 @@ Compose `down` retains its named volumes; explicit `down --volumes` removes them
 | --- | --- | --- |
 | API availability | 99.9% non-5xx over 30 days | `/api/` route templates; denominator is 2xx, 3xx and 5xx. Excludes all 4xx, probes, metrics, Swagger, OpenAPI and unclassified routes. Review overload/authentication failures separately. |
 | API latency | 99% of successful API responses within 1 second over 30 days | 2xx/3xx API responses only; HTTP time, not asynchronous execution. Split heavy routes into separate objectives when appropriate. |
-| Task service | Oldest queued task below 300 seconds | Tune by kind. Histograms only observe claimed tasks, so oldest age and worker capacity also matter. This is an operational age objective, not a completion SLO. |
+| Task service | Oldest queued task below 300 seconds | Tune by kind. Queue delay histograms only observe claimed tasks. Monitor oldest age and worker capacity alongside completion rates. |
 | Event delivery | Oldest actionable fanout/delivery below 300 seconds; no retained dead deliveries | Requires event processing. Net dead-letter growth is a gauge delta affected by retention, not a failure ratio. |
 | Recovery readiness | Isolated restore verification succeeds within the configured maximum age | Requires the external job input below. Backup completion alone does not prove restorability. |
+
+Submissions can time out before they reach the queue. The **Hubuum tasks
+and workers** dashboard shows checkpoint waits and lock ownership alongside
+queue health. For `HubuumTaskAdmissionTimeouts` or `HubuumTaskQueueDelayed`,
+follow the [task runbook](runbooks/task-queue.md) to distinguish admission
+pressure from worker delays and collect an aggregate incident report.
 
 Availability alerts use two-window burn rates: 14.4 times budget over both
 1 hour and 5 minutes, or 6 times over both 6 hours and 30 minutes. Latency uses

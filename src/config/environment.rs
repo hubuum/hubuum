@@ -303,6 +303,7 @@ pub const PROCESS_ENVIRONMENT: &[EnvironmentVariable] = &[
     option!("HUBUUM_TEST_S3_CA", Operations, metadata),
     option!("HUBUUM_TEST_S3_CONTROL", Operations, metadata),
     option!("HUBUUM_CONTROL_CHECKPOINT_MEASURE", Operations),
+    option!("HUBUUM_CONTROL_CHECKPOINT_TIMING", Operations),
     option!("HUBUUM_MEASUREMENT_CPU_AFFINITY", Operations),
     option!("HUBUUM_MIGRATION_DATABASE_URL", Database, sensitive),
     option!("HUBUUM_DATABASE_ROLE_TESTS", Operations),

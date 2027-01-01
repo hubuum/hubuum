@@ -123,6 +123,33 @@ pub(crate) const METRICS: &[MetricDefinition] = &[
         "Checkpoint publication lock attempt duration"
     ),
     metric!(
+        "hubuum_control_checkpoint_wait_duration_seconds",
+        Histogram,
+        Some("seconds"),
+        ["owner", "outcome"],
+        LATENCY_BUCKETS_SECONDS,
+        Process,
+        "Elapsed checkpoint wait per acquisition or refusal, including retries"
+    ),
+    metric!(
+        "hubuum_control_checkpoint_hold_duration_seconds",
+        Histogram,
+        Some("seconds"),
+        ["owner"],
+        LATENCY_BUCKETS_SECONDS,
+        Process,
+        "Elapsed checkpoint lock ownership from acquisition through file release"
+    ),
+    metric!(
+        "hubuum_control_checkpoint_phase_duration_seconds",
+        Histogram,
+        Some("seconds"),
+        ["owner", "phase"],
+        LATENCY_BUCKETS_SECONDS,
+        Process,
+        "Elapsed time in each measured phase per completed checkpoint lock hold"
+    ),
+    metric!(
         "hubuum_control_checkpoint_gc_files_total",
         Counter,
         None,

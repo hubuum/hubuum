@@ -321,6 +321,44 @@ their outcomes are `success`, `error`, or `timeout`. Import timer phases are
 limited to `total`, `planning`, and `execution`; their outcomes are `success`,
 `failed`, `partially_succeeded`, or `error`.
 
+### Task admission and checkpoint contention
+
+An API can time out protecting a [task receipt](task_retention.md) even when
+workers have spare capacity. Start in **Hubuum tasks and workers** in Grafana.
+Compare task states and terminal throughput with admission refusals, lock
+waits, hold times and the work performed under the lock.
+
+| Prometheus metric | What one observation means |
+| --- | --- |
+| `hubuum_control_checkpoint_admission_timeouts_total` | One waiter refused after the lock deadline. A batch can contain several waiters. Retries can add more refusals. |
+| `hubuum_control_checkpoint_lock_attempts_total` | One low-level nonblocking attempt. A single logical wait can make many attempts. |
+| `hubuum_control_checkpoint_wait_duration_seconds` | One logical wait including retries, grouped by `owner` and outcome (`acquired`, `busy`, `timeout`). |
+| `hubuum_control_checkpoint_hold_duration_seconds` | One completed hold, from acquisition through release, grouped by `owner`. |
+| `hubuum_control_checkpoint_phase_duration_seconds` | One positive phase total inside a completed hold. Three publications in one sweep contribute one combined `publish` observation. |
+| `hubuum_control_checkpoint_operation_duration_seconds` | One lower-level operation, such as a file sync. These observations can overlap the phases above. |
+
+The owners are `admission` for submissions, `sweep` for maintenance, `status`
+for checkpoint inspection and `other` for remaining sessions. Use
+`hubuum_runtime_info` to check which roles are actually being scraped.
+Short-lived administrator commands can take the lock without leaving a
+scrapable time series. A process that restarts during a hold may never
+report that hold.
+
+To compare seconds spent under the lock in the last five minutes, apply
+`increase` before summing across processes.
+
+```promql
+sum by (deployment, owner) (
+  increase(hubuum_control_checkpoint_hold_duration_seconds_sum[5m])
+)
+```
+
+The graph estimates cumulative elapsed time. Durations appear on release
+and can span a window boundary. They do not give exact lock occupancy or
+identify a specific blocker. The phase totals exclude local admission
+queueing and retry delays. For a safe incident summary and a one-off
+administrator check, see the [task runbook](../observability/runbooks/task-queue.md).
+
 ### Computed Fields, Security, Events, And Inventory
 
 | Metric | Labels | Description |
@@ -363,6 +401,7 @@ These thresholds are deployment starting points, not universal defaults:
 | DB pool pressure | Checked-out divided by configured connections above `0.8` for several minutes |
 | HTTP 5xx rate | `5xx` status family above the normal route-specific baseline |
 | Task queue age | Oldest queued task age above the expected latency for that task kind |
+| Task admission timeouts | `HubuumTaskAdmissionTimeouts` warns when the five-minute increase in refused waiters stays positive for five minutes |
 | Recent task failure | `time() - max by (kind) (hubuum_task_last_terminal_timestamp_seconds{status="failed"})` below the alert window |
 | Task worker errors | Sustained non-zero worker iteration `outcome="error"` rate |
 | Task lease recovery | Any unexpected `hubuum_task_lease_recoveries_total` increase |

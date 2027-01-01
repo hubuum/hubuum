@@ -771,7 +771,7 @@ done
 
 for retention_driver in .github/workflows/task-retention-qualification.yml tests/python/integration/task_retention.py \
   tests/python/support/task_effects.py tests/python/support/task_retention_recovery.py \
-  tests/python/support/task_retention_safety.py; do
+  tests/python/support/task_retention_safety.py tests/python/support/task_retention_timing.py; do
   retention_driver_output="$(bash "$classifier" "$retention_driver")"
   assert_flag "$retention_driver_output" code true
   assert_flag "$retention_driver_output" rust true

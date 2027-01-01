@@ -135,7 +135,12 @@ async fn publish(
     context: &impl StorageContext,
     mut session: CheckpointSession,
 ) -> Result<CheckpointSession, ApiError> {
-    let capture = storage_handle(context).capture_control_checkpoint().await?;
+    let capture = session
+        .measure(
+            |p| &p.capture_us,
+            storage_handle(context).capture_control_checkpoint(),
+        )
+        .await?;
     tokio::task::spawn_blocking(move || {
         session.publish_control(&capture)?;
         Ok(session)
@@ -259,7 +264,12 @@ async fn checked_capture(
     service: &TaskReceiptService,
     session: &CheckpointSession,
 ) -> Result<ControlCheckpointCapture, ApiError> {
-    let capture = storage_handle(context).capture_control_checkpoint().await?;
+    let capture = session
+        .measure(
+            |p| &p.capture_us,
+            storage_handle(context).capture_control_checkpoint(),
+        )
+        .await?;
     if !covers_checkpoint(&capture, session.checkpoint()) {
         return Err(unavailable(
             "Recover independently acknowledged control before task administration",

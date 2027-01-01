@@ -327,6 +327,43 @@
       "feature": null
     },
     {
+      "name": "hubuum_control_checkpoint_hold_duration_seconds",
+      "kind": "histogram",
+      "unit": "seconds",
+      "labels": [
+        {
+          "name": "owner",
+          "bounded_by": "enumerated values",
+          "values": [
+            "admission",
+            "sweep",
+            "status",
+            "other"
+          ]
+        }
+      ],
+      "histogram_buckets": [
+        0.0005,
+        0.001,
+        0.0025,
+        0.005,
+        0.01,
+        0.025,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1.0,
+        2.5,
+        5.0,
+        10.0,
+        30.0
+      ],
+      "scope": "process",
+      "description": "Elapsed checkpoint lock ownership from acquisition through file release",
+      "feature": null
+    },
+    {
       "name": "hubuum_control_checkpoint_io_bytes_total",
       "kind": "counter",
       "unit": "bytes",
@@ -485,6 +522,103 @@
       "histogram_buckets": [],
       "scope": "process",
       "description": "Checkpoint publisher operation outcomes",
+      "feature": null
+    },
+    {
+      "name": "hubuum_control_checkpoint_phase_duration_seconds",
+      "kind": "histogram",
+      "unit": "seconds",
+      "labels": [
+        {
+          "name": "owner",
+          "bounded_by": "enumerated values",
+          "values": [
+            "admission",
+            "sweep",
+            "status",
+            "other"
+          ]
+        },
+        {
+          "name": "phase",
+          "bounded_by": "enumerated values",
+          "values": [
+            "authenticate",
+            "selection",
+            "capture",
+            "activation",
+            "prepare",
+            "expiry",
+            "purge",
+            "publish"
+          ]
+        }
+      ],
+      "histogram_buckets": [
+        0.0005,
+        0.001,
+        0.0025,
+        0.005,
+        0.01,
+        0.025,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1.0,
+        2.5,
+        5.0,
+        10.0,
+        30.0
+      ],
+      "scope": "process",
+      "description": "Elapsed time in each measured phase per completed checkpoint lock hold",
+      "feature": null
+    },
+    {
+      "name": "hubuum_control_checkpoint_wait_duration_seconds",
+      "kind": "histogram",
+      "unit": "seconds",
+      "labels": [
+        {
+          "name": "owner",
+          "bounded_by": "enumerated values",
+          "values": [
+            "admission",
+            "sweep",
+            "status",
+            "other"
+          ]
+        },
+        {
+          "name": "outcome",
+          "bounded_by": "enumerated values",
+          "values": [
+            "acquired",
+            "busy",
+            "timeout"
+          ]
+        }
+      ],
+      "histogram_buckets": [
+        0.0005,
+        0.001,
+        0.0025,
+        0.005,
+        0.01,
+        0.025,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1.0,
+        2.5,
+        5.0,
+        10.0,
+        30.0
+      ],
+      "scope": "process",
+      "description": "Elapsed checkpoint wait per acquisition or refusal, including retries",
       "feature": null
     },
     {
@@ -4643,6 +4777,32 @@
       "minimum": null,
       "maximum": null,
       "runtime_roles": [
+        "admin"
+      ],
+      "appears_in_running_configuration": false,
+      "source": "process",
+      "dynamic_prefix": false
+    },
+    {
+      "name": "HUBUUM_CONTROL_CHECKPOINT_TIMING",
+      "owner": "operations",
+      "exposure": "public",
+      "value_kind": "boolean",
+      "default_is_set": true,
+      "default": [
+        "false"
+      ],
+      "dynamic_default": null,
+      "allowed_values": [
+        "true",
+        "false"
+      ],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "all",
+        "api",
+        "worker",
         "admin"
       ],
       "appears_in_running_configuration": false,
