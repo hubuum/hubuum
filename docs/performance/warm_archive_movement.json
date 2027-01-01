@@ -1,0 +1,1358 @@
+{
+  "commit": "2d450797621f43f82380a381c803904c801610b1",
+  "cluster_image": "postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42",
+  "worker_image": "sha256:dcbff9722ac94840da1003f3bdf86ccb7dca90edee6120715505ffe1b74a3462",
+  "recovery_image": "sha256:28b973e485a66a3beb213756a9a388dae5787864f1f4906f5f798d6f1e630fda",
+  "template_worker_sha256": "a0d0dfa8a8b21f7c5a4a57069a498107d1acdaae887267289cb716f778192ec3",
+  "test_executable_sha256": "7ea69f1ff9b0a2885ab5b6ebf57dc7f7643644e43f62fc8533f0c4966ef7ba79",
+  "admin_sha256": "dd5e29462a034181743cf3d21df525ffbc031d555a2c078d414306c0eca0ed55",
+  "rustc": "1.100.0 (0ef1bc386 2026-11-09)",
+  "toolchain": "aarch64-unknown-linux-musl",
+  "build": "release, opt-level=3, codegen-units=16, lto=false, default features + embedded-migrations,integration-test-support,tls-rustls,tls-openssl",
+  "cpu_and_memory": {
+    "docker_vm_cpus": 4,
+    "worker_cpus": 2,
+    "worker_bytes": 536870912,
+    "postgres_cpus": 2,
+    "postgres_bytes": 2147483648,
+    "swap_bytes": 0,
+    "runtime_connections": 6,
+    "control_connections": 2,
+    "slots": 1,
+    "provider": "ext4 Docker volume"
+  },
+  "database_settings": {
+    "autovacuum": "on",
+    "block_size": "8192",
+    "checkpoint_timeout": "300s",
+    "fsync": "on",
+    "full_page_writes": "on",
+    "max_connections": "100",
+    "max_wal_size": "1024MB",
+    "server_version": "18.6 (Debian 18.6-1.pgdg13+2)",
+    "shared_buffers": "163848kB",
+    "synchronous_commit": "on",
+    "wal_buffers": "5128kB",
+    "wal_compression": "off",
+    "wal_level": "replica"
+  },
+  "warmup_run": 0,
+  "measurements": {
+    "recovery": [
+      {
+        "run": 0,
+        "started_utc": "2027-01-01T22:09:28+00:00",
+        "host_idle_before_pct": 74,
+        "host_idle_during_group_pct": 63.73,
+        "whole_group_seconds": 10.1285,
+        "worker_group": {
+          "peak_bytes": 42938368,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 1839122,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 524959744,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 5385254,
+          "cpu_throttled_us": 0
+        },
+        "test_seconds": 6.35
+      },
+      {
+        "run": 1,
+        "started_utc": "2027-01-01T22:10:29+00:00",
+        "host_idle_before_pct": 70,
+        "host_idle_during_group_pct": 63.3,
+        "whole_group_seconds": 10.0155,
+        "worker_group": {
+          "peak_bytes": 43032576,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 2065929,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 529289216,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 5557622,
+          "cpu_throttled_us": 0
+        },
+        "test_seconds": 7.08
+      },
+      {
+        "run": 2,
+        "started_utc": "2027-01-01T22:14:15+00:00",
+        "host_idle_before_pct": 65,
+        "host_idle_during_group_pct": 60.16,
+        "whole_group_seconds": 9.8726,
+        "worker_group": {
+          "peak_bytes": 43094016,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 1955407,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 526000128,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 5545602,
+          "cpu_throttled_us": 0
+        },
+        "test_seconds": 6.7
+      },
+      {
+        "run": 3,
+        "started_utc": "2027-01-01T22:15:15+00:00",
+        "host_idle_before_pct": 68,
+        "host_idle_during_group_pct": 62.46,
+        "whole_group_seconds": 9.6981,
+        "worker_group": {
+          "peak_bytes": 42913792,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 1888711,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 525336576,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 5423037,
+          "cpu_throttled_us": 0
+        },
+        "test_seconds": 6.5
+      },
+      {
+        "run": 4,
+        "started_utc": "2027-01-01T22:19:00+00:00",
+        "host_idle_before_pct": 78,
+        "host_idle_during_group_pct": 76.54,
+        "whole_group_seconds": 9.3345,
+        "worker_group": {
+          "peak_bytes": 43106304,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 1834247,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 528482304,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 5298731,
+          "cpu_throttled_us": 0
+        },
+        "test_seconds": 6.32
+      },
+      {
+        "run": 5,
+        "started_utc": "2027-01-01T22:19:53+00:00",
+        "host_idle_before_pct": 71,
+        "host_idle_during_group_pct": 65.37,
+        "whole_group_seconds": 9.2974,
+        "worker_group": {
+          "peak_bytes": 43016192,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 1840559,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 529387520,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 5373528,
+          "cpu_throttled_us": 0
+        },
+        "test_seconds": 6.38
+      }
+    ],
+    "short": [
+      {
+        "run": 0,
+        "started_utc": "2027-01-01T22:06:43+00:00",
+        "host_idle_before_pct": 72,
+        "host_idle_during_group_pct": 64.94,
+        "whole_group_seconds": 9.9356,
+        "worker_group": {
+          "peak_bytes": 152739840,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 1329356,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 965148672,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 5330564,
+          "cpu_throttled_us": 0
+        },
+        "control_round_trip_us": [537, 175, 165, 112, 85, 81, 82, 90, 81, 82, 92, 81, 79, 79, 80, 80, 79, 78, 78, 78, 79, 79, 81, 107, 81, 81, 80, 80, 81, 80, 77, 77, 77, 77, 77, 80, 83, 80, 90, 81, 82, 81, 77, 80, 77, 77, 76, 111, 86, 79, 79, 82, 79, 76, 76, 76, 106, 154, 140, 152, 154, 156, 152, 151],
+        "end_lsn": "0/B493588",
+        "first_lease_end_lsn": "0/AA74698",
+        "first_lease_seconds": 0.764497417,
+        "first_lease_status": "succeeded",
+        "first_lease_wal": 3546728,
+        "logical_bytes": 12585948,
+        "logical_mib_per_second": 4.461442908472501,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 78098432,
+          "longest_gap_us": 24885,
+          "native_peak_bytes": 134914048,
+          "period_ms": 20,
+          "sampled_peak_bytes": 128602112,
+          "samples": 132
+        },
+        "published_artifact_bytes": 12594588,
+        "receipt_readback_bytes_lower_bound": 25189176,
+        "rows": 4,
+        "seconds_through_completion": 2.690361751,
+        "start_lsn": "0/A712830",
+        "wal_through_completion": 14159192,
+        "per_version_closure_to_retirement_ms": [1648, 1982, 2387, 2748],
+        "per_version_logical_bytes": [3146487, 3146487, 3146487, 3146487],
+        "per_version_published_artifact_bytes": [3148647, 3148647, 3148647, 3148647],
+        "per_task_wal_bytes": [3546728, 3545944, 3529376, 3537144],
+        "per_task_end_lsn": ["0/AA74698", "0/ADD61F0", "0/B133C90", "0/B493588"],
+        "per_task_completed_after_seconds": [0.764681834, 1.4247992090000001, 2.060737335, 2.690361751]
+      },
+      {
+        "run": 1,
+        "started_utc": "2027-01-01T22:09:47+00:00",
+        "host_idle_before_pct": 72,
+        "host_idle_during_group_pct": 67.05,
+        "whole_group_seconds": 6.9848,
+        "worker_group": {
+          "peak_bytes": 99168256,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 1251278,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 735473664,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 4132700,
+          "cpu_throttled_us": 0
+        },
+        "control_round_trip_us": [236, 107, 86, 84, 83, 143, 120, 137, 98, 98, 101, 84, 83, 82, 84, 87, 82, 118, 91, 84, 83, 82, 83, 80, 79, 79, 79, 81, 87, 86, 99, 82, 82, 85, 80, 79, 78, 77, 82, 79, 83, 161, 153, 153, 162, 154, 156, 146, 148, 153, 154, 153, 151, 153, 120, 156, 151, 154, 152, 161, 150, 145, 153, 149],
+        "end_lsn": "0/B492C68",
+        "first_lease_end_lsn": "0/AA746B8",
+        "first_lease_seconds": 0.622381959,
+        "first_lease_status": "succeeded",
+        "first_lease_wal": 3546760,
+        "logical_bytes": 12585948,
+        "logical_mib_per_second": 5.269323286845459,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 76754944,
+          "longest_gap_us": 27959,
+          "native_peak_bytes": 133705728,
+          "period_ms": 20,
+          "sampled_peak_bytes": 133267456,
+          "samples": 111
+        },
+        "published_artifact_bytes": 12594588,
+        "receipt_readback_bytes_lower_bound": 25189176,
+        "rows": 4,
+        "seconds_through_completion": 2.277881751,
+        "start_lsn": "0/A712830",
+        "wal_through_completion": 14156856,
+        "per_version_closure_to_retirement_ms": [1306, 1616, 1976, 2337],
+        "per_version_logical_bytes": [3146487, 3146487, 3146487, 3146487],
+        "per_version_published_artifact_bytes": [3148647, 3148647, 3148647, 3148647],
+        "per_task_wal_bytes": [3546760, 3545872, 3527176, 3537048],
+        "per_task_end_lsn": ["0/AA746B8", "0/ADD61C8", "0/B1333D0", "0/B492C68"],
+        "per_task_completed_after_seconds": [0.622615959, 1.167043584, 1.733942418, 2.277881751]
+      },
+      {
+        "run": 2,
+        "started_utc": "2027-01-01T22:12:39+00:00",
+        "host_idle_before_pct": 66,
+        "host_idle_during_group_pct": 66.33,
+        "whole_group_seconds": 7.6337,
+        "worker_group": {
+          "peak_bytes": 97329152,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 1176801,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 745467904,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 4111627,
+          "cpu_throttled_us": 0
+        },
+        "control_round_trip_us": [250, 101, 94, 87, 86, 83, 83, 81, 82, 80, 79, 79, 83, 90, 84, 85, 138, 86, 79, 78, 78, 86, 86, 82, 82, 82, 80, 82, 80, 79, 80, 80, 78, 77, 78, 77, 77, 77, 77, 76, 148, 85, 86, 88, 80, 78, 78, 78, 78, 78, 125, 151, 154, 214, 188, 169, 165, 177, 147, 153, 153, 158, 149, 153],
+        "end_lsn": "0/B492F10",
+        "first_lease_end_lsn": "0/AA746C0",
+        "first_lease_seconds": 0.586491584,
+        "first_lease_status": "succeeded",
+        "first_lease_wal": 3546760,
+        "logical_bytes": 12585948,
+        "logical_mib_per_second": 5.414968053106056,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 75153408,
+          "longest_gap_us": 28223,
+          "native_peak_bytes": 131874816,
+          "period_ms": 20,
+          "sampled_peak_bytes": 131985408,
+          "samples": 109
+        },
+        "published_artifact_bytes": 12594588,
+        "receipt_readback_bytes_lower_bound": 25189176,
+        "rows": 4,
+        "seconds_through_completion": 2.216614251,
+        "start_lsn": "0/A712838",
+        "wal_through_completion": 14157528,
+        "per_version_closure_to_retirement_ms": [1204, 1572, 1923, 2273],
+        "per_version_logical_bytes": [3146487, 3146487, 3146487, 3146487],
+        "per_version_published_artifact_bytes": [3148647, 3148647, 3148647, 3148647],
+        "per_task_wal_bytes": [3546760, 3545888, 3527824, 3537056],
+        "per_task_end_lsn": ["0/AA746C0", "0/ADD61E0", "0/B133670", "0/B492F10"],
+        "per_task_completed_after_seconds": [0.586720917, 1.154058084, 1.689670542, 2.216614251]
+      },
+      {
+        "run": 3,
+        "started_utc": "2027-01-01T22:14:28+00:00",
+        "host_idle_before_pct": 67,
+        "host_idle_during_group_pct": 62.37,
+        "whole_group_seconds": 6.9379,
+        "worker_group": {
+          "peak_bytes": 98877440,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 1247091,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 740737024,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 4068957,
+          "cpu_throttled_us": 0
+        },
+        "control_round_trip_us": [241, 107, 84, 106, 138, 96, 89, 85, 83, 81, 80, 79, 78, 79, 86, 82, 86, 81, 78, 83, 82, 81, 80, 80, 80, 80, 91, 121, 85, 83, 84, 85, 83, 80, 79, 84, 78, 78, 104, 91, 81, 87, 82, 81, 81, 79, 80, 79, 80, 79, 80, 77, 77, 78, 77, 77, 77, 85, 78, 77, 77, 77, 77, 78],
+        "end_lsn": "0/B492A50",
+        "first_lease_end_lsn": "0/AA74688",
+        "first_lease_seconds": 0.612482542,
+        "first_lease_status": "succeeded",
+        "first_lease_wal": 3546704,
+        "logical_bytes": 12585948,
+        "logical_mib_per_second": 5.2232245409500875,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 76247040,
+          "longest_gap_us": 24865,
+          "native_peak_bytes": 132960256,
+          "period_ms": 20,
+          "sampled_peak_bytes": 126824448,
+          "samples": 113
+        },
+        "published_artifact_bytes": 12594588,
+        "receipt_readback_bytes_lower_bound": 25189176,
+        "rows": 4,
+        "seconds_through_completion": 2.29798571,
+        "start_lsn": "0/A712838",
+        "wal_through_completion": 14156312,
+        "per_version_closure_to_retirement_ms": [1258, 1614, 1974, 2352],
+        "per_version_logical_bytes": [3146487, 3146487, 3146487, 3146487],
+        "per_version_published_artifact_bytes": [3148647, 3148647, 3148647, 3148647],
+        "per_task_wal_bytes": [3546704, 3545320, 3527232, 3537056],
+        "per_task_end_lsn": ["0/AA74688", "0/ADD5F70", "0/B1331B0", "0/B492A50"],
+        "per_task_completed_after_seconds": [0.612707292, 1.178944001, 1.7402828339999998, 2.29798571]
+      },
+      {
+        "run": 4,
+        "started_utc": "2027-01-01T22:17:25+00:00",
+        "host_idle_before_pct": 79,
+        "host_idle_during_group_pct": 68.94,
+        "whole_group_seconds": 6.9731,
+        "worker_group": {
+          "peak_bytes": 111349760,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 1220214,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 758448128,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 4114434,
+          "cpu_throttled_us": 0
+        },
+        "control_round_trip_us": [279, 170, 112, 86, 83, 133, 139, 97, 94, 86, 85, 84, 83, 83, 84, 83, 114, 82, 81, 87, 81, 81, 80, 80, 80, 81, 82, 86, 81, 79, 80, 80, 80, 79, 80, 77, 77, 77, 77, 77, 80, 77, 77, 77, 77, 77, 77, 77, 77, 78, 84, 78, 77, 165, 158, 158, 155, 158, 154, 153, 155, 153, 153, 150],
+        "end_lsn": "0/B493328",
+        "first_lease_end_lsn": "0/AA746C0",
+        "first_lease_seconds": 0.599571708,
+        "first_lease_status": "succeeded",
+        "first_lease_wal": 3546776,
+        "logical_bytes": 12585948,
+        "logical_mib_per_second": 5.389082423648257,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 76328960,
+          "longest_gap_us": 26378,
+          "native_peak_bytes": 145838080,
+          "period_ms": 20,
+          "sampled_peak_bytes": 136359936,
+          "samples": 109
+        },
+        "published_artifact_bytes": 12594588,
+        "receipt_readback_bytes_lower_bound": 25189176,
+        "rows": 4,
+        "seconds_through_completion": 2.227261417,
+        "start_lsn": "0/A712828",
+        "wal_through_completion": 14158592,
+        "per_version_closure_to_retirement_ms": [1275, 1622, 1951, 2289],
+        "per_version_logical_bytes": [3146487, 3146487, 3146487, 3146487],
+        "per_version_published_artifact_bytes": [3148647, 3148647, 3148647, 3148647],
+        "per_task_wal_bytes": [3546776, 3545960, 3527184, 3538672],
+        "per_task_end_lsn": ["0/AA746C0", "0/ADD6228", "0/B133438", "0/B493328"],
+        "per_task_completed_after_seconds": [0.59976825, 1.14333425, 1.681702584, 2.227261417]
+      },
+      {
+        "run": 5,
+        "started_utc": "2027-01-01T22:19:12+00:00",
+        "host_idle_before_pct": 84,
+        "host_idle_during_group_pct": 75.11,
+        "whole_group_seconds": 6.5615,
+        "worker_group": {
+          "peak_bytes": 99225600,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 1229172,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 746381312,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 3905878,
+          "cpu_throttled_us": 0
+        },
+        "control_round_trip_us": [211, 103, 97, 92, 86, 86, 85, 84, 86, 91, 81, 80, 80, 84, 82, 79, 80, 79, 79, 79, 80, 85, 79, 79, 78, 80, 154, 104, 93, 90, 89, 85, 84, 99, 162, 139, 160, 160, 167, 159, 167, 142, 156, 159, 163, 164, 158, 163, 165, 165, 158, 159, 159, 158, 158, 158, 158, 161, 168, 162, 139, 158, 164, 158],
+        "end_lsn": "0/B492838",
+        "first_lease_end_lsn": "0/AA74470",
+        "first_lease_seconds": 0.609070375,
+        "first_lease_status": "succeeded",
+        "first_lease_wal": 3546176,
+        "logical_bytes": 12585948,
+        "logical_mib_per_second": 5.348308757178241,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 76804096,
+          "longest_gap_us": 29473,
+          "native_peak_bytes": 133574656,
+          "period_ms": 20,
+          "sampled_peak_bytes": 130404352,
+          "samples": 110
+        },
+        "published_artifact_bytes": 12594588,
+        "receipt_readback_bytes_lower_bound": 25189176,
+        "rows": 4,
+        "seconds_through_completion": 2.244241292,
+        "start_lsn": "0/A712830",
+        "wal_through_completion": 14155784,
+        "per_version_closure_to_retirement_ms": [1232, 1609, 1959, 2302],
+        "per_version_logical_bytes": [3146487, 3146487, 3146487, 3146487],
+        "per_version_published_artifact_bytes": [3148647, 3148647, 3148647, 3148647],
+        "per_task_wal_bytes": [3546176, 3545872, 3527784, 3535952],
+        "per_task_end_lsn": ["0/AA74470", "0/ADD5F80", "0/B1333E8", "0/B492838"],
+        "per_task_completed_after_seconds": [0.609297375, 1.17654, 1.719448584, 2.244241292]
+      }
+    ],
+    "long": [
+      {
+        "run": 0,
+        "started_utc": "2027-01-01T22:07:04+00:00",
+        "host_idle_before_pct": 71,
+        "host_idle_during_group_pct": 63.68,
+        "whole_group_seconds": 30.3443,
+        "worker_group": {
+          "peak_bytes": 196509696,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 9264285,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 2022539264,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 16539739,
+          "cpu_throttled_us": 0
+        },
+        "control_round_trip_us": [508, 98, 82, 80, 77, 75, 77, 74, 74, 76, 74, 74, 74, 89, 76, 76, 76, 73, 74, 78, 75, 78, 76, 76, 81, 73, 75, 73, 73, 72, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 80, 75, 75, 74, 73, 73, 73, 72, 73, 72, 75, 75, 74, 106, 127, 88, 82, 79, 80, 81, 77, 76, 75, 74],
+        "end_lsn": "0/3340ACF0",
+        "first_lease_end_lsn": "0/27AE5860",
+        "first_lease_seconds": 0.706719959,
+        "first_lease_status": "succeeded",
+        "first_lease_wal": 7272248,
+        "logical_bytes": 100687609,
+        "logical_mib_per_second": 4.984362471749621,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 78061568,
+          "longest_gap_us": 29796,
+          "native_peak_bytes": 136601600,
+          "period_ms": 20,
+          "sampled_peak_bytes": 134914048,
+          "samples": 942
+        },
+        "published_artifact_bytes": 100756729,
+        "receipt_readback_bytes_lower_bound": 201513458,
+        "rows": 32,
+        "seconds_through_completion": 19.264888384,
+        "start_lsn": "0/273F6128",
+        "wal_through_completion": 201411528,
+        "per_version_closure_to_retirement_ms": [8476, 8796, 9219, 9592, 10011, 10394, 10794, 11210, 11394, 11791, 12179, 12554, 12901, 13243, 13578, 13882, 14241, 14634, 14993, 15330, 15714, 16174, 16558, 16903, 17296, 17402, 17692, 18168, 18478, 18783, 19068, 19381],
+        "per_version_logical_bytes": [3146487, 3146487, 3146487, 3146487, 3146487, 3146487, 3146487, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488],
+        "per_version_published_artifact_bytes": [3148647, 3148647, 3148647, 3148647, 3148647, 3148647, 3148647, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648],
+        "per_task_wal_bytes": [7272248, 6807096, 6779168, 6786832, 6786648, 6782952, 6806704, 6784056, 6788656, 6789072, 6784888, 6785160, 6788544, 6781656, 6785992, 6787096, 6787384, 6782480, 6781968, 6783080, 6789296, 6796464, 6784312, 6783920, 6784216, 6783752, 6776872, 3535296, 3536512, 3535976, 3536472, 3536760],
+        "per_task_end_lsn": ["0/27AE5860", "0/28163698", "0/287DA7B8", "0/28E536C8", "0/294CC520", "0/29B44508", "0/2A1C21B8", "0/2A83A5F0", "0/2AEB3C20", "0/2B52D3F0", "0/2BBA5B68", "0/2C21E3F0", "0/2C8979B0", "0/2CF0F488", "0/2D588050", "0/2DC01068", "0/2E27A1A0", "0/2E8F1FB0", "0/2EF69BC0", "0/2F5E1C28", "0/2FC5B4D8", "0/302D6988", "0/3094EEC0", "0/30FC7270", "0/3163F748", "0/31CB7A50", "0/3232E278", "0/3268D438", "0/329ECAB8", "0/32D4BF20", "0/330AB578", "0/3340ACF0"],
+        "per_task_completed_after_seconds": [0.707072834, 1.350890417, 2.006138209, 2.618108918, 3.26051446, 3.87658621, 4.506200585, 5.137193961, 5.751187419, 6.396860128, 7.015420628, 7.6402327119999995, 8.198338504, 8.757189462, 9.344534671, 9.892937296, 10.491918213, 11.083282172, 11.650187005, 12.216109714, 12.810000881, 13.490600256, 14.080854298, 14.642887465, 15.243005507, 15.788244007, 16.342243966, 17.05013755, 17.611136633, 18.154556383, 18.712409425, 19.264888384]
+      },
+      {
+        "run": 1,
+        "started_utc": "2027-01-01T22:09:57+00:00",
+        "host_idle_before_pct": 70,
+        "host_idle_during_group_pct": 63.59,
+        "whole_group_seconds": 29.1826,
+        "worker_group": {
+          "peak_bytes": 194052096,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 9548318,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 2021019648,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 16048824,
+          "cpu_throttled_us": 0
+        },
+        "control_round_trip_us": [485, 108, 168, 153, 115, 109, 108, 108, 107, 105, 134, 112, 110, 110, 113, 108, 107, 107, 106, 109, 107, 107, 107, 108, 107, 105, 104, 105, 107, 105, 106, 104, 106, 105, 104, 116, 107, 110, 103, 107, 106, 107, 106, 104, 104, 104, 104, 131, 110, 106, 113, 109, 104, 154, 184, 227, 189, 218, 191, 186, 195, 198, 201, 190],
+        "end_lsn": "0/3340D2E0",
+        "first_lease_end_lsn": "0/27AE76E8",
+        "first_lease_seconds": 0.657648333,
+        "first_lease_status": "succeeded",
+        "first_lease_wal": 7272296,
+        "logical_bytes": 100687609,
+        "logical_mib_per_second": 5.003081610959404,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 76509184,
+          "longest_gap_us": 29746,
+          "native_peak_bytes": 134643712,
+          "period_ms": 20,
+          "sampled_peak_bytes": 133349376,
+          "samples": 935
+        },
+        "published_artifact_bytes": 100756729,
+        "receipt_readback_bytes_lower_bound": 201513458,
+        "rows": 32,
+        "seconds_through_completion": 19.192808383,
+        "start_lsn": "0/273F7F80",
+        "wal_through_completion": 201413472,
+        "per_version_closure_to_retirement_ms": [7700, 8057, 8489, 8865, 9266, 9679, 10065, 10580, 10959, 11390, 11792, 11943, 12335, 12718, 13089, 13455, 13804, 14161, 14502, 14876, 15245, 15600, 16108, 16484, 16975, 17343, 17724, 18109, 18480, 18827, 18977, 19312],
+        "per_version_logical_bytes": [3146487, 3146487, 3146487, 3146487, 3146487, 3146487, 3146487, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488],
+        "per_version_published_artifact_bytes": [3148647, 3148647, 3148647, 3148647, 3148647, 3148647, 3148647, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648],
+        "per_task_wal_bytes": [7272296, 6807672, 6779176, 6786728, 6786608, 6786240, 6792624, 6783968, 6788408, 6796464, 6785000, 6783928, 6788584, 6788968, 6785984, 6786888, 6787448, 6781304, 6782536, 6783680, 6788904, 6796304, 6784440, 6783912, 6784200, 6784432, 6776656, 3535184, 3536200, 3536176, 3536288, 3536272],
+        "per_task_end_lsn": ["0/27AE76E8", "0/28165760", "0/287DC888", "0/28E55730", "0/294CE560", "0/29B47220", "0/2A1C17D0", "0/2A839BB0", "0/2AEB30E8", "0/2B52E598", "0/2BBA6D80", "0/2C21F138", "0/2C898720", "0/2CF11E88", "0/2D58AA48", "0/2DC03990", "0/2E27CB08", "0/2E8F4480", "0/2EF6C2C8", "0/2F5E4588", "0/2FC5DCB0", "0/302D90C0", "0/30951678", "0/30FC9A20", "0/31641EE8", "0/31CBA498", "0/32330BE8", "0/3268FD38", "0/329EF280", "0/32D4E7B0", "0/330ADD50", "0/3340D2E0"],
+        "per_task_completed_after_seconds": [0.657943458, 1.2427830420000001, 1.858064042, 2.427840376, 3.015656501, 3.613249501, 4.229534252, 4.893226752, 5.460484502, 6.072249461, 6.668355503, 7.304262003, 7.906534712, 8.491359087, 9.067628587, 9.656205754, 10.229732712, 10.801494921, 11.363201588, 11.952314338, 12.51831413, 13.08553163, 13.781741672, 14.379845506, 15.054442006, 15.633687548, 16.220340965, 16.808924007, 17.384558049, 17.995697799, 18.615488799, 19.192808383]
+      },
+      {
+        "run": 2,
+        "started_utc": "2027-01-01T22:12:07+00:00",
+        "host_idle_before_pct": 72,
+        "host_idle_during_group_pct": 64.1,
+        "whole_group_seconds": 28.9788,
+        "worker_group": {
+          "peak_bytes": 192278528,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 9447188,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 2022187008,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 15776591,
+          "cpu_throttled_us": 0
+        },
+        "control_round_trip_us": [817, 102, 80, 77, 77, 79, 76, 86, 77, 75, 78, 78, 78, 80, 76, 76, 79, 76, 75, 105, 147, 94, 85, 82, 77, 77, 76, 76, 76, 76, 75, 124, 80, 78, 79, 77, 78, 83, 79, 76, 76, 75, 74, 89, 76, 76, 78, 77, 75, 75, 78, 78, 77, 76, 73, 73, 76, 74, 73, 73, 73, 73, 73, 73],
+        "end_lsn": "0/3340FC60",
+        "first_lease_end_lsn": "0/27AE9360",
+        "first_lease_seconds": 0.693098542,
+        "first_lease_status": "succeeded",
+        "first_lease_wal": 7279592,
+        "logical_bytes": 100687609,
+        "logical_mib_per_second": 5.116364272866255,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 76247040,
+          "longest_gap_us": 29502,
+          "native_peak_bytes": 133148672,
+          "period_ms": 20,
+          "sampled_peak_bytes": 133095424,
+          "samples": 916
+        },
+        "published_artifact_bytes": 100756729,
+        "receipt_readback_bytes_lower_bound": 201513458,
+        "rows": 32,
+        "seconds_through_completion": 18.767855759,
+        "start_lsn": "0/273F7F78",
+        "wal_through_completion": 201424104,
+        "per_version_closure_to_retirement_ms": [8006, 8406, 8798, 9188, 9578, 9942, 10305, 10675, 11065, 11498, 11874, 12258, 12680, 12385, 12740, 13170, 13582, 13933, 14348, 14755, 15139, 15513, 15923, 16299, 16558, 16882, 17200, 17567, 17878, 18241, 18560, 18888],
+        "per_version_logical_bytes": [3146487, 3146487, 3146487, 3146487, 3146487, 3146487, 3146487, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488],
+        "per_version_published_artifact_bytes": [3148647, 3148647, 3148647, 3148647, 3148647, 3148647, 3148647, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648],
+        "per_task_wal_bytes": [7279592, 6808216, 6777576, 6794136, 6786688, 6786296, 6792616, 6783960, 6791800, 6790056, 6786248, 6794768, 6782280, 6783024, 6786696, 6786688, 6787112, 6782192, 6782792, 6783560, 6789032, 6787264, 6792600, 6783816, 6784408, 6783904, 6777368, 3534608, 3536120, 3536016, 3536376, 3536296],
+        "per_task_end_lsn": ["0/27AE9360", "0/281675F8", "0/287DE0E0", "0/28E58C78", "0/294D1AF8", "0/29B4A7F0", "0/2A1C4D98", "0/2A83D170", "0/2AEB73E8", "0/2B530F90", "0/2BBA9C58", "0/2C224A68", "0/2C89C7B0", "0/2CF147E0", "0/2D58D668", "0/2DC064E8", "0/2E27F510", "0/2E8F7200", "0/2EF6F148", "0/2F5E7390", "0/2FC60B38", "0/302D9BF8", "0/30954190", "0/30FCC4D8", "0/31644A70", "0/31CBCE10", "0/32333828", "0/32692738", "0/329F1C30", "0/32D510C0", "0/330B06B8", "0/3340FC60"],
+        "per_task_completed_after_seconds": [0.693481709, 1.297728251, 1.876051376, 2.443602168, 3.027019085, 3.594393419, 4.174670127, 4.730508919, 5.301454795, 5.91225517, 6.467335628, 7.050145754, 7.621899712, 8.186582629, 8.762938088, 9.392102755, 10.04376238, 10.610092297, 11.216866672, 11.817725923, 12.397615590000001, 12.982623215, 13.566162507, 14.138189507, 14.716260799, 15.277476674, 15.872142091, 16.470075258, 17.0327618, 17.608003134, 18.203440926, 18.767855759]
+      },
+      {
+        "run": 3,
+        "started_utc": "2027-01-01T22:14:38+00:00",
+        "host_idle_before_pct": 73,
+        "host_idle_during_group_pct": 58.69,
+        "whole_group_seconds": 33.3733,
+        "worker_group": {
+          "peak_bytes": 192708608,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 9155075,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 2020069376,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 17405586,
+          "cpu_throttled_us": 0
+        },
+        "control_round_trip_us": [1196, 144, 182, 150, 133, 126, 110, 84, 88, 195, 135, 111, 132, 249, 173, 133, 109, 95, 82, 91, 134, 158, 97, 103, 139, 140, 135, 113, 106, 96, 116, 96, 88, 89, 154, 98, 84, 118, 146, 142, 139, 106, 99, 105, 103, 136, 119, 128, 148, 96, 108, 121, 129, 133, 104, 93, 87, 126, 89, 79, 108, 139, 114, 92],
+        "end_lsn": "0/338AD910",
+        "first_lease_end_lsn": "0/27AE3200",
+        "first_lease_seconds": 0.830447292,
+        "first_lease_status": "succeeded",
+        "first_lease_wal": 7272288,
+        "logical_bytes": 100687609,
+        "logical_mib_per_second": 4.728471747226403,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 76562432,
+          "longest_gap_us": 30008,
+          "native_peak_bytes": 133435392,
+          "period_ms": 20,
+          "sampled_peak_bytes": 133443584,
+          "samples": 991
+        },
+        "published_artifact_bytes": 100756729,
+        "receipt_readback_bytes_lower_bound": 201513458,
+        "rows": 32,
+        "seconds_through_completion": 20.307446426,
+        "start_lsn": "0/273F3AA0",
+        "wal_through_completion": 206282352,
+        "per_version_closure_to_retirement_ms": [10482, 11020, 11598, 12120, 12642, 13043, 13418, 13875, 14248, 14649, 15010, 15510, 15936, 14962, 14649, 15069, 15502, 15988, 16392, 16774, 17168, 17567, 17953, 18082, 18414, 18730, 19004, 19275, 19551, 19897, 20112, 20436],
+        "per_version_logical_bytes": [3146487, 3146487, 3146487, 3146487, 3146487, 3146487, 3146487, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488],
+        "per_version_published_artifact_bytes": [3148647, 3148647, 3148647, 3148647, 3148647, 3148647, 3148647, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648],
+        "per_task_wal_bytes": [7272288, 6815568, 6786480, 6786896, 6786760, 6783216, 6792960, 6784288, 6788728, 6789144, 6784560, 6785256, 6787624, 6781696, 6784480, 6785848, 6786360, 6782616, 6782496, 6783512, 6789272, 6788248, 6792584, 6784240, 6784432, 6784552, 6776360, 3535160, 8407456, 3536016, 3536296, 3536960],
+        "per_task_end_lsn": ["0/27AE3200", "0/28163150", "0/287DBF00", "0/28E54E50", "0/294CDD18", "0/29B45E08", "0/2A1C0508", "0/2A838A28", "0/2AEB20A0", "0/2B52B8B8", "0/2BBA3EE8", "0/2C21C7D0", "0/2C8959F8", "0/2CF0D4F8", "0/2D585AD8", "0/2DBFE610", "0/2E277348", "0/2E8EF1E0", "0/2EF67000", "0/2F5DF218", "0/2FC58AB0", "0/302D1F48", "0/3094C4D0", "0/30FC49C0", "0/3163CF70", "0/31CB5598", "0/3232BBC0", "0/3268ACF8", "0/32E8F698", "0/331EEB28", "0/3354E0D0", "0/338AD910"],
+        "per_task_completed_after_seconds": [0.830991876, 1.601482751, 2.350264668, 3.059229793, 3.766797919, 4.363453461, 4.950201086, 5.587382253, 6.161118836, 6.7579637120000005, 7.310501004, 8.023608296, 8.645472546, 9.250722171, 9.874547797, 10.50628263, 11.169898089, 11.842734464, 12.455442214, 13.057898631, 13.664264548, 14.291370465, 14.882838632, 15.472161924, 16.094666091, 16.678410383, 17.282010092, 17.891589134, 18.495673801, 19.120284384, 19.700505676, 20.307446426]
+      },
+      {
+        "run": 4,
+        "started_utc": "2027-01-01T22:16:53+00:00",
+        "host_idle_before_pct": 83,
+        "host_idle_during_group_pct": 73.9,
+        "whole_group_seconds": 28.3875,
+        "worker_group": {
+          "peak_bytes": 191332352,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 9119094,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 2018574336,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 16191075,
+          "cpu_throttled_us": 0
+        },
+        "control_round_trip_us": [562, 141, 92, 104, 91, 81, 78, 78, 77, 76, 74, 74, 74, 74, 74, 75, 121, 84, 80, 79, 78, 80, 77, 77, 76, 76, 75, 74, 76, 74, 73, 74, 73, 74, 73, 73, 73, 73, 72, 72, 73, 79, 86, 78, 75, 75, 74, 72, 72, 72, 76, 78, 73, 73, 73, 242, 81, 77, 79, 78, 77, 75, 75, 75],
+        "end_lsn": "0/3340FB30",
+        "first_lease_end_lsn": "0/27AE6F98",
+        "first_lease_seconds": 0.652114626,
+        "first_lease_status": "succeeded",
+        "first_lease_wal": 7272320,
+        "logical_bytes": 100687609,
+        "logical_mib_per_second": 5.339359246573334,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 75186176,
+          "longest_gap_us": 29566,
+          "native_peak_bytes": 132198400,
+          "period_ms": 20,
+          "sampled_peak_bytes": 132050944,
+          "samples": 880
+        },
+        "published_artifact_bytes": 100756729,
+        "receipt_readback_bytes_lower_bound": 201513458,
+        "rows": 32,
+        "seconds_through_completion": 17.984028092,
+        "start_lsn": "0/273F7818",
+        "wal_through_completion": 201425688,
+        "per_version_closure_to_retirement_ms": [8141, 8554, 8918, 9310, 9692, 10062, 10413, 10781, 11136, 11498, 11604, 11875, 12200, 12471, 12794, 13081, 13387, 13785, 14151, 14488, 14805, 15151, 15492, 15836, 16196, 16522, 16855, 16971, 17248, 17551, 17824, 18108],
+        "per_version_logical_bytes": [3146487, 3146487, 3146487, 3146487, 3146487, 3146487, 3146487, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488],
+        "per_version_published_artifact_bytes": [3148647, 3148647, 3148647, 3148647, 3148647, 3148647, 3148647, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648],
+        "per_task_wal_bytes": [7272320, 6807656, 6777576, 6786840, 6790016, 6791928, 6801656, 6783912, 6788416, 6787976, 6784928, 6784912, 6788872, 6781352, 6785976, 6786368, 6787504, 6782520, 6782632, 6783504, 6789488, 6787928, 6792592, 6784400, 6783864, 6784296, 6776768, 3535296, 3536432, 3536016, 3537480, 3544264],
+        "per_task_end_lsn": ["0/27AE6F98", "0/28165000", "0/287DBAE8", "0/28E54A00", "0/294CE580", "0/29B48878", "0/2A1C5170", "0/2A83D518", "0/2AEB6A58", "0/2B52FDE0", "0/2BBA8580", "0/2C220D10", "0/2C89A418", "0/2CF11DC0", "0/2D58A978", "0/2DC036B8", "0/2E27C868", "0/2E8F46A0", "0/2EF6C548", "0/2F5E4758", "0/2FC5E0C8", "0/302D7420", "0/309519B0", "0/30FC9F40", "0/316422B8", "0/31CBA7E0", "0/32330FA0", "0/32690160", "0/329EF790", "0/32D4EC20", "0/330AE668", "0/3340FB30"],
+        "per_task_completed_after_seconds": [0.652436042, 1.294923918, 1.840181876, 2.431680793, 3.008256419, 3.567612419, 4.126247377, 4.688127461, 5.24577092, 5.8107874200000005, 6.348083545, 6.900847045, 7.439883421, 7.9694123789999995, 8.526968504, 9.046060046, 9.616226797, 10.213151797, 10.786747131, 11.341319131, 11.868644214, 12.443787881, 12.977667214, 13.539102465, 14.114887965, 14.67607184, 15.249294549, 15.801998132, 16.340347383, 16.890782966, 17.445868675, 17.984028092]
+      },
+      {
+        "run": 5,
+        "started_utc": "2027-01-01T22:19:22+00:00",
+        "host_idle_before_pct": 83,
+        "host_idle_during_group_pct": 68.52,
+        "whole_group_seconds": 27.9126,
+        "worker_group": {
+          "peak_bytes": 193331200,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 9275128,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 2024714240,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 15690926,
+          "cpu_throttled_us": 0
+        },
+        "control_round_trip_us": [517, 103, 85, 83, 83, 119, 95, 84, 81, 79, 147, 94, 85, 82, 81, 81, 79, 78, 78, 78, 79, 96, 79, 77, 77, 77, 119, 98, 83, 82, 78, 78, 77, 120, 100, 89, 85, 79, 110, 95, 79, 78, 94, 96, 79, 78, 77, 77, 77, 77, 81, 99, 89, 82, 80, 84, 246, 106, 83, 78, 78, 78, 77, 77],
+        "end_lsn": "0/3340D520",
+        "first_lease_end_lsn": "0/27AE76B0",
+        "first_lease_seconds": 0.677262,
+        "first_lease_status": "succeeded",
+        "first_lease_wal": 7272248,
+        "logical_bytes": 100687609,
+        "logical_mib_per_second": 5.360321903443917,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 74973184,
+          "longest_gap_us": 29500,
+          "native_peak_bytes": 133980160,
+          "period_ms": 20,
+          "sampled_peak_bytes": 133943296,
+          "samples": 877
+        },
+        "published_artifact_bytes": 100756729,
+        "receipt_readback_bytes_lower_bound": 201513458,
+        "rows": 32,
+        "seconds_through_completion": 17.913697799,
+        "start_lsn": "0/273F7F78",
+        "wal_through_completion": 201414056,
+        "per_version_closure_to_retirement_ms": [7940, 8370, 8786, 9188, 9597, 9966, 10317, 10708, 11062, 11451, 11796, 12174, 12263, 12566, 12907, 13205, 13519, 13828, 14152, 14495, 14838, 15141, 15501, 15801, 15939, 16230, 16643, 16918, 17174, 17460, 17720, 18020],
+        "per_version_logical_bytes": [3146487, 3146487, 3146487, 3146487, 3146487, 3146487, 3146487, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488, 3146488],
+        "per_version_published_artifact_bytes": [3148647, 3148647, 3148647, 3148647, 3148647, 3148647, 3148647, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648, 3148648],
+        "per_task_wal_bytes": [7272248, 6815576, 6786496, 6786856, 6786704, 6782896, 6792112, 6784320, 6788728, 6787696, 6784872, 6785168, 6789064, 6781632, 6785304, 6786960, 6787432, 6782440, 6782544, 6783712, 6789240, 6796424, 6784376, 6784272, 6784216, 6784744, 6776784, 3535488, 3536144, 3535984, 3536336, 3537288],
+        "per_task_end_lsn": ["0/27AE76B0", "0/28167608", "0/287E03C8", "0/28E592F0", "0/294D2180", "0/29B4A130", "0/2A1C44E0", "0/2A83CA20", "0/2AEB6098", "0/2B52F308", "0/2BBA7A70", "0/2C220300", "0/2C899AC8", "0/2CF11588", "0/2D589EA0", "0/2DC02E30", "0/2E27BF98", "0/2E8F3D80", "0/2EF6BBD0", "0/2F5E3EB0", "0/2FC5D728", "0/302D8BB0", "0/30951128", "0/30FC9638", "0/31641B10", "0/31CBA1F8", "0/323309C8", "0/3268FC48", "0/329EF158", "0/32D4E5C8", "0/330ADB98", "0/3340D520"],
+        "per_task_completed_after_seconds": [0.677539042, 1.302192959, 1.8832118759999998, 2.479237293, 3.088152627, 3.663364668, 4.24362571, 4.810733419, 5.364510461, 5.9459284199999995, 6.492088212, 7.076577712, 7.627981129, 8.172656254, 8.725592296, 9.231635129, 9.771801588, 10.289019172, 10.820548172, 11.375232422, 11.925222422000001, 12.450879464, 13.00282409, 13.52187559, 14.063922048, 14.594622548, 15.262280798, 15.802335965, 16.309560215, 16.83751259, 17.384183382, 17.913697799]
+      }
+    ],
+    "lag": [
+      {
+        "run": 0,
+        "started_utc": "2027-01-01T22:07:51+00:00",
+        "host_idle_before_pct": 69,
+        "host_idle_during_group_pct": 65.28,
+        "whole_group_seconds": 82.0688,
+        "worker_group": {
+          "peak_bytes": 82055168,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 29522552,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 755314688,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 47018212,
+          "cpu_throttled_us": 0
+        },
+        "completed": 530,
+        "completed_lag_ms": [17625, 17716, 17791, 17865, 17943, 18013, 18085, 18153, 18223, 18291, 18364, 18434, 18505, 18576, 18649, 18722, 18792, 18863, 18938, 19009, 19085, 19163, 19241, 19320, 19396, 19476, 19554, 19634, 19724, 19803, 19882, 19970, 20054, 20150, 20232, 20319, 20399, 20480, 20593, 20683, 20770, 20850, 20931, 21013, 21100, 21184, 21266, 21350, 21430, 21514, 21596, 21685, 21768, 21851, 21933, 22019, 22103, 22192, 22277, 22365, 22453, 22536, 22619, 22704, 22793, 22887, 22978, 23064, 23147, 23231, 23317, 23406, 23496, 23585, 23675, 23770, 23853, 23940, 24036, 24125, 24213, 24302, 24394, 24483, 24572, 24661, 24746, 24833, 24924, 25013, 25106, 25196, 25287, 25374, 25461, 25555, 25646, 25744, 25835, 25932, 26031, 26121, 26210, 26301, 26393, 26486, 26596, 26685, 26775, 26865, 26957, 27045, 27137, 27230, 27322, 27412, 27503, 27598, 27691, 27798, 27891, 27984, 28092, 28190, 28293, 28387, 28482, 28577, 28671, 28764, 28857, 28949, 29089, 29183, 29278, 29475, 30008, 30112, 30207, 30299, 30390, 30482, 30579, 30676, 30772, 30868, 30965, 31056, 31148, 31240, 31339, 31438, 31533, 31625, 31717, 31821, 31913, 32003, 32095, 32196, 32290, 32388, 32496, 32589, 32684, 33008, 33137, 33253, 33362, 33470, 33575, 33681, 33802, 33912, 34026, 34140, 34257, 34383, 34489, 34595, 34728, 34839, 34957, 35065, 35172, 35278, 35390, 35498, 35598, 35697, 35817, 35930, 36033, 36141, 36258, 36364, 36468, 36569, 36667, 36784, 36888, 36993, 37102, 37206, 37310, 37415, 37518, 37623, 37732, 37858, 37962, 38066, 38169, 38297, 38408, 38532, 38651, 38768, 38874, 38973, 39070, 39169, 39267, 39366, 39466, 39567, 39664, 39765, 39874, 39974, 40075, 40179, 40292, 40403, 40508, 40611, 40713, 40814, 40916, 41020, 41124, 41225, 41327, 41431, 41534, 41636, 41738, 41852, 41957, 42060, 42166, 42274, 42385, 42488, 42593, 42696, 42800, 42903, 43007, 43113, 43217, 43321, 43426, 43533, 43639, 43745, 43860, 43969, 44074, 44180, 44342, 44472, 44579, 44685, 44808, 44916, 45025, 45132, 45241, 45350, 45457, 45567, 45673, 45781, 45901, 46010, 46119, 46227, 46368, 46482, 46590, 46707, 46818, 46927, 47040, 47151, 47263, 47373, 47479, 47633, 47744, 47857, 47977, 48094, 48207, 48320, 48443, 48555, 48665, 48776, 48886, 49000, 49113, 49228, 49344, 49462, 49579, 49692, 49804, 49927, 50059, 50174, 50288, 50427, 50551, 50666, 50780, 50898, 51012, 51127, 51239, 51353, 51468, 51582, 51695, 51808, 51935, 52055, 52171, 52288, 52407, 52538, 52654, 52781, 52924, 53047, 53171, 53287, 53407, 53524, 53641, 53758, 53874, 54004, 54121, 54239, 54354, 54481, 54601, 54720, 54837, 54954, 55073, 55209, 55329, 55461, 55583, 55705, 55825, 55946, 56086, 56208, 56341, 56464, 56594, 56721, 56842, 56968, 57090, 57211, 57332, 57455, 57576, 57710, 57830, 57950, 58082, 58217, 58340, 58464, 58592, 58716, 58839, 58962, 59084, 59207, 59327, 59450, 59573, 59722, 59846, 59971, 60104, 60229, 60354, 60481, 60608, 60739, 60863, 60989, 61115, 61239, 61363, 61489, 61615, 61741, 61865, 61990, 62124, 62252, 62397, 62524, 62654, 62785, 62910, 63038, 63164, 63296, 63424, 63549, 63674, 63801, 63932, 64078, 64217, 64346, 64477, 64627, 64767, 64915, 65050, 65190, 65322, 65464, 65594, 65741, 65889, 66021, 66169, 66301, 66431, 66570, 66700, 66840, 66972, 67107, 67248, 67380, 67509, 67643, 67774, 67907, 68038, 68182, 68315, 68467, 68599, 68729, 68871, 69005, 69137, 69271, 69403, 69537, 69668, 69804, 69936, 70093, 70243, 70383, 70516, 70650, 70788, 70936, 71076, 71211, 71347, 71486, 71618, 71756, 71900, 72043, 72189, 72327, 72464, 72601, 72737, 72882, 73017, 73163, 73301, 73440, 73575, 73714, 73852, 73989, 74133, 74278, 74427, 74567, 74703, 74840, 74989, 75129, 75269, 75408, 75548, 75687, 75826, 75964, 76101, 76252, 76400, 76540, 76691, 76833, 76986, 77129, 77271, 77413],
+        "completed_late": 128,
+        "deadline_misses_lower_bound": 9470,
+        "oldest_pending_ms": 77426,
+        "original_pending": 9470,
+        "p95_missed": true,
+        "population": 10000,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 49618944,
+          "longest_gap_us": 59030,
+          "native_peak_bytes": 94347264,
+          "period_ms": 20,
+          "sampled_peak_bytes": 71245824,
+          "samples": 2968
+        },
+        "replenished": 530,
+        "seconds": 60.134956652
+      },
+      {
+        "run": 1,
+        "started_utc": "2027-01-01T22:10:42+00:00",
+        "host_idle_before_pct": 65,
+        "host_idle_during_group_pct": 68.24,
+        "whole_group_seconds": 81.9929,
+        "worker_group": {
+          "peak_bytes": 80236544,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 29468213,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 753922048,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 46988946,
+          "cpu_throttled_us": 0
+        },
+        "completed": 570,
+        "completed_lag_ms": [17408, 17490, 17569, 17643, 17718, 17792, 17866, 17942, 18016, 18089, 18163, 18235, 18305, 18380, 18464, 18536, 18607, 18680, 18764, 18839, 18914, 18987, 19065, 19141, 19216, 19293, 19371, 19448, 19520, 19596, 19673, 19750, 19834, 19914, 19986, 20067, 20145, 20229, 20308, 20388, 20478, 20559, 20636, 20718, 20806, 20892, 20975, 21057, 21134, 21211, 21289, 21365, 21444, 21523, 21609, 21697, 21774, 21857, 21934, 22009, 22091, 22178, 22258, 22346, 22435, 22532, 22622, 22701, 22787, 22877, 22960, 23043, 23133, 23240, 23322, 23402, 23485, 23568, 23650, 23730, 23816, 23901, 23990, 24078, 24168, 24260, 24351, 24445, 24545, 24640, 24732, 24825, 24912, 24994, 25077, 25164, 25256, 25340, 25423, 25521, 25609, 25697, 25784, 25877, 25970, 26058, 26144, 26235, 26325, 26419, 26502, 26600, 26706, 26805, 26895, 26980, 27071, 27160, 27254, 27349, 27441, 27534, 27625, 27712, 27799, 27894, 27986, 28076, 28165, 28259, 28358, 28449, 28541, 28639, 28734, 28838, 28934, 29022, 29117, 29251, 29344, 29439, 29536, 29625, 29724, 29818, 29917, 30020, 30112, 30210, 30298, 30391, 30487, 30578, 30678, 30775, 30878, 30972, 31073, 31173, 31270, 31368, 31464, 31567, 31668, 31777, 31873, 31965, 32059, 32151, 32255, 32353, 32448, 32538, 32635, 32730, 32824, 32935, 33030, 33122, 33214, 33306, 33397, 33488, 33577, 33667, 33757, 33847, 33937, 34046, 34135, 34227, 34316, 34407, 34498, 34589, 34696, 34787, 34885, 34985, 35079, 35188, 35280, 35373, 35465, 35557, 35650, 35741, 35835, 35927, 36018, 36111, 36204, 36298, 36390, 36481, 36576, 36672, 36778, 36883, 36987, 37082, 37177, 37271, 37366, 37462, 37558, 37654, 37750, 37846, 37942, 38039, 38137, 38239, 38337, 38438, 38544, 38643, 38749, 38843, 38944, 39035, 39127, 39218, 39310, 39401, 39493, 39585, 39676, 39767, 39859, 39951, 40043, 40135, 40229, 40319, 40413, 40505, 40599, 40694, 40799, 40894, 40996, 41097, 41193, 41287, 41381, 41476, 41571, 41664, 41760, 41857, 41954, 42050, 42167, 42265, 42360, 42456, 42553, 42649, 42743, 42851, 42965, 43065, 43163, 43263, 43364, 43461, 43563, 43676, 43777, 43877, 43981, 44087, 44196, 44297, 44396, 44558, 44659, 44769, 44880, 44997, 45097, 45198, 45296, 45398, 45497, 45601, 45700, 45803, 45906, 46007, 46108, 46211, 46312, 46416, 46518, 46621, 46724, 46827, 46943, 47054, 47175, 47307, 47412, 47516, 47617, 47720, 47824, 47927, 48030, 48137, 48241, 48343, 48447, 48551, 48658, 48761, 48864, 48987, 49097, 49204, 49309, 49414, 49519, 49631, 49739, 49846, 49952, 50057, 50165, 50271, 50376, 50481, 50586, 50693, 50799, 50907, 51037, 51147, 51255, 51362, 51469, 51581, 51689, 51797, 51904, 52012, 52121, 52232, 52340, 52451, 52560, 52670, 52777, 52886, 53011, 53133, 53246, 53355, 53465, 53578, 53686, 53809, 53919, 54026, 54136, 54247, 54356, 54466, 54575, 54685, 54795, 54905, 55035, 55154, 55268, 55380, 55488, 55609, 55723, 55838, 55961, 56076, 56191, 56303, 56417, 56530, 56644, 56759, 56873, 56989, 57124, 57239, 57356, 57472, 57588, 57704, 57818, 57932, 58051, 58170, 58284, 58399, 58519, 58643, 58763, 58891, 59006, 59158, 59276, 59392, 59511, 59630, 59766, 59885, 60001, 60120, 60237, 60354, 60472, 60590, 60711, 60829, 60947, 61066, 61206, 61324, 61442, 61561, 61680, 61800, 61918, 62036, 62154, 62278, 62398, 62520, 62642, 62764, 62884, 63003, 63136, 63260, 63382, 63503, 63624, 63744, 63864, 63982, 64103, 64227, 64348, 64470, 64591, 64730, 64885, 65010, 65147, 65305, 65431, 65554, 65679, 65802, 65923, 66046, 66167, 66290, 66413, 66538, 66661, 66786, 66926, 67053, 67195, 67325, 67448, 67572, 67693, 67827, 67955, 68088, 68219, 68347, 68475, 68612, 68743, 68869, 69000, 69126, 69269, 69395, 69523, 69650, 69781, 69908, 70035, 70164, 70292, 70419, 70547, 70676, 70803, 70930, 71073, 71209, 71346, 71474, 71604, 71738, 71866, 71998, 72130, 72260, 72390, 72525, 72674, 72812, 72943, 73074, 73215, 73359, 73493, 73629, 73760, 73893, 74027, 74161, 74293, 74425, 74555, 74686, 74822, 74962, 75101, 75246, 75386, 75520, 75655, 75786, 75917, 76052, 76186, 76322, 76457, 76610, 76745, 76880, 77032, 77166],
+        "completed_late": 134,
+        "deadline_misses_lower_bound": 9430,
+        "oldest_pending_ms": 77177,
+        "original_pending": 9430,
+        "p95_missed": true,
+        "population": 10000,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 49623040,
+          "longest_gap_us": 23431,
+          "native_peak_bytes": 94609408,
+          "period_ms": 20,
+          "sampled_peak_bytes": 70602752,
+          "samples": 2968
+        },
+        "replenished": 570,
+        "seconds": 60.123112945
+      },
+      {
+        "run": 2,
+        "started_utc": "2027-01-01T22:12:50+00:00",
+        "host_idle_before_pct": 74,
+        "host_idle_during_group_pct": 62.32,
+        "whole_group_seconds": 82.0108,
+        "worker_group": {
+          "peak_bytes": 79245312,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 29392241,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 752963584,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 47200580,
+          "cpu_throttled_us": 0
+        },
+        "completed": 567,
+        "completed_lag_ms": [17673, 17752, 17828, 17901, 17972, 18044, 18112, 18187, 18269, 18349, 18428, 18511, 18594, 18674, 18757, 18840, 18920, 18999, 19080, 19158, 19238, 19317, 19396, 19486, 19566, 19645, 19725, 19807, 19888, 19969, 20051, 20137, 20218, 20303, 20387, 20484, 20580, 20663, 20745, 20829, 20913, 20996, 21079, 21163, 21269, 21354, 21449, 21535, 21619, 21701, 21786, 21870, 21954, 22039, 22126, 22209, 22292, 22376, 22461, 22554, 22648, 22733, 22821, 22930, 23060, 23158, 23256, 23350, 23454, 23556, 23644, 23731, 23820, 23909, 23993, 24072, 24151, 24233, 24313, 24391, 24477, 24563, 24655, 24735, 24816, 24896, 24975, 25054, 25133, 25216, 25301, 25384, 25464, 25562, 25645, 25726, 25807, 25888, 25967, 26054, 26136, 26224, 26304, 26384, 26463, 26552, 26644, 26728, 26808, 26889, 26971, 27053, 27137, 27219, 27319, 27401, 27484, 27583, 27668, 27758, 27845, 27931, 28017, 28111, 28203, 28288, 28383, 28472, 28559, 28657, 28742, 28826, 28912, 28999, 29084, 29168, 29297, 29383, 29472, 29557, 29656, 29746, 29833, 29919, 30009, 30096, 30186, 30278, 30365, 30455, 30547, 30645, 30736, 30825, 30916, 31005, 31092, 31179, 31268, 31356, 31444, 31537, 31645, 31734, 31824, 31929, 32019, 32107, 32208, 32301, 32391, 32484, 32578, 32680, 32772, 32863, 32952, 33042, 33133, 33241, 33336, 33426, 33516, 33607, 33706, 33799, 33893, 33985, 34076, 34168, 34262, 34353, 34445, 34537, 34628, 34733, 34827, 34925, 35020, 35125, 35221, 35318, 35420, 35522, 35622, 35730, 35827, 35921, 36014, 36107, 36200, 36296, 36390, 36485, 36579, 36678, 36780, 36876, 36971, 37065, 37160, 37256, 37351, 37447, 37543, 37639, 37744, 37840, 37935, 38030, 38125, 38222, 38321, 38423, 38524, 38623, 38743, 38841, 38939, 39035, 39130, 39237, 39328, 39419, 39510, 39601, 39691, 39791, 39884, 39978, 40071, 40164, 40274, 40371, 40463, 40558, 40649, 40757, 40852, 40948, 41043, 41141, 41238, 41333, 41430, 41525, 41619, 41715, 41820, 41914, 42010, 42105, 42200, 42297, 42413, 42510, 42607, 42704, 42819, 42916, 43012, 43110, 43212, 43309, 43407, 43505, 43603, 43703, 43801, 43913, 44013, 44114, 44215, 44315, 44415, 44566, 44668, 44775, 44875, 44983, 45090, 45192, 45291, 45391, 45492, 45593, 45692, 45793, 45901, 46003, 46103, 46205, 46307, 46408, 46510, 46611, 46715, 46850, 46951, 47054, 47158, 47259, 47364, 47470, 47609, 47715, 47820, 47936, 48041, 48145, 48251, 48359, 48464, 48567, 48670, 48787, 48895, 48999, 49103, 49208, 49312, 49419, 49523, 49628, 49734, 49838, 49952, 50061, 50167, 50271, 50377, 50484, 50593, 50702, 50822, 50938, 51050, 51167, 51276, 51387, 51502, 51636, 51755, 51867, 51987, 52102, 52211, 52320, 52432, 52543, 52654, 52766, 52892, 53004, 53118, 53234, 53354, 53467, 53580, 53710, 53831, 53951, 54073, 54203, 54319, 54442, 54571, 54705, 54831, 54960, 55097, 55224, 55339, 55452, 55563, 55675, 55787, 55903, 56011, 56138, 56251, 56367, 56481, 56596, 56710, 56828, 56958, 57075, 57212, 57333, 57451, 57567, 57684, 57805, 57927, 58045, 58171, 58296, 58418, 58535, 58650, 58768, 58892, 59015, 59131, 59249, 59366, 59483, 59599, 59715, 59853, 59971, 60087, 60212, 60329, 60446, 60563, 60680, 60799, 60927, 61048, 61166, 61284, 61403, 61521, 61639, 61758, 61876, 61997, 62115, 62244, 62367, 62489, 62607, 62730, 62849, 62980, 63102, 63223, 63346, 63469, 63590, 63711, 63836, 63961, 64084, 64206, 64338, 64459, 64578, 64715, 64844, 64972, 65096, 65218, 65345, 65471, 65597, 65723, 65863, 65993, 66119, 66245, 66387, 66509, 66636, 66760, 66885, 67024, 67148, 67273, 67396, 67521, 67644, 67772, 67897, 68023, 68150, 68276, 68419, 68548, 68676, 68805, 68935, 69077, 69204, 69331, 69457, 69584, 69711, 69837, 69963, 70089, 70216, 70343, 70483, 70614, 70742, 70870, 71010, 71141, 71270, 71402, 71530, 71665, 71797, 71928, 72059, 72191, 72320, 72462, 72592, 72722, 72854, 72985, 73125, 73256, 73389, 73520, 73651, 73792, 73932, 74063, 74194, 74328, 74465, 74598, 74730, 74861, 74992, 75152, 75285, 75418, 75556, 75689, 75821, 75957, 76101, 76234, 76366, 76508, 76646, 76782, 76917, 77059, 77211, 77346],
+        "completed_late": 135,
+        "deadline_misses_lower_bound": 9433,
+        "oldest_pending_ms": 77357,
+        "original_pending": 9433,
+        "p95_missed": true,
+        "population": 10000,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 49618944,
+          "longest_gap_us": 24631,
+          "native_peak_bytes": 94478336,
+          "period_ms": 20,
+          "sampled_peak_bytes": 70647808,
+          "samples": 2965
+        },
+        "replenished": 567,
+        "seconds": 60.032454027
+      },
+      {
+        "run": 3,
+        "started_utc": "2027-01-01T22:15:28+00:00",
+        "host_idle_before_pct": 65,
+        "host_idle_during_group_pct": 73.47,
+        "whole_group_seconds": 82.3282,
+        "worker_group": {
+          "peak_bytes": 80818176,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 29604463,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 754483200,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 47594028,
+          "cpu_throttled_us": 0
+        },
+        "completed": 577,
+        "completed_lag_ms": [17861, 17939, 18009, 18079, 18147, 18214, 18281, 18347, 18413, 18480, 18548, 18623, 18699, 18771, 18843, 18914, 18985, 19061, 19147, 19219, 19291, 19373, 19446, 19520, 19598, 19671, 19743, 19815, 19887, 19959, 20032, 20105, 20177, 20252, 20324, 20399, 20477, 20551, 20624, 20698, 20772, 20845, 20919, 20993, 21070, 21158, 21235, 21312, 21399, 21477, 21553, 21627, 21703, 21778, 21855, 21930, 22007, 22085, 22162, 22238, 22314, 22390, 22467, 22544, 22625, 22705, 22788, 22873, 22960, 23041, 23121, 23217, 23296, 23378, 23468, 23548, 23627, 23706, 23785, 23865, 23945, 24027, 24109, 24189, 24268, 24352, 24442, 24530, 24615, 24702, 24788, 24874, 24959, 25045, 25132, 25232, 25320, 25406, 25500, 25604, 25684, 25764, 25845, 25924, 26004, 26083, 26164, 26245, 26324, 26403, 26483, 26562, 26642, 26720, 26800, 26882, 26962, 27044, 27141, 27241, 27327, 27408, 27503, 27586, 27672, 27753, 27836, 27920, 28010, 28094, 28180, 28269, 28359, 28442, 28525, 28610, 28694, 28778, 28861, 28947, 29034, 29118, 29256, 29341, 29424, 29519, 29604, 29687, 29770, 29854, 29938, 30023, 30112, 30200, 30285, 30369, 30455, 30540, 30627, 30711, 30798, 30884, 30972, 31059, 31147, 31258, 31347, 31434, 31538, 31630, 31719, 31807, 31895, 31982, 32070, 32156, 32243, 32329, 32417, 32504, 32592, 32680, 32768, 32855, 32943, 33033, 33122, 33211, 33315, 33404, 33493, 33594, 33684, 33776, 33866, 33955, 34047, 34141, 34230, 34328, 34420, 34514, 34605, 34698, 34792, 34883, 34977, 35070, 35164, 35264, 35359, 35455, 35547, 35651, 35746, 35839, 35933, 36026, 36120, 36214, 36307, 36405, 36506, 36603, 36700, 36795, 36891, 36986, 37082, 37177, 37281, 37377, 37485, 37579, 37686, 37782, 37879, 37978, 38074, 38176, 38277, 38377, 38481, 38589, 38687, 38782, 38877, 38970, 39067, 39160, 39251, 39356, 39451, 39543, 39635, 39737, 39831, 39925, 40021, 40116, 40213, 40309, 40403, 40496, 40590, 40683, 40778, 40872, 40966, 41061, 41158, 41254, 41361, 41474, 41569, 41664, 41770, 41866, 41962, 42059, 42155, 42251, 42346, 42446, 42542, 42640, 42745, 42863, 42962, 43062, 43160, 43260, 43371, 43490, 43589, 43687, 43795, 43897, 43995, 44103, 44202, 44303, 44402, 44554, 44654, 44777, 44878, 44976, 45079, 45181, 45280, 45391, 45493, 45593, 45694, 45805, 45908, 46010, 46114, 46214, 46315, 46416, 46517, 46617, 46720, 46822, 46923, 47026, 47128, 47230, 47340, 47445, 47548, 47650, 47784, 47894, 47998, 48100, 48206, 48309, 48411, 48515, 48618, 48723, 48828, 48933, 49045, 49153, 49258, 49375, 49486, 49593, 49698, 49804, 49918, 50025, 50132, 50238, 50345, 50452, 50560, 50666, 50772, 50879, 50987, 51095, 51204, 51318, 51437, 51548, 51656, 51765, 51873, 51990, 52098, 52208, 52316, 52423, 52532, 52642, 52750, 52864, 52974, 53107, 53216, 53328, 53451, 53562, 53672, 53782, 53894, 54014, 54126, 54236, 54347, 54457, 54569, 54682, 54793, 54914, 55029, 55144, 55255, 55370, 55508, 55622, 55735, 55846, 55959, 56082, 56197, 56313, 56428, 56546, 56660, 56776, 56892, 57005, 57120, 57240, 57355, 57487, 57601, 57717, 57833, 57948, 58074, 58196, 58313, 58429, 58546, 58663, 58789, 58906, 59025, 59141, 59258, 59380, 59506, 59624, 59740, 59880, 59997, 60123, 60247, 60363, 60480, 60600, 60730, 60849, 60971, 61090, 61212, 61330, 61479, 61597, 61719, 61840, 61961, 62084, 62213, 62335, 62456, 62576, 62695, 62813, 62935, 63056, 63178, 63300, 63419, 63553, 63675, 63797, 63919, 64042, 64170, 64298, 64418, 64561, 64683, 64803, 64925, 65048, 65169, 65289, 65410, 65539, 65664, 65786, 65909, 66033, 66158, 66294, 66418, 66540, 66663, 66786, 66907, 67039, 67168, 67293, 67425, 67555, 67681, 67807, 67933, 68064, 68193, 68326, 68451, 68574, 68699, 68829, 68957, 69086, 69212, 69339, 69481, 69679, 69820, 69951, 70087, 70217, 70357, 70486, 70617, 70745, 70874, 71007, 71133, 71263, 71394, 71525, 71668, 71798, 71929, 72061, 72190, 72328, 72463, 72595, 72729, 72872, 73004, 73134, 73266, 73400, 73530, 73674, 73811, 73951, 74144, 74303, 74455, 74603, 74749, 74886, 75023, 75159, 75291, 75425, 75556, 75715, 75852, 76015, 76170, 76308, 76461, 76600, 76733, 76868, 77001, 77136, 77272, 77407, 77542],
+        "completed_late": 134,
+        "deadline_misses_lower_bound": 9423,
+        "oldest_pending_ms": 77553,
+        "original_pending": 9423,
+        "p95_missed": true,
+        "population": 10000,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 49623040,
+          "longest_gap_us": 23594,
+          "native_peak_bytes": 94347264,
+          "period_ms": 20,
+          "sampled_peak_bytes": 70705152,
+          "samples": 2965
+        },
+        "replenished": 577,
+        "seconds": 60.050719861
+      },
+      {
+        "run": 4,
+        "started_utc": "2027-01-01T22:17:35+00:00",
+        "host_idle_before_pct": 72,
+        "host_idle_during_group_pct": 74.28,
+        "whole_group_seconds": 82.1698,
+        "worker_group": {
+          "peak_bytes": 81248256,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 29694958,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 762171392,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 47343541,
+          "cpu_throttled_us": 0
+        },
+        "completed": 551,
+        "completed_lag_ms": [17636, 17709, 17781, 17854, 17932, 17999, 18066, 18131, 18197, 18263, 18331, 18397, 18465, 18532, 18599, 18688, 18754, 18822, 18889, 18956, 19023, 19091, 19158, 19227, 19296, 19376, 19450, 19519, 19590, 19660, 19730, 19806, 19897, 19976, 20057, 20148, 20253, 20343, 20428, 20509, 20590, 20671, 20754, 20833, 20916, 20996, 21088, 21171, 21270, 21353, 21445, 21529, 21610, 21692, 21775, 21858, 21959, 22042, 22125, 22209, 22292, 22374, 22456, 22537, 22619, 22701, 22785, 22868, 22950, 23033, 23117, 23199, 23283, 23367, 23460, 23548, 23633, 23720, 23804, 23887, 23985, 24072, 24158, 24243, 24330, 24420, 24505, 24591, 24691, 24776, 24863, 24949, 25037, 25122, 25208, 25294, 25383, 25478, 25564, 25657, 25745, 25833, 25925, 26019, 26107, 26193, 26273, 26355, 26439, 26520, 26602, 26682, 26762, 26846, 26926, 27009, 27089, 27169, 27249, 27333, 27414, 27507, 27591, 27672, 27757, 27840, 27924, 28020, 28104, 28187, 28275, 28361, 28446, 28530, 28615, 28703, 28790, 28875, 28959, 29042, 29125, 29209, 29346, 29430, 29522, 29610, 29695, 29778, 29862, 29954, 30046, 30131, 30216, 30303, 30388, 30474, 30558, 30650, 30735, 30820, 30904, 30990, 31074, 31161, 31248, 31347, 31433, 31519, 31618, 31704, 31790, 31878, 31973, 32065, 32152, 32241, 32329, 32419, 32513, 32604, 32694, 32787, 32876, 32965, 33054, 33146, 33239, 33331, 33422, 33516, 33617, 33718, 33814, 33910, 34014, 34108, 34203, 34301, 34390, 34488, 34579, 34670, 34762, 34853, 34945, 35037, 35129, 35219, 35310, 35402, 35499, 35593, 35698, 35791, 35885, 35989, 36109, 36204, 36301, 36395, 36487, 36601, 36695, 36791, 36886, 36980, 37073, 37168, 37265, 37360, 37453, 37548, 37644, 37749, 37850, 37945, 38050, 38146, 38253, 38355, 38452, 38552, 38656, 38759, 38858, 38953, 39045, 39136, 39227, 39319, 39412, 39506, 39600, 39704, 39801, 39895, 39987, 40093, 40186, 40280, 40376, 40468, 40562, 40656, 40749, 40843, 40938, 41032, 41126, 41222, 41315, 41410, 41505, 41615, 41711, 41819, 41914, 42010, 42116, 42213, 42311, 42409, 42507, 42604, 42702, 42802, 42900, 42997, 43096, 43194, 43292, 43393, 43491, 43592, 43690, 43802, 43904, 44003, 44114, 44225, 44329, 44429, 44529, 44684, 44785, 44885, 44989, 45099, 45202, 45305, 45523, 46007, 46197, 46326, 46441, 46559, 46674, 46790, 46907, 47025, 47148, 47268, 47380, 47495, 47641, 47756, 47878, 48007, 48131, 48258, 48373, 48497, 48616, 48729, 48843, 48957, 49070, 49184, 49302, 49415, 49529, 49643, 49757, 49873, 49996, 50112, 50237, 50358, 50475, 50592, 50705, 50820, 50939, 51056, 51174, 51291, 51407, 51525, 51642, 51761, 51880, 52007, 52124, 52252, 52371, 52491, 52610, 52730, 52851, 52970, 53088, 53208, 53358, 53484, 53608, 53734, 53856, 53983, 54106, 54238, 54373, 54497, 54626, 54743, 54861, 54984, 55103, 55223, 55343, 55462, 55583, 55704, 55826, 55950, 56079, 56206, 56331, 56453, 56575, 56703, 56825, 56950, 57071, 57194, 57317, 57439, 57560, 57686, 57810, 57936, 58066, 58203, 58329, 58451, 58576, 58703, 58856, 59000, 59139, 59276, 59419, 59567, 59694, 59821, 59956, 60102, 60239, 60369, 60495, 60621, 60747, 60878, 61005, 61129, 61258, 61383, 61511, 61637, 61764, 61892, 62019, 62158, 62294, 62422, 62548, 62675, 62803, 62930, 63058, 63194, 63329, 63458, 63586, 63714, 63840, 63969, 64107, 64251, 64384, 64512, 64641, 64771, 64900, 65028, 65158, 65298, 65429, 65564, 65695, 65830, 66009, 66154, 66302, 66433, 66573, 66706, 66838, 66969, 67121, 67252, 67382, 67512, 67643, 67774, 67907, 68036, 68179, 68320, 68458, 68594, 68733, 68868, 69003, 69142, 69277, 69413, 69551, 69686, 69823, 69999, 70168, 70339, 70488, 70632, 70769, 70904, 71039, 71174, 71349, 71486, 71624, 71758, 71899, 72035, 72172, 72326, 72467, 72605, 72745, 72884, 73022, 73159, 73299, 73445, 73587, 73725, 73864, 74001, 74141, 74294, 74449, 74589, 74728, 74872, 75012, 75151, 75295, 75434, 75574, 75713, 75854, 76052, 76246, 76426, 76575, 76715, 76856, 76996, 77138, 77280, 77422],
+        "completed_late": 126,
+        "deadline_misses_lower_bound": 9449,
+        "oldest_pending_ms": 77437,
+        "original_pending": 9449,
+        "p95_missed": true,
+        "population": 10000,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 49623040,
+          "longest_gap_us": 120526,
+          "native_peak_bytes": 94216192,
+          "period_ms": 20,
+          "sampled_peak_bytes": 71639040,
+          "samples": 2966
+        },
+        "replenished": 551,
+        "seconds": 60.137244902
+      },
+      {
+        "run": 5,
+        "started_utc": "2027-01-01T22:20:06+00:00",
+        "host_idle_before_pct": 72,
+        "host_idle_during_group_pct": 65.99,
+        "whole_group_seconds": 81.9847,
+        "worker_group": {
+          "peak_bytes": 79724544,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 29616277,
+          "cpu_throttled_us": 0
+        },
+        "postgres_group": {
+          "peak_bytes": 754741248,
+          "events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "cpu_us": 47254457,
+          "cpu_throttled_us": 0
+        },
+        "completed": 574,
+        "completed_lag_ms": [17594, 17669, 17740, 17812, 17903, 17987, 18057, 18122, 18188, 18254, 18319, 18388, 18474, 18541, 18608, 18675, 18742, 18810, 18878, 18945, 19013, 19084, 19171, 19239, 19308, 19377, 19451, 19521, 19592, 19660, 19745, 19833, 19923, 20013, 20117, 20196, 20270, 20344, 20420, 20493, 20564, 20635, 20706, 20778, 20850, 20922, 20993, 21064, 21148, 21220, 21292, 21364, 21439, 21510, 21583, 21657, 21729, 21804, 21880, 21953, 22032, 22111, 22187, 22260, 22337, 22412, 22486, 22563, 22639, 22714, 22791, 22867, 22943, 23019, 23095, 23194, 23275, 23357, 23437, 23520, 23601, 23682, 23774, 23865, 23948, 24030, 24122, 24206, 24288, 24369, 24454, 24548, 24633, 24717, 24800, 24885, 24972, 25056, 25183, 25294, 25376, 25458, 25536, 25616, 25694, 25773, 25852, 25931, 26011, 26096, 26182, 26262, 26341, 26422, 26502, 26582, 26662, 26763, 26883, 26976, 27065, 27149, 27248, 27332, 27413, 27495, 27584, 27677, 27763, 27846, 27928, 28014, 28098, 28202, 28306, 28401, 28493, 28581, 28670, 28759, 28848, 28942, 29072, 29162, 29262, 29352, 29445, 29536, 29624, 29714, 29803, 29905, 29995, 30086, 30184, 30275, 30364, 30450, 30536, 30624, 30709, 30795, 30880, 30966, 31052, 31149, 31245, 31344, 31458, 31562, 31661, 31760, 31858, 31956, 32050, 32149, 32273, 32366, 32458, 32550, 32641, 32733, 32836, 32926, 33032, 33139, 33243, 33340, 33433, 33533, 33627, 33717, 33812, 33904, 33998, 34091, 34182, 34281, 34372, 34474, 34566, 34659, 34752, 34844, 34936, 35028, 35119, 35219, 35332, 35436, 35529, 35622, 35713, 35821, 35916, 36013, 36108, 36201, 36302, 36397, 36490, 36584, 36680, 36775, 36869, 36964, 37058, 37152, 37247, 37352, 37450, 37547, 37647, 37748, 37847, 37947, 38044, 38145, 38247, 38366, 38473, 38573, 38684, 38789, 38891, 38988, 39081, 39174, 39277, 39384, 39476, 39571, 39664, 39758, 39850, 39942, 40037, 40132, 40228, 40330, 40426, 40520, 40616, 40712, 40808, 40902, 41000, 41094, 41189, 41283, 41389, 41485, 41582, 41689, 41791, 41893, 41990, 42088, 42186, 42282, 42386, 42486, 42584, 42680, 42779, 42894, 42993, 43090, 43187, 43286, 43394, 43494, 43594, 43693, 43794, 43894, 43992, 44090, 44186, 44293, 44433, 44538, 44640, 44741, 44840, 44943, 45049, 45151, 45259, 45369, 45473, 45574, 45675, 45777, 45879, 45982, 46084, 46185, 46286, 46390, 46499, 46601, 46706, 46808, 46910, 47015, 47116, 47218, 47321, 47437, 47570, 47679, 47793, 47896, 48001, 48105, 48212, 48320, 48424, 48538, 48642, 48749, 48856, 48960, 49063, 49169, 49274, 49406, 49516, 49624, 49731, 49836, 49941, 50045, 50154, 50269, 50374, 50480, 50597, 50705, 50814, 50919, 51027, 51137, 51247, 51362, 51480, 51589, 51696, 51805, 51912, 52021, 52129, 52238, 52347, 52460, 52584, 52698, 52810, 52921, 53028, 53139, 53248, 53367, 53490, 53604, 53715, 53847, 53958, 54067, 54178, 54286, 54395, 54505, 54625, 54737, 54850, 54965, 55074, 55193, 55310, 55423, 55550, 55663, 55776, 55890, 56003, 56116, 56227, 56341, 56454, 56570, 56703, 56815, 56929, 57044, 57159, 57303, 57421, 57546, 57667, 57784, 57899, 58015, 58132, 58254, 58371, 58485, 58600, 58725, 58842, 58956, 59071, 59189, 59306, 59422, 59551, 59704, 59834, 59957, 60073, 60195, 60312, 60429, 60550, 60669, 60801, 60922, 61041, 61165, 61284, 61401, 61527, 61647, 61766, 61885, 62004, 62123, 62241, 62360, 62481, 62599, 62720, 62847, 62967, 63088, 63211, 63331, 63455, 63586, 63713, 63835, 63961, 64086, 64209, 64331, 64452, 64573, 64695, 64839, 64962, 65085, 65207, 65330, 65453, 65585, 65723, 65845, 65968, 66094, 66216, 66340, 66464, 66587, 66712, 66843, 66974, 67097, 67223, 67361, 67486, 67625, 67751, 67878, 68006, 68135, 68262, 68394, 68523, 68655, 68780, 68919, 69046, 69170, 69298, 69425, 69550, 69688, 69819, 69947, 70073, 70203, 70340, 70470, 70597, 70731, 70860, 71019, 71154, 71283, 71412, 71546, 71717, 71862, 72006, 72138, 72268, 72399, 72529, 72660, 72791, 72937, 73074, 73210, 73342, 73473, 73602, 73744, 73876, 74007, 74140, 74270, 74407, 74541, 74673, 74806, 74940, 75083, 75216, 75349, 75483, 75616, 75759, 75891, 76029, 76167, 76324, 76456, 76591, 76723, 76858, 76994, 77145, 77278],
+        "completed_late": 134,
+        "deadline_misses_lower_bound": 9426,
+        "oldest_pending_ms": 77290,
+        "original_pending": 9426,
+        "p95_missed": true,
+        "population": 10000,
+        "process_memory": {
+          "child_native_peak_bytes": 0,
+          "first_rss_bytes": 49627136,
+          "longest_gap_us": 22686,
+          "native_peak_bytes": 94482432,
+          "period_ms": 20,
+          "sampled_peak_bytes": 70733824,
+          "samples": 2964
+        },
+        "replenished": 574,
+        "seconds": 60.040111111
+      }
+    ]
+  }
+}

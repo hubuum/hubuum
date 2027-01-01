@@ -324,6 +324,15 @@ Run this once for warm-up and five more times on an isolated instance.
 source .env && ./run_tests.sh warm_worker_backlog_throughput -- --ignored --test-threads=1 --nocapture
 ```
 
+### Optimized Linux worker
+
+The [January 2027 release-profile runs](warm_archive_movement.md) on
+PostgreSQL 18.6 moved 32 versions at a median 5.116 MiB/s. The largest
+one-version claim generated 8.02 MiB of WAL. Both P5 limits held for this
+shape. P6 failed in every 10,000-version refill run. Even the best run had
+9,423 initial versions still pending after an additional minute. The shared
+profile and recovery under load remain unqualified.
+
 ## Performance targets
 
 Use five fresh runs after declared warm-up; report all samples and median/p95
