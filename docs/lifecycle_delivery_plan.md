@@ -20,13 +20,19 @@ accepts task retention for Project 3. P6 remains unqualified. The performance
 sign-offs for #513 and #515 remain outstanding. [#785](https://github.com/hubuum/hubuum/issues/785)
 tracks further task scaling work.
 
-## Server acceptance review · 31 December 2026
+## Server acceptance review · 1 January 2027
 
 The [project board](https://github.com/orgs/hubuum/projects/3) tracks 18
-server implementation issues. After #504–#512 the next milestone is the
-collection archive prototype in #514. Its [result contract](lifecycle_archive_contract.md)
+server implementation issues. Ten are closed, including the collection
+archive prototype in #514. Its [result contract](lifecycle_archive_contract.md)
 covers exact and as-of reads while hot copies remain available. Client
 implementation and live verification continue under #545.
+
+Three server issues are in progress. Hot expiry (#513) blocks warm movement
+(#515). Durable waits (#516) are needed for timeline search (#519) and
+cold retrieval (#517). Shared API admission (#521) can be qualified
+independently. The five remaining server issues depend on these features
+or their successors.
 
 [#791](https://github.com/hubuum/hubuum/issues/791) coordinates performance
 follow-up with #785. For the server prototype we accept one measured
@@ -151,9 +157,11 @@ status and acceptance evidence:
 - #516: Archive query workers use the [durable wait](task_admission.md#durable-waiting-foundation)
   introduced by #538. Tests use a disconnected provider and exercise wake
   tokens at the storage boundary. Live provider operation remains unqualified.
-- #521: [measurement and acceptance work](performance/api_admission.md) is
-  available independently of those branches. Shared synchronous-request
-  reservations and their recovery guarantees remain to be implemented.
+- #521: [Shared API reservations](api_request_admission.md) and
+  [two-replica recovery checks](performance/api_admission.md) cover
+  disconnects, operator settlement after a crash and restore. H5 still
+  needs evidence for cumulative physical input across retries, concurrent
+  delegated reads and peak memory.
 - #509, #510, #513, #515 and #517–#520: consult the delivery-order table and
   linked issues for prerequisites and remaining work. A landed foundation or
   measurement slice does not establish completion of its full issue.
