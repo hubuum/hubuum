@@ -255,6 +255,11 @@ def _retention_locks(rows):
 
 
 def retention_lock_summary(marks, start_us, end_us):
+    summary, _ = _retention_lock_window(marks, start_us, end_us)
+    return summary
+
+
+def _retention_lock_window(marks, start_us, end_us):
     """Clip holds to [start, end), but time whole operations by commit.
 
     The headline fraction covers serialized writers. Per-operation time
@@ -302,11 +307,12 @@ def retention_lock_summary(marks, start_us, end_us):
                 writer_us += right - left
             if op == "claim":
                 claim_spans.append((max(start_us, acquired + phases["pre_selection"]), right))
+        if op in polls:
+            # A burst can include a start even when the poll commits after the cutoff.
+            polls[op].append((lock, next(row for row in rows if row["phase"] == "selection")))
         if start_us <= commit < end_us:
             if lock["phase"] == "claim_lock":
                 compatible_calls[op] += 1
-            if op in polls:
-                polls[op].append(next(row for row in rows if row["phase"] == "selection"))
             timings[op]["call"].append(acquired - lock["start_us"])
             timings[op]["hold"].append(commit - acquired)
             for name, duration in phases.items():
@@ -324,8 +330,10 @@ def retention_lock_summary(marks, start_us, end_us):
             "phases": {k: _duration_summary(v) for k, v in samples.items()
                        if k not in ("call", "hold") and len(v) == len(samples["hold"])},
         }
-        if op in polls and (work := _scheduler_work(polls[op])) is not None:
-            by_operation[op]["scheduler_work"] = work
+        if op in polls:
+            committed = [poll for _, poll in polls[op] if start_us <= poll["commit_us"] < end_us]
+            if (work := _scheduler_work(committed)) is not None:
+                by_operation[op]["scheduler_work"] = work
     union = _union_us(chain.from_iterable(holds.values()))
     claims = _union_us(claim_spans)
     completions = _union_us(holds["completion"])
@@ -339,7 +347,7 @@ def retention_lock_summary(marks, start_us, end_us):
                 "claim_completion_overlap_fraction": round(overlap / window, 4),
                 "compatible_claim_hold_us": sum(compatible_us.values()),
                 "compatible_claim_calls": sum(compatible_calls.values()),
-            }}
+            }}, chain.from_iterable(polls.values())
 
 
 def _first_locks(rows):
@@ -828,6 +836,78 @@ def _shared_worker_queue(intervals, start, end):
             "ready_to_success": _duration_summary([t - r for r, _, t in cohort])}
 
 
+def _shared_poll_clocks(marks, intervals):
+    if not marks or not any("worker_slot" in row for row in marks):
+        return None  # Legacy probe.
+    for row in marks:
+        slot = row.get("worker_slot")
+        if row["phase"] == "selection":
+            require(type(slot) is int and slot > 0, "Missing or invalid worker slot")
+        else:
+            require(slot is None, "Unexpected worker slot outside selection")
+    if not intervals:
+        return None
+    return sorted(r for r, _, _ in intervals), sorted(c for _, c, _ in intervals)
+
+
+_BURST_GAP_US = 10_000
+
+
+def _ready_bursts(ready):
+    # Group before clipping so a boundary never splits a burst into small ones.
+    first = 0
+    for i in range(1, len(ready) + 1):
+        if i == len(ready) or ready[i] - ready[i - 1] > _BURST_GAP_US:
+            yield ready[first], ready[i - 1] + _BURST_GAP_US, i - first
+            first = i
+
+
+def _worker_poll_summary(attempts, ready, leased, start, end):
+    """Count starts in complete bursts and whole empty polls by commit.
+
+    The committed queue includes carry-in and work another worker may be
+    claiming. Its depth does not establish what the scheduler could select.
+    """
+    def has_ready(at):
+        return bisect_right(ready, at) > bisect_right(leased, at)
+
+    empty = {key: {"count": 0, "hold_us": 0, "pre_selection_us": 0}
+             for key in ("already_empty", "drained_before_selection", "ready_at_selection")}
+    starts = []
+    for lock, poll in attempts:
+        began, selected = lock["start_us"], poll["start_us"]
+        starts.append((began, poll["worker_slot"], poll["task"] is None))
+        if poll["task"] is not None or not start <= poll["commit_us"] < end:
+            continue
+        if has_ready(selected):
+            kind = "ready_at_selection"
+        elif has_ready(began):
+            kind = "drained_before_selection"
+        else:
+            kind = "already_empty"
+        empty[kind]["count"] += 1
+        empty[kind]["hold_us"] += poll["commit_us"] - lock["end_us"]
+        empty[kind]["pre_selection_us"] += selected - lock["end_us"]
+
+    starts.sort()
+    bursts = {key: {"bursts": 0, "ready": 0, "attempts": 0, "empty_attempts": 0,
+                    "distinct_slots_total": 0, "max_slots": 0}
+              for key in ("one_or_two", "three_or_more")}
+    for first, stop, count in _ready_bursts(ready):
+        if first < start or stop > end:
+            continue
+        group = starts[bisect_left(starts, (first,)):bisect_left(starts, (stop,))]
+        slots = len({slot for _, slot, _ in group})
+        bucket = bursts["one_or_two" if count <= 2 else "three_or_more"]
+        bucket["bursts"] += 1
+        bucket["ready"] += count
+        bucket["attempts"] += len(group)
+        bucket["empty_attempts"] += sum(idle for _, _, idle in group)
+        bucket["distinct_slots_total"] += slots
+        bucket["max_slots"] = max(bucket["max_slots"], slots)
+    return {"burst_gap_us": _BURST_GAP_US, "ready_bursts": bursts, "empty_by_queue": empty}
+
+
 def shared_waves(root):
     """Analyze an isolated run-N directory with aligned database, producer and observer clocks.
 
@@ -865,6 +945,7 @@ def shared_waves(root):
     points.append((cuts[-1], 0))
     marks = _shared_marks(root, len(lifetimes), cleanup["completed"])
     worker_times = _shared_worker_times(marks, len(lifetimes)) if marks and cleanup["completed"] else None
+    poll_clocks = _shared_poll_clocks(marks, worker_times)
     windows = {}
     for a, b in ((0, 1), (1, 2), (2, 3), (1, 3), (0, 3)):
         start, end = cuts[a], cuts[b]
@@ -899,11 +980,14 @@ def shared_waves(root):
             window["worker_queue"] = _shared_worker_queue(worker_times, start * 1000, end * 1000)
         if marks is not None:
             try:
-                window["retention_lock"] = retention_lock_summary(marks, start * 1000, end * 1000)
+                window["retention_lock"], attempts = _retention_lock_window(marks, start * 1000, end * 1000)
             except _ReversedLockClock as error:
                 # Refuse the entire affected window. Preserve independent
                 # windows, observer counts and drain verification.
                 window["retention_lock"] = {"unavailable": str(error)}
+            else:
+                if poll_clocks:
+                    window["worker_polls"] = _worker_poll_summary(attempts, *poll_clocks, start * 1000, end * 1000)
     # The production observer includes deadlines exactly on the steady cutoff.
     return {"format_version": 1, "origins": initial["origins"], "initial": target, "admitted": len(lifetimes),
             "refill_retries_503": retries, "full_drain": cleanup["completed"],

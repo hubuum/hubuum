@@ -150,12 +150,10 @@ polled an empty queue more often and waited longer to commit.
 
 Empty polls take compatible locks and can overlap each other and
 writers. These times do not establish how much work a faster empty
-poll would save. The next test should count how many workers wake
-for each newly ready group, especially when one or two tasks become
-ready. Compare fewer redundant polls with the current wakeups while
-keeping the periodic recovery scan, lease checks and execution fences.
-Measure ready-to-lease delay as well as throughput so a quieter worker
-cannot hide a missed wakeup.
+poll would save. The [worker wakeup experiment](task_poll_wakeups.md)
+counts the slots that tried to claim work when one or two tasks
+became ready. It compares the effect of spacing out repeated attempts
+on throughput and the time each task waited for a lease.
 
 ## How the pause works
 

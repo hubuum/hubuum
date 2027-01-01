@@ -7,6 +7,9 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Worker wakeups during refill](task_poll_wakeups.md) counts how many
+  worker slots try to claim newly ready tasks and measures the cost of
+  empty polls at one to eight Hubuum processes.
 - [Coordinating worker sweeps](task_sweep_coordination.md) measures how
   sharing the pause between cleanup passes affects throughput, queue
   time and expiry lag at one to eight Hubuum processes.
@@ -147,6 +150,29 @@ they finished after the cutoff. These distributions use PostgreSQL
 commit times in microseconds. An empty cohort has no latency estimate.
 Older runs without readiness marks and runs with repeated leases or
 mixed outcomes omit the queue breakdown.
+
+With a complete queue trace and valid lock clocks, newer captures also
+report `worker_polls`. The probe assigns each execution slot a number
+within the capture. These numbers distinguish slots in the same process.
+They cannot identify a process or track a slot across deployments.
+
+- `ready_bursts` groups consecutive ready commits up to 10 ms apart.
+  Count each attempt by the start of its first claim lock call, from the
+  first ready commit until just before 10 ms after the last. Only groups
+  entirely inside the window count. Divide `distinct_slots_total` by
+  `bursts` for the average number of slots that tried to claim work per
+  group. A slot can contribute once per group, even if it polls twice.
+- `empty_by_queue` counts empty attempts by commit. The queue was empty
+  at both lock request and scheduler entry (`already_empty`), emptied
+  between the two (`drained_before_selection`), or still had unleased
+  work at scheduler entry (`ready_at_selection`). A task counts as ready
+  from its ready commit up to its lease commit. A competing claim may
+  already be in progress. These counts cannot establish whether the
+  scheduler had eligible work or which event woke a slot.
+- `hold_us` sums each empty poll from lock acquisition to commit.
+  `pre_selection_us` covers the part before the scheduler call. These
+  durations can overlap across slots and include time outside the
+  window for attempts already in progress at its start.
 
 The top-level `observed_hold_us` and `hold_fraction` count serialized
 writers, including older builds' exclusive claims. A compatible claim

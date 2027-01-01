@@ -11,7 +11,8 @@ CREATE UNLOGGED TABLE task_probe.marks (
     capacity_wait_us bigint,
     kind text,
     task_entries bigint,
-    task_blocks bigint
+    task_blocks bigint,
+    worker_identity uuid
 );
 
 CREATE FUNCTION task_probe.transition() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -114,10 +115,10 @@ BEGIN
     t := clock_timestamp();
     chosen := task_probe.hubuum_schedule_task(worker, supported, lease_ms);
     finished := clock_timestamp();
-    INSERT INTO task_probe.marks (phase, task, started, ended, capacity_wait_us, task_entries, task_blocks)
+    INSERT INTO task_probe.marks (phase, task, started, ended, capacity_wait_us, task_entries, task_blocks, worker_identity)
     SELECT 'selection', chosen, t, finished,
         (SELECT last_lock_wait_us FROM hubuum_control.task_workers WHERE worker_identity = worker),
-        entries-initial.entries, blocks-initial.blocks FROM task_probe.scheduler_work;
+        entries-initial.entries, blocks-initial.blocks, worker FROM task_probe.scheduler_work;
     RETURN chosen;
 END $$;
 
@@ -140,6 +141,10 @@ CREATE VIEW task_probe.timeline AS
         (extract(epoch FROM started) * 1000000)::bigint AS start_us,
         (extract(epoch FROM ended) * 1000000)::bigint AS end_us,
         (extract(epoch FROM pg_xact_commit_timestamp(xmin)) * 1000000)::bigint AS commit_us,
-        capacity_wait_us, task_entries, task_blocks
+        capacity_wait_us, task_entries, task_blocks,
+        -- Name slots only within this capture. Keep the actual worker IDs in the probe.
+        CASE WHEN worker_identity IS NOT NULL THEN
+            dense_rank() OVER (ORDER BY worker_identity NULLS LAST)
+        END AS worker_slot
     FROM task_probe.marks;
 COMMIT;

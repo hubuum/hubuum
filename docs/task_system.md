@@ -224,9 +224,21 @@ It starts a fixed number of background worker loops once per process.
 
 Queued task transactions send a PostgreSQL notification on commit. Worker
 processes listen for those notifications, while same-process submission paths
-also call `kick_task_worker` for an immediate local wakeup. The configured poll
-interval is a safety net for listener reconnects and work inserted by an older
-server version.
+also call `kick_task_worker` to wake a local slot. After finishing work, a slot
+immediately tries another claim. The first notification after an ordinary
+empty poll also wakes the slot immediately.
+
+When a notification wakes a slot and it finds no work, the slot picks a
+delay of 25 to 75 ms before it acts on another notification. The delay
+starts when the empty attempt finishes. A single notification during that
+time is enough to trigger a retry. Further notifications cannot extend
+the delay. Other slots can still wake independently.
+
+The configured poll interval can trigger an earlier attempt. It also covers
+listener reconnects and work inserted by an older server version. Shutdown
+and runtime settings changes interrupt the wait. The
+[worker wakeup measurements](performance/task_poll_wakeups.md) show how
+this affects queue latency and throughput.
 
 ### Worker count and polling
 

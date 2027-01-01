@@ -655,10 +655,76 @@ class SharedWaveTests(unittest.TestCase):
     def test_retention_trace_uses_microseconds_at_shared_wave_boundaries(self):
         write_json(self.root / "marks.json", self.traced_marks())
         windows = self.report()["windows"]
+        self.assertNotIn("worker_polls", windows["120-240"])
         self.assertEqual(windows["0-120"]["retention_lock"]["by_operation"]["completion"]["observed_hold_us"], 80)
         later = windows["120-240"]["retention_lock"]["by_operation"]["completion"]
         self.assertEqual(later["observed_hold_us"], 400)
         self.assertEqual(later["hold"]["count"], 6)
+
+    def poll_marks(self, empty_starts=()):
+        rows = []
+        for task, offset in enumerate((0, 10_000, 30_000, 31_000, 32_000, 119_995_000), 1):
+            ready = 120_000_000 + offset
+            done = ready + 400
+            rows.extend(marks(task, ready - 50, ready, ready + 200, done))
+            rows.append(dict(rows[-1], phase="lock", start_us=done - 100, end_us=done - 80))
+        for row in rows:
+            row["worker_slot"] = max(2, row["task"]) if row["phase"] == "selection" else None
+        for offset, slot, wait in empty_starts:
+            at = 120_000_000 + offset
+            lock = dict(phase="claim_lock", xid=f"idle-{at}", start_us=at, end_us=at + wait, commit_us=at + 20)
+            rows.extend([lock, dict(lock, phase="selection", start_us=at + 10, end_us=at + 15,
+                                    task=None, worker_slot=slot)])
+        return rows
+
+    def test_counts_unique_slots_by_first_lock_start_in_complete_half_open_bursts(self):
+        # First two ready commits exactly 10 ms apart form one burst. Its
+        # last poll commits outside it, and the final burst crosses a wave cut.
+        rows = self.poll_marks([(0, 1, 1), (19_999, 1, 1), (20_000, 6, 1)])
+        first_lock = next(row for row in rows if row["start_us"] == 120_019_999)
+        rows.append(dict(first_lock, start_us=120_020_001, end_us=120_020_002))
+        write_json(self.root / "marks.json", rows[::-1])
+        windows = self.report()["windows"]
+        polls = windows["120-240"]["worker_polls"]
+        self.assertEqual(polls["burst_gap_us"], 10_000)
+        self.assertEqual(polls["ready_bursts"], {
+            "one_or_two": {"bursts": 1, "ready": 2, "attempts": 4, "empty_attempts": 2,
+                           "distinct_slots_total": 2, "max_slots": 2},
+            "three_or_more": {"bursts": 1, "ready": 3, "attempts": 3, "empty_attempts": 0,
+                              "distinct_slots_total": 3, "max_slots": 3}})
+        self.assertEqual(windows["240-360"]["worker_polls"]["ready_bursts"]["one_or_two"]["bursts"], 0)
+        both = windows["120-360"]["worker_polls"]["ready_bursts"]["one_or_two"]
+        self.assertEqual((both["bursts"], both["distinct_slots_total"], both["max_slots"]), (2, 3, 2))
+
+    def test_empty_polls_use_committed_depth_at_lock_start_and_scheduler_entry(self):
+        # At +200 us the only ready task's lease commits. The last poll
+        # commits exactly at the wave boundary and belongs to the next wave.
+        rows = self.poll_marks([(40, 1, 3), (195, 1, 5), (290, 1, 1), (119_999_980, 1, 1)])
+        write_json(self.root / "marks.json", rows)
+        windows = self.report()["windows"]
+        one = {"count": 1, "hold_us": 19, "pre_selection_us": 9}
+        self.assertEqual(windows["120-240"]["worker_polls"]["empty_by_queue"], {
+            "already_empty": one,
+            "drained_before_selection": {"count": 1, "hold_us": 15, "pre_selection_us": 5},
+            "ready_at_selection": {"count": 1, "hold_us": 17, "pre_selection_us": 7}})
+        self.assertEqual(windows["240-360"]["worker_polls"]["empty_by_queue"]["already_empty"], one)
+
+    def test_rejects_partial_invalid_and_misplaced_worker_slots(self):
+        for slot in (None, False, True, -1, 0, "1", 1.5, "missing"):
+            with self.subTest(slot=slot):
+                rows = self.poll_marks([(40, 1, 1)])
+                if slot == "missing":
+                    del rows[-1]["worker_slot"]
+                else:
+                    rows[-1]["worker_slot"] = slot
+                write_json(self.root / "marks.json", rows)
+                with self.assertRaisesRegex(ValueError, "worker slot"):
+                    self.report()
+        rows = self.poll_marks()
+        rows[0]["worker_slot"] = 1
+        write_json(self.root / "marks.json", rows)
+        with self.assertRaisesRegex(ValueError, "worker slot outside selection"):
+            self.report()
 
     def test_queue_depth_includes_prior_arrivals_but_latency_follows_new_work_through_drain(self):
         rows = []
@@ -711,11 +777,16 @@ class SharedWaveTests(unittest.TestCase):
 
     def test_reversed_exclusive_clock_invalidates_only_intersecting_windows(self):
         rows = self.traced_marks()
+        for row in rows:
+            if row["phase"] == "selection":
+                row["worker_slot"] = 1
         rows.append(dict(phase="lock", xid="early", start_us=25, end_us=20, commit_us=30))
         write_json(self.root / "marks.json", rows)
         windows = self.report()["windows"]
         for name in ("0-120", "0-360"):
             self.assertEqual(set(windows[name]["retention_lock"]), {"unavailable"})
+            self.assertNotIn("worker_polls", windows[name])
+        self.assertIn("worker_polls", windows["120-360"])
         claims = windows["120-360"]["retention_lock"]["by_operation"]["claim"]
         self.assertEqual(claims["hold"]["count"], 5)
 

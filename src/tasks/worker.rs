@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use actix_rt::time::{Instant as TokioInstant, sleep, sleep_until};
 use chrono::Utc;
-use tokio::sync::{Notify, oneshot};
+use rand::random_range;
+use tokio::sync::{Notify, oneshot, watch};
 use tracing::{Instrument, error, field, info, info_span, warn};
 
 use crate::backups::{BackupSettings, execute_backup_task};
@@ -127,12 +128,46 @@ pub(super) fn background_worker_action(result: &Result<bool, ApiError>) -> Worke
     }
 }
 
-async fn wait_for_task_worker_wakeup(poll_interval: Duration, shutdown: &ShutdownSignal) -> bool {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WorkerWake {
+    Poll,
+    Notification,
+}
+
+impl WorkerWake {
+    // Each process hears the same commit. Only space retries when a
+    // notification already woke this slot and the poll found no work.
+    // Stagger those retries so peers do not all re-enter capacity together.
+    fn retry_delay(self, result: &Result<bool, ApiError>) -> Duration {
+        match (self, result) {
+            (Self::Notification, Ok(false)) => Duration::from_millis(random_range(25..=75)),
+            _ => Duration::ZERO,
+        }
+    }
+}
+
+async fn wait_for_task_worker_wakeup(
+    notifications: &Notify,
+    changes: &mut watch::Receiver<()>,
+    shutdown: &ShutdownSignal,
+    poll_interval: Duration,
+    retry_delay: Duration,
+) -> Option<WorkerWake> {
+    let earliest = TokioInstant::now() + retry_delay;
     tokio::select! {
         biased;
-        _ = shutdown.requested() => false,
-        _ = sleep(poll_interval) => true,
-        _ = get_task_worker_notify().notified() => true,
+        _ = shutdown.requested() => None,
+        Ok(()) = changes.changed() => Some(WorkerWake::Poll),
+        _ = sleep(poll_interval) => Some(WorkerWake::Poll),
+        _ = async {
+            // Register immediately so separate notifications can wake separate
+            // local slots. A single wake guarantees a retry, even if the queue
+            // then goes quiet. More notifications cannot extend the deadline.
+            notifications.notified().await;
+            if TokioInstant::now() < earliest {
+                sleep_until(earliest).await;
+            }
+        } => Some(WorkerWake::Notification),
     }
 }
 
@@ -144,6 +179,7 @@ async fn task_worker_loop(
 ) {
     let worker = TaskWorkerId::generate();
     let mut changes = context.backend().subscribe_runtime_settings();
+    let mut wake = WorkerWake::Poll;
     loop {
         if shutdown.is_requested() {
             break;
@@ -162,18 +198,23 @@ async fn task_worker_loop(
             break;
         }
         match background_worker_action(&result) {
-            WorkerLoopAction::Continue => continue,
+            WorkerLoopAction::Continue => wake = WorkerWake::Poll,
             WorkerLoopAction::Sleep => {
                 let poll_interval = crate::config::runtime::for_storage(context.backend())
                     .map(|config| Duration::from_millis(config.task_poll_interval_ms))
                     .unwrap_or(poll_interval);
-                let keep_running = tokio::select! {
-                    result = wait_for_task_worker_wakeup(poll_interval, &shutdown) => result,
-                    _ = changes.changed() => true,
-                };
-                if !keep_running {
+                let Some(next) = wait_for_task_worker_wakeup(
+                    get_task_worker_notify(),
+                    &mut changes,
+                    &shutdown,
+                    poll_interval,
+                    wake.retry_delay(&result),
+                )
+                .await
+                else {
                     break;
-                }
+                };
+                wake = next;
             }
         }
     }
@@ -1177,6 +1218,140 @@ mod worker_future_tests {
             .unwrap()
             .unwrap();
         assert!(!claimed, "the isolated queue is empty");
+    }
+}
+
+#[cfg(test)]
+mod worker_wakeup_tests {
+    use super::{
+        ApiError, Duration, Notify, ShutdownSignal, WorkerWake, wait_for_task_worker_wakeup, watch,
+    };
+    use futures_util::{FutureExt, poll};
+    use rstest::rstest;
+    use std::pin::pin;
+    use tokio::time::timeout;
+
+    const LONG: Duration = Duration::from_secs(30);
+
+    #[rstest]
+    #[case(WorkerWake::Poll, Ok(false), 0..=0)]
+    #[case(WorkerWake::Notification, Ok(true), 0..=0)]
+    #[case(WorkerWake::Notification, Err(ApiError::ServiceUnavailable("error".into())), 0..=0)]
+    #[case(WorkerWake::Notification, Ok(false), 25..=75)]
+    fn only_an_empty_notified_iteration_spaces_retries(
+        #[case] wake: WorkerWake,
+        #[case] result: Result<bool, ApiError>,
+        #[case] delay_ms: std::ops::RangeInclusive<u128>,
+    ) {
+        assert!(delay_ms.contains(&wake.retry_delay(&result).as_millis()));
+    }
+
+    #[tokio::test]
+    async fn a_single_notification_survives_the_retry_delay() {
+        let notify = Notify::new();
+        let (_sender, mut changes) = watch::channel(());
+        let shutdown = ShutdownSignal::new();
+        notify.notify_one();
+        let wait = wait_for_task_worker_wakeup(
+            &notify,
+            &mut changes,
+            &shutdown,
+            LONG,
+            Duration::from_millis(20),
+        );
+        assert_eq!(
+            timeout(Duration::from_secs(2), wait).await.unwrap(),
+            Some(WorkerWake::Notification)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delayed_slot_leaves_the_next_notification_for_a_peer() {
+        let notify = Notify::new();
+        let (sender, mut changes) = watch::channel(());
+        let mut peer = sender.subscribe();
+        let shutdown = ShutdownSignal::new();
+        let mut wait = pin!(wait_for_task_worker_wakeup(
+            &notify,
+            &mut changes,
+            &shutdown,
+            LONG,
+            LONG
+        ));
+        let mut peer_wait = pin!(wait_for_task_worker_wakeup(
+            &notify,
+            &mut peer,
+            &shutdown,
+            LONG,
+            Duration::ZERO,
+        ));
+        assert!(poll!(wait.as_mut()).is_pending());
+        assert!(poll!(peer_wait.as_mut()).is_pending());
+        notify.notify_one();
+        assert!(poll!(wait.as_mut()).is_pending());
+        assert!(poll!(peer_wait.as_mut()).is_pending());
+        notify.notify_one();
+        assert_eq!(
+            peer_wait.now_or_never(),
+            Some(Some(WorkerWake::Notification))
+        );
+    }
+
+    #[rstest]
+    #[case(true, None)]
+    #[case(false, Some(WorkerWake::Poll))]
+    #[tokio::test]
+    async fn control_events_interrupt_a_delayed_retry(
+        #[case] stop: bool,
+        #[case] expected: Option<WorkerWake>,
+    ) {
+        let notify = Notify::new();
+        let (sender, mut changes) = watch::channel(());
+        let shutdown = ShutdownSignal::new();
+        notify.notify_one();
+        let mut wait = pin!(wait_for_task_worker_wakeup(
+            &notify,
+            &mut changes,
+            &shutdown,
+            LONG,
+            LONG
+        ));
+        assert!(poll!(wait.as_mut()).is_pending());
+        if stop {
+            shutdown.request();
+        } else {
+            sender.send_replace(());
+        }
+        assert_eq!(wait.now_or_never(), Some(expected));
+    }
+
+    #[tokio::test]
+    async fn a_short_poll_interval_caps_the_notification_delay() {
+        let notify = Notify::new();
+        let (_sender, mut changes) = watch::channel(());
+        let shutdown = ShutdownSignal::new();
+        notify.notify_one();
+        let wait = wait_for_task_worker_wakeup(
+            &notify,
+            &mut changes,
+            &shutdown,
+            Duration::from_millis(5),
+            LONG,
+        );
+        assert_eq!(
+            timeout(Duration::from_secs(2), wait).await.unwrap(),
+            Some(WorkerWake::Poll)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_closed_settings_channel_and_no_notification_leave_the_slot_asleep() {
+        let notify = Notify::new();
+        let (_, mut changes) = watch::channel(());
+        let shutdown = ShutdownSignal::new();
+        let wait =
+            wait_for_task_worker_wakeup(&notify, &mut changes, &shutdown, LONG, Duration::ZERO);
+        assert!(wait.now_or_never().is_none());
     }
 }
 

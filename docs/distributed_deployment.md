@@ -422,34 +422,40 @@ across the deployment. A single slot is shared. Check `scheduling` in
 mode](task_scheduling.md#worker-availability-and-reservations).
 
 For small imports, start with **four processes at two slots each**.
-The [shared cleanup comparison](performance/task_sweep_coordination.md)
-used two slots per process and four PostgreSQL 18.7 CPUs. Each entry
-is the mean of two runs. The preloaded queue held 5,000 dry-run imports
-of one collection each. During live refill, 32 clients submitted
-replacements as old receipts expired.
+The [worker wakeup comparison](performance/task_poll_wakeups.md)
+used four PostgreSQL 18.7 CPUs throughout. Each entry is the mean
+of two runs. The preloaded queue held 5,000 dry-run imports of one
+collection each. During live refill, 32 clients submitted replacements
+as old receipts expired.
 
 | Hubuum processes | Ordinary slots | Backlog tasks/s | Whole drain tasks/s | Backlog completion p95, ms | Live refill tasks/s |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1 | 45.9 | 45.8 | 3.3 | 32.0 |
-| 2 | 3 | 101.7 | 103.0 | 5.3 | 59.1 |
-| 4 | 7 | 169.3 | 165.0 | 9.5 | 62.3 |
-| 8 | 15 | 178.4 | 169.9 | 46.1 | 52.4 |
+| 1 | 1 | 44.75 | 46.11 | 3.27 | 32.54 |
+| 2 | 3 | 107.65 | 107.41 | 5.06 | 58.93 |
+| 4 | 7 | 175.41 | 170.81 | 9.26 | 66.41 |
+| 8 | 15 | 187.46 | 178.86 | 45.80 | 52.92 |
 
-Going from four to eight processes improved throughput by 5.3% while
-the queue stayed full and 3.0% over the whole drain. Completion p95
-covers the first completion lock request through commit. Workers
-waiting to write the terminal receipt still count as active leases.
-Check completion latency alongside lease counts before adding workers.
-[Earlier worker measurements](performance/task_admission_contention.md#scaling-hubuum-worker-processes)
-show how these gains vary across builds.
+Try eight workers if you consistently have a
+[backlog](performance/task_poll_wakeups.md#scaling-with-a-preloaded-queue)
+and can accept a longer wait for completion. Doubling from four to
+eight processes improved throughput by 6.9% while the queue stayed
+full and 4.7% over the whole drain. Completion p95 covers the first
+completion lock request through commit. Workers waiting to write
+the terminal receipt still occupy leases.
 
-During [live refill](performance/task_sweep_coordination.md#scaling-during-live-refill),
-eight processes had no ready tasks to claim 61% of the time. Two
-processes kept the queue busy but queue wait p95 averaged 48 seconds.
-Measure how quickly clients can make new work ready and how long it
-waits for a lease. Compare the result with a
-[preloaded queue](performance/task_sweep_coordination.md#scaling-with-a-preloaded-queue)
-to isolate worker capacity.
+During [live refill](performance/task_poll_wakeups.md#scaling-during-live-refill),
+eight processes had no ready tasks 56% of the time. Throughput fell
+20% compared with four. Check how quickly submissions become ready
+before increasing the worker count. At two processes, tasks waited
+45 seconds for a lease at p95. Four processes brought that down to
+0.36 seconds.
+
+Workers [space out repeated wakeups](task_system.md#notification-on-submit)
+after an empty attempt. This reduces unnecessary claims but can delay
+a small group arriving on an empty queue. At eight processes the
+p95 wait for those tasks increased from 40 to 50 ms. Compare with
+the [earlier measurements](performance/task_sweep_coordination.md)
+when evaluating a latency budget.
 
 If you need eight processes for availability, try one slot per process.
 Earlier [fixed-slot measurements](performance/task_claim_overlap.md#eight-slots-across-different-numbers-of-processes)

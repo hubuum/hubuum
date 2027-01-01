@@ -763,6 +763,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- A task worker slot that wakes on a notification and finds no work
+  now waits up to 75 ms before acting on another notification. This
+  reduces repeated empty claims across replicas. Workers that finish
+  a task still look for more work immediately (#785).
+
 - Workers sharing a recovery repository now coordinate the short pause
   between task cleanup passes. API submissions and administrator sweeps
   can still proceed during that pause. Applying runtime settings wakes
