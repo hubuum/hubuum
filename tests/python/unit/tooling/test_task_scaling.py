@@ -660,6 +660,34 @@ class SharedWaveTests(unittest.TestCase):
         self.assertEqual(later["observed_hold_us"], 400)
         self.assertEqual(later["hold"]["count"], 6)
 
+    def test_queue_depth_includes_prior_arrivals_but_latency_follows_new_work_through_drain(self):
+        rows = []
+        for task, ready, claimed, finished in (
+                (1, 119, 121, 122), (2, 120, 370, 371), (3, 240, 241, 242),
+                (4, 250, 251, 252), (5, 260, 261, 262), (6, 270, 271, 272)):
+            done = finished * 1_000_000
+            rows.extend(marks(task, ready * 1_000_000 - 50, ready * 1_000_000, claimed * 1_000_000, done))
+            rows.append(dict(rows[-1], phase="lock", start_us=done - 100, end_us=done - 80))
+        write_json(self.root / "marks.json", rows)
+        wave = self.report()["windows"]["120-240"]["worker_queue"]
+        self.assertEqual(wave["backlog"]["mean"], 1.008)
+        self.assertEqual(wave["backlog"]["peak"], 2)
+        self.assertEqual(wave["ready_to_lease"]["count"], 1)
+        self.assertEqual(wave["ready_to_lease"]["p95_us"], 250_000_000)
+        self.assertEqual(wave["lease_to_success"]["p95_us"], 1_000_000)
+        self.assertEqual(wave["ready_to_success"]["p95_us"], 251_000_000)
+
+    def test_older_marks_without_ready_events_do_not_imply_an_empty_queue(self):
+        write_json(self.root / "marks.json", [r for r in self.traced_marks() if r["phase"] != "ready"])
+        self.assertNotIn("worker_queue", self.report()["windows"]["120-360"])
+
+    def test_a_missing_ready_event_cannot_shorten_the_observed_queue(self):
+        rows = self.traced_marks()
+        rows.remove(next(r for r in rows if r["phase"] == "ready"))
+        write_json(self.root / "marks.json", rows)
+        with self.assertRaisesRegex(ValueError, "Incomplete ready-to-completion"):
+            self.report()
+
     def test_shared_wave_allows_compatible_claims_but_requires_terminal_writers(self):
         rows = self.traced_marks()
         claims = {r["xid"] for r in rows if r["phase"] == "selection"}

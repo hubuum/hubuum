@@ -7,6 +7,9 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Decoding task checkpoints](task_checkpoint_decode.md) separates how
+  often APIs publish checkpoints from the time spent reading, capturing
+  and publishing each one.
 - [Admission during receipt expiry](task_admission_contention.md) measures
   how often admission and completion lock requests overlap work by other
   writers during the first wave of replacements.
@@ -87,11 +90,26 @@ high-water mark and publication lock samples. It leaves `measurement_valid`
 false for qualification.
 Keep the entire run directory private. Only share the aggregate `waves.json`.
 
+To vary the number of Hubuum worker containers during refill, pass
+`--worker-processes` with **one** of `1`, `2`, `4` or `8` per shared
+snapshot run. The default is two. Keep two slots per process, two APIs
+and the four-CPU database constant. One slot across all workers stays
+reserved for internal work. The driver records the counts in
+`resources.json` and labels deployments with a different number of
+workers `task-retention-scaling-v1`. At eight processes the fixture
+sets PostgreSQL `max_connections` to 160 and records it as
+`postgres_max_connections`. The [application budget](../distributed_deployment.md#capacity-planning)
+alone can exceed the image's 100 connections before counting the
+observer, refill clients and status command. The option requires
+`--container-snapshots` and a run that starts workers. The qualification
+topology stays fixed.
+
 To compare checkpoint ownership, also pass `--sample-checkpoint-sessions`
-on **both** snapshot runs. During observation the driver staggers requests
-to the four metrics endpoints by 750 ms. Each request can refresh database
-gauges. The offline report includes counters for complete scrape intervals
-in seconds 120–240 and 120–360. Check the coverage bounds for each replica.
+on **both** snapshot runs. The driver spreads a three-second pause across
+all metrics endpoints in each round, 750 ms per endpoint by default.
+Each request can refresh database gauges. The offline report includes
+counters for complete scrape intervals in seconds 120–240 and 120–360.
+Check the coverage bounds for each replica.
 The [timers](../../observability/runbooks/task-queue.md) record a whole
 operation at completion, including work begun before the first scrape.
 Missing data from older runs remain unavailable.
@@ -116,6 +134,16 @@ Transactions without a matching transition or scheduler mark appear under
 `other`. Rollbacks leave no marks. If the database clock moves backwards
 during a lock call, intersecting windows report `retention_lock.unavailable`.
 Other windows and independent cleanup observations remain usable.
+
+After a full drain with one successful execution per task, each traced
+window with readiness marks includes `worker_queue`. Its backlog covers
+every ready task still awaiting a lease, including tasks carried in from
+earlier windows. The three latency distributions follow tasks that became
+ready in this window through the first lease and completion, even when
+they finished after the cutoff. These distributions use PostgreSQL
+commit times in microseconds. An empty cohort has no latency estimate.
+Older runs without readiness marks and runs with repeated leases or
+mixed outcomes omit the queue breakdown.
 
 The top-level `observed_hold_us` and `hold_fraction` count serialized
 writers, including older builds' exclusive claims. A compatible claim

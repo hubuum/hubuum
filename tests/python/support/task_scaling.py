@@ -798,6 +798,36 @@ def _shared_marks(root, count, drained):
     return marks
 
 
+def _shared_worker_times(marks, count):
+    """Match one activation, lease and successful commit per task after a full drain."""
+    times = {"ready": {}, "lease": {}, "succeeded": {}}
+    for row in marks:
+        if row["phase"] not in times:
+            continue
+        events = times[row["phase"]]
+        if row["task"] in events:
+            return None  # A repeated lease cannot be timed as a single execution.
+        events[row["task"]] = row["commit_us"]
+    ready, leased, done = times["ready"], times["lease"], times["succeeded"]
+    if not ready or len(done) != count:
+        return None  # Older probes and mixed outcomes lack a complete success cohort.
+    require(ready.keys() == leased.keys() == done.keys(), "Incomplete ready-to-completion trace")
+    intervals = [(ready[i], leased[i], done[i]) for i in ready]
+    require(all(type(t) is int for interval in intervals for t in interval)
+            and all(start <= claim <= end for start, claim, end in intervals), "Invalid worker commit order")
+    return intervals
+
+
+def _shared_worker_queue(intervals, start, end):
+    # Queue depth includes carry-in. Follow every task that became ready
+    # in this window through its actual completion, even after the cutoff.
+    cohort = [(r, c, t) for r, c, t in intervals if start <= r < end]
+    return {"backlog": queue_summary(((r, c) for r, c, _ in intervals), start, end),
+            "ready_to_lease": _duration_summary([c - r for r, c, _ in cohort]),
+            "lease_to_success": _duration_summary([t - c for _, c, t in cohort]),
+            "ready_to_success": _duration_summary([t - r for r, _, t in cohort])}
+
+
 def shared_waves(root):
     """Analyze an isolated run-N directory with aligned database, producer and observer clocks.
 
@@ -834,6 +864,7 @@ def shared_waves(root):
     points = [(base, target)] + [(s["completed_ms"], s["receipts"]) for s in samples]
     points.append((cuts[-1], 0))
     marks = _shared_marks(root, len(lifetimes), cleanup["completed"])
+    worker_times = _shared_worker_times(marks, len(lifetimes)) if marks and cleanup["completed"] else None
     windows = {}
     for a, b in ((0, 1), (1, 2), (2, 3), (1, 3), (0, 3)):
         start, end = cuts[a], cuts[b]
@@ -864,6 +895,8 @@ def shared_waves(root):
             "original_completed": completed, "original_outstanding": outstanding,
             "original_unknown": unknown, "refill_completed": refill_completed, "refill_unknown": refill_unknown,
             "expiry": _wave_expiry(rows, start, end)}
+        if worker_times:
+            window["worker_queue"] = _shared_worker_queue(worker_times, start * 1000, end * 1000)
         if marks is not None:
             try:
                 window["retention_lock"] = retention_lock_summary(marks, start * 1000, end * 1000)

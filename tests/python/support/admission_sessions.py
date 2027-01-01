@@ -1,4 +1,4 @@
-"""Opt-in session sampling for a disposable two-API, two-worker deployment."""
+"""Opt-in session sampling for two APIs and a declared number of worker processes."""
 
 from collections import Counter
 from contextlib import closing
@@ -14,7 +14,9 @@ from integration.scheduling_benchmark import percentile
 from support.admission_stages import FILE_OPERATIONS, SERIES, counter_delta, counter_totals, read_counters, validate_histograms
 
 
-ROLES = ("api-0", "api-1", "worker-0", "worker-1")
+API_ROLES = ("api-0", "api-1")
+WORKER_PROCESS_COUNTS = (1, 2, 4, 8)
+DEFAULT_WORKER_PROCESSES = 2
 FILE = "admission-sessions.json"
 INTERVAL_MS = 3000
 MAX_ROUNDS = 140  # Cover the 360 s observation and startup, without following a long drain.
@@ -39,13 +41,19 @@ def _fetch(target):
             return read_counters(response)
 
 
+def _worker_roles(processes):
+    require(type(processes) is int and processes in WORKER_PROCESS_COUNTS, "Invalid worker process count")
+    return tuple(f"worker-{i}" for i in range(processes))
+
+
 class SessionSampler:
-    def __init__(self, origins, root):
-        require(set(origins) == set(ROLES), "Expected two API and two worker origins")
-        self.targets = {role: _target(origins[role]) for role in ROLES}
-        require(len(set(self.targets.values())) == len(ROLES), "Repeated session sampling origin")
+    def __init__(self, origins, root, worker_processes=DEFAULT_WORKER_PROCESSES):
+        roles = API_ROLES + _worker_roles(worker_processes)
+        require(set(origins) == set(roles), "Expected two API origins and all declared workers")
+        self.targets = {role: _target(origins[role]) for role in roles}
+        require(len(set(self.targets.values())) == len(roles), "Repeated session sampling origin")
         self.path = root / FILE
-        self.samples = {role: [] for role in ROLES}
+        self.samples = {role: [] for role in roles}
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._sample, daemon=True)
         self.error = None
@@ -72,7 +80,7 @@ class SessionSampler:
                 rows.append([start, end, *(sample.get(k) for k in FIELDS)])
                 # Each scrape refreshes database gauges. Stagger them and never
                 # catch up with a burst when a response is slow.
-                if self.stop.wait(INTERVAL_MS / 1000 / len(ROLES)):
+                if self.stop.wait(INTERVAL_MS / 1000 / len(self.targets)):
                     return
 
     def __enter__(self):
@@ -123,10 +131,9 @@ _SWEEP_PHASES = ("open_us", "select_us", "initial_us", "activate_us",
 _SWEEP_WORK = ("admissions", "expirations", "manifests", "removed", "rows", "bytes")
 
 
-def _log_events(root, roles, messages, name):
-    # The shared deployment starts both APIs before the two workers.
-    for role in roles:
-        index = ROLES.index(role)
+def _log_events(root, roles, messages, name, *, offset=0):
+    # The shared deployment starts both APIs before any workers.
+    for index, role in enumerate(roles, offset):
         path = root / f"application-{index}.log"
         if not path.is_file():
             continue
@@ -154,16 +161,17 @@ def _counters(record, fields, name):
     return values
 
 
-def _worker_sweeps(root):
+def _worker_sweeps(root, workers):
     # Older images have no sweep events. Never infer zero-duration holds from them.
     sweeps = []
-    for ms, role, record in _log_events(root, ROLES[2:], ("Task retention sweep completed",), "worker sweep"):
+    for ms, role, record in _log_events(root, workers, ("Task retention sweep completed",), "worker sweep",
+                                        offset=len(API_ROLES)):
         values = _counters(record, ("hold_us", *_SWEEP_PHASES, *_SWEEP_WORK), "worker sweep")
         require(sum(values[k] for k in _SWEEP_PHASES) == values["hold_us"]
                 and values["removed"] <= values["manifests"], "Inconsistent worker sweep")
         sweeps.append((ms, role, values))
     if sweeps:
-        require(len({role for _, role, _ in sweeps}) == 2, "Incomplete worker sweep evidence")
+        require({role for _, role, _ in sweeps} == set(workers), "Incomplete worker sweep evidence")
     return sweeps
 
 
@@ -183,7 +191,7 @@ def _sweep_totals(rows):
     }
 
 
-def _sweep_summary(sweeps, start, end):
+def _sweep_summary(sweeps, start, end, workers):
     # Attribute the full hold, including any part before start, on completion.
     selected = [(role, row) for at, role, row in sweeps if start <= at < end]
     # Pending work includes previously protected batches and may exceed removals.
@@ -192,7 +200,7 @@ def _sweep_summary(sweeps, start, end):
         pending.setdefault(row["manifests"], []).append(row)
     return {
         **_sweep_totals([row for _, row in selected]),
-        "by_worker": {worker: sum(role == worker for role, _ in selected) for worker in ROLES[2:]},
+        "by_worker": {worker: sum(role == worker for role, _ in selected) for worker in workers},
         "by_pending_manifests": {str(n): _sweep_totals(rows) for n, rows in sorted(pending.items())},
     }
 
@@ -255,7 +263,7 @@ def _admission_event(kind, record):
 
 def _api_admissions(root):
     events = {kind: [] for kind in _API_MESSAGES.values()}
-    for ms, role, record in _log_events(root, ROLES[:2], tuple(_API_MESSAGES), "API admission"):
+    for ms, role, record in _log_events(root, API_ROLES, tuple(_API_MESSAGES), "API admission"):
         kind = _API_MESSAGES[record["message"]]
         events[kind].append((ms, role, _admission_event(kind, record)))
     if not any(events.values()):
@@ -274,7 +282,7 @@ def _api_totals(kind, rows):
     timings = _API_TIMINGS[kind] + (("spread_us",) if kind == "groups" else ())
     result = {
         "completed": len(rows),
-        "by_api": {api: sum(role == api for role, _ in rows) for api in ROLES[:2]},
+        "by_api": {api: sum(role == api for role, _ in rows) for api in API_ROLES},
         "timings": {key: _distribution([row[key] for _, row in rows]) for key in timings},
         "totals": {key: sum(row[key] for _, row in rows) for key in _API_COUNTS[kind]},
     }
@@ -306,11 +314,16 @@ def admission_sessions(root, cleanup):
     if not path.is_file():
         return None
     evidence = read_json(path)
+    # Older runs always launched two workers. Never infer the count from
+    # the samples, since a missing replica would then appear complete.
+    resources = root / "resources.json"
+    settings = read_json(resources) if resources.is_file() else {}
+    workers = _worker_roles(settings.get("worker_processes", DEFAULT_WORKER_PROCESSES))
     require("error" not in evidence and evidence["columns"] == COLUMNS
-            and set(evidence["roles"]) == set(ROLES), "Invalid session sampling evidence")
+            and set(evidence["roles"]) == set(API_ROLES + workers), "Invalid session sampling evidence")
     base = cleanup["steady_started_ms"]
     intervals = {k: list(_intervals(v)) for k, v in evidence["roles"].items()}
-    sweeps = _worker_sweeps(root)
+    sweeps = _worker_sweeps(root, workers)
     admissions = _api_admissions(root)
     windows = {}
     periods = [(120, 240), (120, 360)]
@@ -321,7 +334,7 @@ def admission_sessions(root, cleanup):
         roles = {k: _window(v, base, left, right) for k, v in intervals.items()}
         window = {"roles": roles}
         if sweeps:
-            window["worker_sweeps"] = _sweep_summary(sweeps, left, right)
+            window["worker_sweeps"] = _sweep_summary(sweeps, left, right, workers)
         if admissions:
             window["api_admissions"] = _api_summary(admissions, left, right)
         windows[f"{start}-{end}"] = window

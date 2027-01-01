@@ -22,7 +22,7 @@ import uuid
 from integration.corpus import Api, Deployment, POSTGRES_IMAGE, require, wait_for
 from integration.scheduling_benchmark import cpu_limit
 from support import ROOT
-from support.admission_sessions import SessionSampler
+from support.admission_sessions import DEFAULT_WORKER_PROCESSES, WORKER_PROCESS_COUNTS, SessionSampler
 from support.task_effects import EffectFixture
 
 
@@ -356,7 +356,7 @@ class RetentionDeployment(Deployment):
     startup_poll_seconds = 0.5
 
     def __init__(self, image, root, profile="diagnostic", recovery_probes=False, affinity=False,
-                 safety_probes=False, *, direct_container_network=False):
+                 safety_probes=False, *, direct_container_network=False, worker_processes=None):
         super().__init__(image, POSTGRES_IMAGE)
         self.root = root
         self.repository = root / "repository"
@@ -366,6 +366,11 @@ class RetentionDeployment(Deployment):
         self.key.chmod(0o600)
         self.role = "api"
         self.profile = profile
+        # Two APIs plus eight workers can need 106 connections before
+        # the observer, refill clients and status command open their pools.
+        self.max_connections = 160 if worker_processes == 8 else None
+        if self.max_connections:
+            self.postgres_options += ("-c", f"max_connections={self.max_connections}")
         self.direct_container_network = direct_container_network
         self.effect_host = "host-gateway"
         self.application_containers = []
@@ -847,6 +852,11 @@ def replay_recovery_probe(arguments, deployment, origins, root, monitor):
 
 def measured_run(arguments, root, run_index):
     root.mkdir(mode=0o700)
+    profile = f"lifecycle-{arguments.profile}-v1"
+    if arguments.profile == "diagnostic":
+        profile = "task-retention-diagnostic-v1"
+    elif arguments.profile == "shared" and arguments.worker_processes != DEFAULT_WORKER_PROCESSES:
+        profile = "task-retention-scaling-v1"
     workload = json.loads(arguments.workload.read_text(encoding="utf-8"))
     concurrency = bounded_admission_concurrency(workload.get("concurrency"))
     if arguments.count is not None:
@@ -856,7 +866,8 @@ def measured_run(arguments, root, run_index):
     deployment_type = ProbedRetentionDeployment if arguments.trace_retention_locks else RetentionDeployment
     with deployment_type(arguments.image, root, arguments.profile, arguments.recovery_probes,
                          arguments.cpu_affinity, arguments.safety_probes,
-                         direct_container_network=arguments.direct_container_network) as deployment:
+                         direct_container_network=arguments.direct_container_network,
+                         worker_processes=arguments.worker_processes) as deployment:
         deployment.admin("source", "--migrate")
         deployment.admin("source", "--control-checkpoint", "/control", "--control-checkpoint-key", "/control.key", "--initialize-control-checkpoint")
         deployment.admin("source", "--task-retention", "set-policy", "--task-retention-deduplication-seconds", "120", "--task-retention-details-seconds", "30")
@@ -914,7 +925,7 @@ def measured_run(arguments, root, run_index):
                         origins = [active.base]
                         monitor.add(container)
                     else:
-                        for index in range(2 if arguments.profile == "shared" else 1):
+                        for index in range(arguments.worker_processes):
                             monitor.add(deployment.start_worker(index))
                     if arguments.output_probe:
                         prepare_output_probe(arguments, deployment, origins, root)
@@ -936,7 +947,7 @@ def measured_run(arguments, root, run_index):
                         endpoints = {name.removeprefix(deployment.name + "-"):
                                      "http://" + deployment.host_endpoint(name, 8080)
                                      for name in deployment.application_containers}
-                        sampler = SessionSampler(endpoints, root)
+                        sampler = SessionSampler(endpoints, root, arguments.worker_processes)
                     with sampler:
                         run_native(deployment, observe, timeout=arguments.timeout + 180)
                     if arguments.output_probe:
@@ -956,8 +967,11 @@ def measured_run(arguments, root, run_index):
             if snapshot_admin is not None:
                 snapshot_admin.unlink(missing_ok=True)
             write_json(root / "resources.json", {
-                "profile": ("task-retention-diagnostic-v1" if arguments.profile == "diagnostic"
-                            else f"lifecycle-{arguments.profile}-v1"),
+                "profile": profile,
+                **({"worker_processes": arguments.worker_processes, "slots_per_process": deployment.worker_count}
+                   if arguments.container_snapshots and not arguments.admission_only else {}),
+                **({"postgres_max_connections": deployment.max_connections}
+                   if arguments.container_snapshots and deployment.max_connections else {}),
                 **monitor_report(monitor),
                 "cpu_affinity_plan": deployment.cpu_plan,
                 "container_engine": deployment.engine,
@@ -1008,6 +1022,8 @@ def main(argv=None):
     parser.add_argument("--profile", choices=("diagnostic", "local", "shared"), default="diagnostic")
     parser.add_argument("--container-snapshots", action="store_true",
                         help="Shared diagnostics only. Check cgroups inside Docker without a Linux host trace.")
+    parser.add_argument("--worker-processes", type=int, choices=WORKER_PROCESS_COUNTS,
+                        help="Shared snapshot diagnostics only. Launch this many two-slot workers (default 2).")
     parser.add_argument("--sample-checkpoint-sessions", action="store_true",
                         help="Sample checkpoint counters and log API admissions and worker sweeps in shared container diagnostics.")
     parser.add_argument("--trace-retention-locks", action="store_true",
@@ -1029,6 +1045,10 @@ def main(argv=None):
     arguments = parser.parse_args(argv)
     if not arguments.container_snapshots and arguments.admin_binary is None:
         parser.error("--admin-binary is required without --container-snapshots")
+    if arguments.worker_processes is not None and (not arguments.container_snapshots or arguments.admission_only):
+        parser.error("--worker-processes requires container snapshots and workers")
+    if arguments.worker_processes is None:
+        arguments.worker_processes = DEFAULT_WORKER_PROCESSES if arguments.profile == "shared" else 1
     if arguments.sample_checkpoint_sessions and (not arguments.container_snapshots or arguments.admission_only):
         parser.error("checkpoint session sampling requires container snapshots and workers")
     if arguments.trace_retention_locks and (not arguments.container_snapshots or arguments.admission_only

@@ -74,6 +74,13 @@ fn largest_receipt(
                     outcome.clone(),
                 )
                 .unwrap();
+                // Check the fast path against the actual wire format before
+                // attaching the optional scope, including unscoped archives.
+                let unscoped = serde_json::to_vec(&receipt).unwrap().len();
+                assert!(
+                    unscoped <= MAX_UNSCOPED_RECEIPT_BYTES,
+                    "{kind:?}/{fingerprint:?}/{outcome:?} needs {unscoped} bytes without scope"
+                );
                 let receipt = if kind == StorageTaskKind::ArchiveQuery
                     && fingerprint != TaskFingerprint::LegacyUnverifiable
                 {

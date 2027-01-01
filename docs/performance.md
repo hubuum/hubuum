@@ -1,12 +1,10 @@
 # Database Pool Tuning and Load Testing
 
 Hubuum's primary asynchronous bb8 PostgreSQL pool is shared by HTTP handlers,
-task workers, event workers, and retention work. Each enabled task, event
-fan-out, or event-delivery notification listener uses a dedicated
-one-connection pool. Task-enabled processes use another dedicated
-one-connection pool for task lease renewal. Tune the primary pool as a database
-concurrency limit, not as a mirror of the Actix worker count, and include the
-auxiliary connections in the instance's total PostgreSQL connection budget.
+task workers, event workers and retention work. Notification listeners
+and task lease renewal use separate pools. Tune the primary pool as a
+database concurrency limit and include the auxiliary connections in
+each process's total PostgreSQL connection budget.
 
 For deterministic large and huge datasets, stateful mixed workloads, and
 backup/restore lifecycle measurements, use the
@@ -17,7 +15,9 @@ see the [release optimization experiment](performance/release_profiles.md).
 
 ## Connection Budget
 
-Start with the PostgreSQL connection budget for one Hubuum instance:
+For identical server processes, calculate the available connections
+per instance. Include migrations, monitoring, administration, failover
+overlap and other clients in the capacity you set aside.
 
 ```text
 per_instance_budget =
@@ -27,15 +27,14 @@ per_instance_budget =
     )
 ```
 
-Set `HUBUUM_DB_POOL_SIZE` no higher than that budget. Leave capacity for
-administration, migrations, monitoring, failover overlap, and non-Hubuum
-clients.
+Subtract one connection for runtime settings and one for each enabled
+task queue, event fan-out and event delivery listener. Allow another
+connection for task lease renewal in a process running task workers.
+Set `HUBUUM_DB_POOL_SIZE` no higher than the remainder. For different
+roles or pool sizes, [budget each process separately](distributed_deployment.md#capacity-planning).
 
-Notification listeners do not reduce primary-pool capacity, so a task-only or
-event-only worker can execute with `HUBUUM_DB_POOL_SIZE=1`. They do count toward
-PostgreSQL's total connection budget: one connection for each enabled task,
-fan-out, and delivery listener. Task lease renewal can use one additional
-connection while tasks are active.
+A task-only or event-only worker can execute with `HUBUUM_DB_POOL_SIZE=1`
+because the listeners and lease renewals use separate connections.
 
 The pool is a deliberate backpressure boundary. More Actix or task workers do
 not require the same number of connections; they wait asynchronously when the

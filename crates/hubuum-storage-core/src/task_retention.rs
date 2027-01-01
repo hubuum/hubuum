@@ -117,8 +117,8 @@ identifier!(TaskHoldId);
 
 macro_rules! digest {
     ($name:ident) => {
-        #[derive(Clone, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-        #[serde(try_from = "String", into = "String")]
+        #[derive(Clone, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+        #[serde(try_from = "String")]
         pub struct $name(String);
 
         impl $name {
@@ -141,6 +141,12 @@ macro_rules! digest {
         impl fmt::Debug for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(concat!(stringify!($name), "([redacted])"))
+            }
+        }
+        impl Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                // Serde's `into = "String"` clones each digest in the ledger.
+                serializer.serialize_str(self.as_str())
             }
         }
         impl TryFrom<String> for $name {

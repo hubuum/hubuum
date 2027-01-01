@@ -274,11 +274,10 @@ window, so their sum only approximates occupancy.
 Of the revised API total, 22.8 seconds went to opening the session
 under lock, 22.3 to capturing a checkpoint and 24.4 to publishing it.
 Activating both previously covered and newly published requests took
-14.8 seconds. The next experiment should separate the cost of reading,
-capturing and publishing a checkpoint from the number of publications
-per replacement. Check the time to make replacements ready and mean
-receipt occupancy alongside successful commits. A faster drain by
-itself can increase the number of receipts clients need to replace.
+14.8 seconds. [Decoding task checkpoints](task_checkpoint_decode.md)
+separates the cost of reading, capturing and publishing a checkpoint
+from the number of publications per replacement. It also tracks how
+many replacements become ready and the mean receipt occupancy.
 
 ## Reproduction
 

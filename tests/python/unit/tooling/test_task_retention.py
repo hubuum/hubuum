@@ -115,6 +115,26 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
                                 "--profile", "shared", "--container-snapshots", *options])
                 measured.assert_called_once()
 
+    def test_shared_snapshots_accept_a_bounded_process_count(self):
+        for count in (None, 1, 2, 4, 8):
+            options = ["--worker-processes", str(count)] if count else []
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as temporary, \
+                    patch.object(RETENTION, "measured_run") as measured:
+                RETENTION.main(["--image", "fixture", "--scale-binary", __file__,
+                                "--output-directory", str(Path(temporary) / "reports"),
+                                "--profile", "shared", "--container-snapshots", *options])
+                self.assertEqual(measured.call_args.args[0].worker_processes, count or 2)
+
+    def test_worker_scaling_cannot_change_qualification_or_admission_only_runs(self):
+        for count, extra in (("4", []), ("8", ["--container-snapshots", "--admission-only"]),
+                             ("3", ["--container-snapshots"])):
+            with self.subTest(count=count), patch("sys.stderr", new_callable=io.StringIO) as error, \
+                    self.assertRaises(SystemExit):
+                RETENTION.main(["--image", "fixture", "--scale-binary", __file__, "--admin-binary", __file__,
+                                "--output-directory", "unused", "--profile", "shared",
+                                "--worker-processes", count, *extra])
+            self.assertIn("--worker-processes", error.getvalue())
+
     def test_host_trace_still_requires_a_host_admin(self):
         with patch("sys.stderr", new_callable=io.StringIO) as error, self.assertRaises(SystemExit):
             RETENTION.main(["--image", "fixture", "--scale-binary", __file__,
@@ -466,6 +486,18 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
         self.assertEqual(report["final_cgroups"]["worker"]["usage_us"], 7)
         self.assertNotIn("samples", report)
 
+    def test_eight_workers_leave_database_connections_for_refill_and_status(self):
+        for count in (None, 1, 2, 4, 8):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(RETENTION.RetentionDeployment, "docker") as docker:
+                docker.return_value.stdout = "{}"
+                deployment = RETENTION.ProbedRetentionDeployment("fixture-image", Path(directory), profile="shared",
+                                                               worker_processes=count)
+                expected = ("-c", "track_commit_timestamp=on")
+                if count == 8:
+                    expected += ("-c", "max_connections=160")
+                self.assertEqual(deployment.postgres_options, expected)
+
     def test_snapshot_admin_runs_in_a_metered_sibling_and_only_for_status(self):
         with tempfile.TemporaryDirectory(prefix="observer ' ") as temporary, \
                 patch.object(RETENTION.RetentionDeployment, "docker") as docker:
@@ -527,7 +559,7 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
             arguments = SimpleNamespace(
                 workload=workload, count=None, image="fixture", scale_binary=Path("scale"),
                 admin_binary=Path("admin"), timeout=30, admission_only=True,
-                profile="diagnostic", steady_seconds=0, refill_max_batch=256,
+                profile="diagnostic", steady_seconds=0, refill_max_batch=256, worker_processes=1,
                 recovery_probes=False,
                 cpu_affinity=False, container_snapshots=False, sample_checkpoint_sessions=False,
                 trace_retention_locks=False,

@@ -14,7 +14,14 @@ from support import admission_sessions as sessions
 
 
 BASE = 1_800_000_000_000
-ORIGINS = {role: f"http://127.0.0.1:{18080 + i}" for i, role in enumerate(sessions.ROLES)}
+
+
+def origins(workers):
+    roles = ["api-0", "api-1", *(f"worker-{i}" for i in range(workers))]
+    return {role: f"http://127.0.0.1:{18080 + i}" for i, role in enumerate(roles)}
+
+
+ORIGINS = origins(2)
 
 
 def response(count):
@@ -38,13 +45,14 @@ class AdmissionSessionTests(unittest.TestCase):
         self.path = self.root / sessions.FILE
         self.cleanup = {"steady_started_ms": BASE}
 
-    def sample(self, counts=(0, 0, 1, 3, 4, 8, 9)):
+    def sample(self, counts=(0, 0, 1, 3, 4, 8, 9), *, workers=2):
+        endpoints = origins(workers)
         # Brackets are ten milliseconds wide and end on the exact cutoff
         # for two scrapes. The first and last straddle or follow the window.
         offsets = (119_995, 120_010, 180_000, 239_990, 250_000, 359_990, 360_010)
-        ticks = [(BASE + offset + tick) * 1_000_000 for offset in offsets for _ in ORIGINS for tick in (0, 9)]
-        responses = [response(n * role) for n in counts for role in range(1, 5)]
-        sampler = sessions.SessionSampler(ORIGINS, self.root)
+        ticks = [(BASE + offset + tick) * 1_000_000 for offset in offsets for _ in endpoints for tick in (0, 9)]
+        responses = [response(n * role) for n in counts for role in range(1, len(endpoints) + 1)]
+        sampler = sessions.SessionSampler(endpoints, self.root, workers)
         with patch.object(sessions, "MAX_ROUNDS", len(counts)), patch.object(sessions, "time") as clock, \
                 patch.object(sessions, "HTTPConnection") as connect, patch.object(sampler.stop, "wait", return_value=False):
             clock.time_ns.side_effect = ticks
@@ -189,6 +197,29 @@ class AdmissionSessionTests(unittest.TestCase):
         self.assertEqual(groups["5"]["hold_us"], 2_000_000)
         self.assertEqual(groups["5"]["phase_totals"]["prepare_us"], 12)
         self.assertEqual(windows["120-360"]["worker_sweeps"]["by_pending_manifests"]["5"]["completed"], 3)
+
+    def test_sweep_logs_follow_all_declared_worker_processes_after_the_two_apis(self):
+        for workers in (1, 2, 4, 8):
+            with self.subTest(workers=workers):
+                write_json(self.root / "resources.json", {"worker_processes": workers})
+                self.sample(workers=workers)
+                for i in range(workers):
+                    self.application_log(i + 2, *[self.sweep_event(130_000)] * (i + 1))
+                wave = sessions.admission_sessions(self.root, self.cleanup)["windows"]["120-360"]
+                self.assertEqual(wave["worker_sweeps"]["by_worker"],
+                                 {f"worker-{i}": i + 1 for i in range(workers)})
+                self.path.unlink()
+
+    def test_sample_count_cannot_override_declared_worker_processes(self):
+        self.sample()
+        for count in (True, 2.0, 0, 1, 3, 4, 8, 16):
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                write_json(self.root / "resources.json", {"worker_processes": count})
+                sessions.admission_sessions(self.root, self.cleanup)
+
+    def test_a_missing_origin_is_not_a_smaller_deployment(self):
+        with self.assertRaisesRegex(ValueError, "declared workers"):
+            sessions.SessionSampler(ORIGINS, self.root, 4)
 
     def test_only_one_worker_reporting_sweeps_is_incomplete(self):
         self.sample()

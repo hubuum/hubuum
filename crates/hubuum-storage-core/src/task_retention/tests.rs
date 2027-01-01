@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ptr;
 use std::time::Duration;
 
@@ -211,6 +212,20 @@ fn checkpoint_receipts_preserve_the_vector_encoding(#[case] receipts: Vec<TaskRe
     assert_eq!(serde_json::to_string(&restored).unwrap(), encoded);
 }
 
+#[test]
+fn checkpoint_digests_keep_the_string_encoding_including_map_keys() {
+    let hex = "0123456789abcdef".repeat(4);
+    let key = ProtectedTaskKey::new(hex.clone()).unwrap();
+    let digest = TaskRequestFingerprint::new(hex.clone()).unwrap();
+    let fingerprint = ControlKeyFingerprint::new(hex.clone()).unwrap();
+    let entry = BTreeMap::from([(key, (digest, fingerprint))]);
+    let bytes = serde_json::to_vec(&entry).unwrap();
+    assert_eq!(
+        bytes,
+        format!(r#"{{"{hex}":["{hex}","{hex}"]}}"#).as_bytes()
+    );
+}
+
 #[rstest]
 #[case::empty(&[], &[0, 1])]
 #[case::insertions(&[1, 3], &[0, 1, 2, 3, 4])]
@@ -364,6 +379,42 @@ fn snapshot_rejects_duplicate_or_noncanonical_receipt_entries() {
     let mut value = serde_json::to_value(admitted).unwrap();
     value["receipts"] = serde_json::json!([original, original]);
     assert!(serde_json::from_value::<TaskControlState>(value).is_err());
+}
+
+#[rstest]
+#[case::task("task")]
+#[case::generation("generation")]
+fn distinct_submissions_cannot_share_a_receipt_identity(#[case] field: &str) {
+    let snapshot = snapshot_after(&state(), ordered_receipts().to_vec());
+    let mut encoded = serde_json::to_value(snapshot).unwrap();
+    // Leave the submission keys strictly ordered and duplicate only one
+    // identity across nonadjacent receipts. Each receipt is valid on its own.
+    let receipts = &mut encoded["receipts"];
+    receipts[4]["ticket"]["receipt"][field] = receipts[0]["ticket"]["receipt"][field].clone();
+    serde_json::from_value::<TaskReceipt>(receipts[4].clone()).unwrap();
+    assert!(serde_json::from_value::<TaskControlState>(encoded).is_err());
+}
+
+#[rstest]
+#[case::live_receipt(true)]
+#[case::another_reservation(false)]
+fn erased_key_cannot_reuse_a_receipt_generation(#[case] from_live: bool) {
+    let [live, first, second, ..] = ordered_receipts();
+    let mut encoded = serde_json::to_value(snapshot_after(&state(), vec![live])).unwrap();
+    let first = ErasedReceiptReservation::from_receipt(&settled(&first)).unwrap();
+    let second = ErasedReceiptReservation::from_receipt(&settled(&second)).unwrap();
+    encoded["reserved_keys"] = serde_json::json!({
+        "b".repeat(64): first,
+        "c".repeat(64): second,
+    });
+    let valid = serde_json::from_value::<TaskControlState>(encoded.clone()).unwrap();
+    let duplicate = if from_live {
+        valid.receipts()[0].reference().generation()
+    } else {
+        first.generation()
+    };
+    encoded["reserved_keys"]["c".repeat(64)]["generation"] = serde_json::json!(duplicate);
+    assert!(serde_json::from_value::<TaskControlState>(encoded).is_err());
 }
 
 #[rstest]

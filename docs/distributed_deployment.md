@@ -381,25 +381,30 @@ known to be safe.
 
 ## Capacity Planning
 
-Each process owns its main database pool. A `worker` or `all` process with
-`HUBUUM_TASK_WORKERS > 0` also lazily creates a dedicated one-connection task
-lease pool so lease renewals cannot be starved by task execution. Start with
-this upper-bound budget:
+Each PostgreSQL-backed server process owns a main pool and listens
+for runtime settings on a separate connection. Budget one additional
+listener per enabled topic in that process. Task lease renewals use a
+separate connection so task execution cannot starve them.
 
-```text
-connections = (api replicas + worker replicas + all-role replicas)
-              * HUBUUM_DB_POOL_SIZE
-              + (worker replicas with task workers
-                 + all-role replicas with task workers)
-                * 1 task lease connection
-              + migration/administration connections
-              + operational headroom
-```
+| Per process | Connections to budget |
+| --- | ---: |
+| Main pool | `HUBUUM_DB_POOL_SIZE` |
+| Runtime settings | 1 |
+| Task queue and lease renewal, if task workers run | 2 |
+| Event fan-out, if enabled | 1 |
+| Event delivery, if enabled | 1 |
 
-Keep the result below PostgreSQL's connection limit and leave capacity for
-maintenance. API and worker replicas may use different pool sizes even though
-they share the same setting name in their respective process configuration.
-See [Performance](performance.md) for measurement and pool metrics.
+For example, two APIs and eight task-only workers with pool size eight
+can use **106 connections**. Each API needs up to nine, and each
+worker needs up to eleven. Adding task slots to an existing worker
+shares its listeners and lease pool. Adding a process brings another
+set of pools and listeners.
+
+Add the budgets for all processes, including any overlapping replicas
+during a rollout. Leave room for reserved connections, other clients,
+migrations, administration and maintenance. API and worker replicas can
+use different main pool sizes. See [Database pool tuning](performance.md)
+for measurement and pool metrics.
 
 ### Sizing Hubuum task workers
 
@@ -436,10 +441,14 @@ pairs. The average gain was 11.9% while the queue stayed full and
 receipt still count as active leases. Check completion latency
 alongside lease counts before adding more processes.
 
-If clients continuously replace expired tasks, also check how quickly
-they make new work ready. In the [live refill test](performance/task_admission_contention.md#refill-through-second-360),
-two worker processes completed 60.6 replacements/s while clients and
-cleanup competed with workers for receipt and checkpoint locks.
+If clients continuously replace expired tasks, also measure time
+waiting for a lease and how often the ready queue empties. In a
+[separate live comparison](performance/task_checkpoint_decode.md#scaling-hubuum-workers-during-live-refill),
+four processes averaged 62.3 completions/s on the revised build.
+Eight reached 46.4/s in a single run. At eight processes, worker
+maintenance held the shared repository lock for longer and the
+ready queue was empty 66% of the time. Check that admission can
+keep up before adding workers.
 
 If you need eight processes for availability, try one slot per process.
 Earlier [fixed-slot measurements](performance/task_claim_overlap.md#eight-slots-across-different-numbers-of-processes)

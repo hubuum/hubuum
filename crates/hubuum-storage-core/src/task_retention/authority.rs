@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -636,10 +636,12 @@ impl TaskControlState {
                 "Task receipt entries must be canonically ordered and unique",
             ));
         }
-        let mut tasks = BTreeSet::new();
-        let mut generations = BTreeSet::new();
+        // These sets only detect duplicates. The receipt vector above owns
+        // canonical order, and the policy has already bounded both allocations.
+        let mut tasks = HashSet::with_capacity(self.receipts.len());
+        let mut generations = HashSet::with_capacity(self.receipt_count());
         for reservation in self.reserved_keys.values() {
-            if !generations.insert(reservation.generation()) {
+            if !generations.insert(reservation.generation().value()) {
                 return Err(invalid("Erased receipt generations must be unique"));
             }
         }
@@ -648,7 +650,7 @@ impl TaskControlState {
                 .reserved_keys
                 .contains_key(receipt.reference().submission().protected_key())
                 || !tasks.insert(receipt.reference().task())
-                || !generations.insert(receipt.reference().generation())
+                || !generations.insert(receipt.reference().generation().value())
                 || receipt.ticket().created_revision() > self.revision
                 || !self.policies.contains_key(&receipt.policy_revision())
             {

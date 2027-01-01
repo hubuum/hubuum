@@ -77,6 +77,23 @@ pub struct TaskReceipt {
     outcome: TaskReceiptOutcome,
 }
 
+// Compact JSON for the widest unscoped shape (digest and terminal outcome).
+// All strings are ASCII without escaping. The labels below combine independent
+// maxima, even though only remote calls can have a side effect. The variants
+// without a digest or terminal status omit more bytes than their longer tags add.
+// size_tests exercises every shape at maximum field widths.
+pub(super) const MAX_UNSCOPED_RECEIPT_BYTES: usize = 379 // field names, quotes and punctuation
+    + 4 * 36 // UUIDs
+    + 2 * 64 // protected key and request fingerprint
+    + 3 * 33 // UTC timestamps with signed six-digit years and nanoseconds
+    + 2 * 19 // nonnegative i64 revisions
+    + 2 * 10 // durations capped at 100 years, in seconds
+    + "schema_validation".len()
+    + "canonical_v1".len()
+    + "terminal".len()
+    + "partially_succeeded".len()
+    + "legacy_unknown".len();
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReceiptInput {
@@ -348,7 +365,14 @@ impl TaskReceipt {
                 "Remote side-effect knowledge must match the receipt task kind",
             ));
         }
-        self.encoded_bytes().map(|_| ())
+        // Avoid serializing every ordinary receipt again on checkpoint decode.
+        // Scope evidence adds a separate object and still needs an exact count.
+        if self.archive_scope.is_some()
+            || MAX_UNSCOPED_RECEIPT_BYTES > TASK_CONTROL_MAX_RECEIPT_BYTES
+        {
+            self.encoded_bytes()?;
+        }
+        Ok(())
     }
 }
 
