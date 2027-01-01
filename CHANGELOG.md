@@ -1135,6 +1135,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- When the server cannot confirm independent protection of a history policy
+  change, administrators receive HTTP 503 with
+  `history_policy_protection_unavailable`. Inspect the stored policy revision
+  before retrying. The change may have committed before the response failed.
+  The API error metric reports the same reason.
+
 - Archive query submissions without a declared length now return HTTP 413
   with `api_capacity_input_bytes` when the shared input limit stops the
   upload. The separate 4 KiB archive query limit still applies.

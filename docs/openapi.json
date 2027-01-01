@@ -1300,7 +1300,7 @@
             }
           },
           "503": {
-            "description": "Independent recovery protection unavailable; application may be committed and pending protection",
+            "description": "history_policy_protection_unavailable means the policy may already be committed. Inspect the current authority before retrying.",
             "content": {
               "application/json": {
                 "schema": {

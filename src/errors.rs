@@ -75,6 +75,7 @@ pub fn fatal_error(message: &str, exit_code: i32) -> ! {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub enum ApiError {
     HistoryPolicyReview(HistoryPolicyReviewConflict),
+    HistoryPolicyProtectionUnavailable,
     ApiRequestAdmission(ApiRequestRejection),
     TaskCapacity(TaskCapacityRejection),
     TaskDetailsExpired(TaskDetailsExpiredResponse),
@@ -113,6 +114,7 @@ impl ApiError {
     pub fn class(&self) -> &'static str {
         match self {
             ApiError::HistoryPolicyReview(reason) => reason.as_str(),
+            ApiError::HistoryPolicyProtectionUnavailable => "history_policy_protection_unavailable",
             ApiError::ApiRequestAdmission(reason) => reason.as_str(),
             ApiError::TaskCapacity(reason) => reason.as_str(),
             ApiError::TaskDetailsExpired(_) => "task_details_expired",
@@ -175,6 +177,9 @@ impl ApiError {
         match self {
             ApiError::HistoryPolicyReview(_) => {
                 "The policy review cannot be applied; inspect current authority and obtain a new review"
+            }
+            ApiError::HistoryPolicyProtectionUnavailable => {
+                "Independent protection could not be confirmed. The policy may have changed. Inspect the current authority before retrying."
             }
             ApiError::ApiRequestAdmission(reason) if reason.is_retryable() => {
                 "Expensive request admission is temporarily unavailable; retry after capacity or control state recovers"
@@ -343,6 +348,7 @@ impl fmt::Display for ApiError {
         match self {
             ApiError::AuthenticationInteraction(_)
             | ApiError::HistoryPolicyReview(_)
+            | ApiError::HistoryPolicyProtectionUnavailable
             | ApiError::ApiRequestAdmission(_)
             | ApiError::TaskStopped(_)
             | ApiError::TaskCapacity(_)
@@ -385,6 +391,9 @@ impl ResponseError for ApiError {
             ApiError::HistoryPolicyReview(reason) => HttpResponse::build(self.status_code())
                 .insert_header(("Cache-Control", "no-store"))
                 .json(json!({"error":if matches!(reason, HistoryPolicyReviewConflict::InaccessiblePreview) { "Not Found" } else { "Conflict" }, "reason":reason.as_str(), "message":self.public_message()})),
+            ApiError::HistoryPolicyProtectionUnavailable => HttpResponse::ServiceUnavailable()
+                .insert_header(("Cache-Control", "no-store"))
+                .json(json!({"error": "Service Unavailable", "reason": self.class(), "message": self.public_message()})),
             ApiError::ApiRequestAdmission(reason) => HttpResponse::build(self.status_code())
                 .insert_header(("Cache-Control", "no-store"))
                 .json(json!({"error":"API Request Admission", "reason":reason.as_str(), "retryable":reason.is_retryable(), "message":self.public_message()})),
@@ -518,9 +527,9 @@ impl ResponseError for ApiError {
             ApiError::PreconditionFailed(_, _) => StatusCode::PRECONDITION_FAILED,
             ApiError::RevisionConflict(_, _) => StatusCode::PRECONDITION_FAILED,
             ApiError::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
-            ApiError::DirectoryRefreshUnavailable { .. } | ApiError::ServiceUnavailable(_) => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            ApiError::HistoryPolicyProtectionUnavailable
+            | ApiError::DirectoryRefreshUnavailable { .. }
+            | ApiError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
             ApiError::PermissionBackendUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::Forbidden(_) | ApiError::ReauthenticationRequired => StatusCode::FORBIDDEN,

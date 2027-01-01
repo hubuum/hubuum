@@ -652,6 +652,7 @@ fn closed_metric_label_domains_are_enumerated() {
 #[case(ApiError::HistoryPolicyReview(HistoryPolicyReviewConflict::PreviewExpired))]
 #[case(ApiError::HistoryPolicyReview(HistoryPolicyReviewConflict::PreviewMismatch))]
 #[case(ApiError::HistoryPolicyReview(HistoryPolicyReviewConflict::InaccessiblePreview))]
+#[case(ApiError::HistoryPolicyProtectionUnavailable)]
 fn api_error_classes_are_recordable(#[case] error: ApiError) {
     assert!(metric_label_value_is_allowed(
         "hubuum_api_errors_total",

@@ -176,8 +176,32 @@ must remain within the existing 1,000-row/1-MiB recovery budget; no limit is rai
 Larger live inventories still require explicit reconciliation under quarantine.
 The narrow
 `ci:history-envelope` label measures this row-census shape only; it does not
-qualify the seven-shape profile or the combined maximum-metadata and
+qualify the full thirteen-shape profile or the combined maximum-metadata and
 maximum-count authority envelopes.
+
+### Large-row diagnostic on 1 January 2027
+
+A single uncapped macOS debug run per topology used PostgreSQL 18, a
+blocked HTTP reader and the native `large_row` fixture. The local worker
+had one slot. The two shared workers each had two slots. Both runs retired
+the reader, preserved the original receipts through signed full-history
+restore and released quarantine. Native and reported input sizes agreed.
+
+| Topology | Admitted and removed | Largest batch input (bytes) | Peak worker RSS (bytes) | Cluster WAL delta (bytes) |
+| --- | --- | --- | --- | --- |
+| Local | 4 of 4 closed versions | 8,375,453 | 204,374,016 | 2,374,736 |
+| Shared | 13 of 16 closed versions | 8,375,458 | 207,831,040 | 5,811,336 |
+
+The shared manifests contained 4, 4, 1 and 4 versions. The driver stops
+when the original tasks finish and admitted members have receipts. It
+does not establish why one scope admitted a single version or whether
+later passes would remove the other three. The RSS column uses the
+highest kernel high-water mark for any one worker. WAL covers the
+observed cluster interval, including concurrent work. Neither run
+enforced resource caps or sampled RSS every 20 ms.
+[Release verification](https://github.com/hubuum/hubuum/issues/796)
+requires a subsequent-pass check and the full Linux matrix on the
+rollout candidate.
 
 ### Warm movement on the publication lease
 

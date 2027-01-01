@@ -22,12 +22,19 @@ tracks further task scaling work.
 
 ## Server acceptance review · 1 January 2027
 
-The server milestone accepts 12 of the 18 original implementation issues
-on the [project board](https://github.com/orgs/hubuum/projects/3). Hot
-expiry (#513) is in progress. Timeline search (#519) can now start because
-the [collection read contract](lifecycle_archive_contract.md) in #514 and
-durable waits in #516 are available. Movement, cold retrieval, erasure and
-migration still depend on earlier work.
+The server milestone accepts 13 of the 18 original implementation issues
+on the [project board](https://github.com/orgs/hubuum/projects/3).
+Warm movement (#515) and timeline search (#519) can proceed. Cold retrieval,
+erasure and migration still depend on earlier work.
+
+For [#513](https://github.com/hubuum/hubuum/issues/513) the milestone
+covers the [policy and review contract](history_retention.md#review-and-protection)
+and gated hot expiry. The signed recovery tests exercise the executor
+without enabling production deletion. [#796](https://github.com/hubuum/hubuum/issues/796)
+retains the outstanding erasure audit events and requires fresh worker
+resource, scheduling and recovery evidence before activation. This lets
+[#515](https://github.com/hubuum/hubuum/issues/515) build on the executor while retaining its own read continuity and
+source retirement requirements.
 
 For [#250](https://github.com/hubuum/hubuum/issues/250), the milestone
 covers [admission and accounting](task_admission.md) (#506),
@@ -57,15 +64,14 @@ exceeded the P2 PostgreSQL shared-read allowance, all on first-row exact
 queries with cold retries. Keep the original limits and the 64 KiB default.
 Hard resource and recovery requirements still apply.
 
-Finish #513 before enabling movement in #515. Production expiry and live
-lifecycle delivery remain disabled. The table separates the evidence for
+Production expiry and live lifecycle delivery remain disabled. The table separates the evidence for
 each feature from the checks still needed.
 
 | Issue | Existing evidence | Next check |
 | --- | --- | --- |
-| [#513](https://github.com/hubuum/hubuum/issues/513) Hot expiry | [Signed recovery](history_retention.md#a-worker-killed-before-or-after-the-first-removal) tests process death after signing the manifest, after the first or last removal and after signing completion. [Run audit](history_retention.md#tracing-a-hot-expiry-run) distinguishes first claims, replacement workers and cleanup tasks. | Exercise other history families and concurrent external claims. Verify resource limits before enabling production admission. |
+| [#513](https://github.com/hubuum/hubuum/issues/513) Hot expiry | [Signed recovery](history_retention.md#a-worker-killed-before-or-after-the-first-removal) covers four crash points across nine families and a separate outstanding filesystem claim. [Run audit](history_retention.md#tracing-a-hot-expiry-run) distinguishes first claims, replacement workers and cleanup tasks. | Complete #796 before production activation. |
 | [#514](https://github.com/hubuum/hubuum/issues/514) Archive reads | [Grouped reads](history_archive_reads.md#sharing-a-read-allowance) share a durable 64 MiB limit. Readers and local grants are checked in one storage snapshot after the configured policy check. The [three-version diagnostic](performance/history_archive_budgets.md#combined-version-dependencies) met revision 3 P2. | Follow [cold exact retries](performance/history_archive_relocation.md) under #791. Qualify staging and worker memory across replicas under deployment load. |
-| [#515](https://github.com/hubuum/hubuum/issues/515) Warm movement | Tests distinguish publication from source retirement. The [single-transfer median](performance/lifecycle_budgets.md) was 1.735 MiB/s. | Interrupt each phase and verify continuous authorized reads. Measure sustained P5 throughput, WAL and expiry lag after #513 and #514. |
+| [#515](https://github.com/hubuum/hubuum/issues/515) Warm movement | Tests distinguish publication from source retirement. The [single-transfer median](performance/lifecycle_budgets.md) was 1.735 MiB/s. | Interrupt each phase and verify continuous authorized reads. Measure sustained P5 throughput, WAL and expiry lag. |
 | [#516](https://github.com/hubuum/hubuum/issues/516) Durable waits | Both adapters preserve one wake, the original deadline and charges for replacement reads. The [restart cases](task_admission.md#archive-requests-across-logins) cover warm and delayed retrieval. | Run the direct-warm next-day check and repeat the delayed case on the integrated candidate under #794. |
 | [#517](https://github.com/hubuum/hubuum/issues/517) Cold retrieval | The release decision permits AWS retrieval to remain disabled. | Verify original source expiry, cleanup and delayed access with the [provider cases](artifact_s3.md). Live provider verification remains separate. |
 | [#518](https://github.com/hubuum/hubuum/issues/518) Erasure | [Reviewed catalog windows](deletion_recovery.md) cover selected copies. Primary-only and displaced-only versions need separate handling. | After #513 and #515, race deletion with pinned reads, retrieval and restore. Verify survivor access and keep completion blocked until every managed obligation settles. |
@@ -178,6 +184,6 @@ The following milestones link to the evidence for each implementation.
   disconnects, operator settlement after a crash and restore. H5 still
   needs evidence for cumulative physical input across retries, concurrent
   delegated reads and peak memory.
-- #509, #510, #513, #515 and #517–#520: consult the delivery-order table and
+- #509, #510, #515 and #517–#520: consult the delivery-order table and
   linked issues for prerequisites and remaining work. A landed foundation or
   measurement slice does not establish completion of its full issue.

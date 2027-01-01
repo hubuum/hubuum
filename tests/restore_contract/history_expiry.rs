@@ -163,6 +163,123 @@ async fn assert_closed_object_present(
     );
 }
 
+const EXPIRY_NAMES: [&str; 4] = [
+    "expiry_original",
+    "expiry_second",
+    "expiry_third",
+    "expiry_live",
+];
+
+/// Native records and independently captured expectations shared by the
+/// signed restore races and the worker subprocess crash tests.
+struct ExpiryHistory {
+    key: HistoryPolicyKey,
+    class: StorageClass,
+    source: Option<HistorySource>,
+    sibling: Option<(StorageObject, StorageRecordIdentity)>,
+    closed: Vec<StorageRecordIdentity>,
+    backup: StorageBackupSnapshot,
+    survivors: FamilyImage,
+}
+
+async fn prepare_expiry_history(
+    fixture: &RestoreContractFixture,
+    family: Family,
+    trigger: HistoryExpiryTrigger,
+    actor: PrincipalIdentity,
+) -> ExpiryHistory {
+    let class = fixture.create_class("expiry_restore_scope").await.unwrap();
+    let source = match family {
+        Family::Collection => Some(HistorySource::Collection(class.collection_id())),
+        Family::Class => Some(HistorySource::Class(class.id())),
+        Family::Object => Some(HistorySource::Object(
+            fixture
+                .create_object(class.id(), EXPIRY_NAMES[0])
+                .await
+                .unwrap()
+                .id(),
+        )),
+        Family::ClassRelation
+        | Family::ObjectRelation
+        | Family::ExportTemplate
+        | Family::RemoteTarget
+        | Family::ComputedDefinitions
+        | Family::ClassSchema => None,
+    };
+    let scope = match family {
+        Family::Class | Family::Object | Family::ComputedDefinitions => HistoryPolicyScope::Class {
+            identity: current_identity(fixture, HistorySource::Class(class.id()).target())
+                .await
+                .resource(),
+        },
+        _ => HistoryPolicyScope::Collection {
+            identity: current_identity(
+                fixture,
+                HistorySource::Collection(class.collection_id()).target(),
+            )
+            .await
+            .resource(),
+        },
+    };
+    let key = HistoryPolicyKey::new(family, scope).unwrap();
+    apply_expiry_policy(fixture, key, trigger, actor).await;
+    // Close a version in the same collection but outside the governing class.
+    let sibling = if family == Family::Object {
+        let other = fixture.create_class("expiry_sibling_class").await.unwrap();
+        let object = fixture
+            .create_object(other.id(), "sibling_original")
+            .await
+            .unwrap();
+        let original = current_identity(fixture, HistorySource::Object(object.id()).target()).await;
+        fixture
+            .rename_object(object.id(), "sibling_live")
+            .await
+            .unwrap();
+        Some((object, original))
+    } else {
+        None
+    };
+    let mut closed = Vec::new();
+    let before_updates = FamilyImage::read(fixture.capture(true).await.unwrap(), family);
+    if let Some(resource) = source {
+        for next in &EXPIRY_NAMES[1..] {
+            closed.push(current_identity(fixture, resource.target()).await);
+            resource.update(fixture, next).await;
+        }
+    } else {
+        match family {
+            Family::ClassRelation => fixture.close_class_relation_versions(&class).await,
+            Family::ObjectRelation => fixture.close_object_relation_versions(&class).await,
+            Family::ExportTemplate => fixture.close_export_template_versions().await,
+            Family::RemoteTarget => fixture.close_remote_target_versions().await,
+            Family::ComputedDefinitions => fixture.close_computed_definition_versions(&class).await,
+            Family::ClassSchema => fixture.create_expirable_schema_events().await,
+            _ => unreachable!("resource versions prepared above"),
+        }
+        .unwrap();
+    }
+    let backup = fixture.capture(true).await.unwrap();
+    let mut survivors = FamilyImage::read(backup.clone(), family);
+    if source.is_none() {
+        closed = survivors.newly_closed_since(&before_updates);
+    }
+    assert!(
+        closed.len() >= 3,
+        "exercise multiple independent receipts for {family:?}"
+    );
+    survivors.remove_expected(&closed);
+
+    ExpiryHistory {
+        key,
+        class,
+        source,
+        sibling,
+        closed,
+        backup,
+        survivors,
+    }
+}
+
 #[rstest]
 #[case::postgres_restore_first(StorageBackendKind::Postgres, false)]
 #[case::postgres_expiry_first(StorageBackendKind::Postgres, true)]
@@ -195,48 +312,6 @@ async fn full_history_restore_replays_exact_expiry_and_preserves_first_receipts(
         } = signed;
         let storage = fixture.storage();
         let actor = PrincipalIdentity::generate();
-        let class = fixture.create_class("expiry_restore_scope").await.unwrap();
-        let versions = [
-            "expiry_original",
-            "expiry_second",
-            "expiry_third",
-            "expiry_live",
-        ];
-        let source = match family {
-            Family::Collection => Some(HistorySource::Collection(class.collection_id())),
-            Family::Class => Some(HistorySource::Class(class.id())),
-            Family::Object => Some(HistorySource::Object(
-                fixture
-                    .create_object(class.id(), versions[0])
-                    .await
-                    .unwrap()
-                    .id(),
-            )),
-            Family::ClassRelation
-            | Family::ObjectRelation
-            | Family::ExportTemplate
-            | Family::RemoteTarget
-            | Family::ComputedDefinitions
-            | Family::ClassSchema => None,
-        };
-        let scope = match family {
-            Family::Class | Family::Object | Family::ComputedDefinitions => {
-                HistoryPolicyScope::Class {
-                    identity: current_identity(fixture, HistorySource::Class(class.id()).target())
-                        .await
-                        .resource(),
-                }
-            }
-            _ => HistoryPolicyScope::Collection {
-                identity: current_identity(
-                    fixture,
-                    HistorySource::Collection(class.collection_id()).target(),
-                )
-                .await
-                .resource(),
-            },
-        };
-        let key = HistoryPolicyKey::new(family, scope).unwrap();
         let trigger = if size {
             HistoryExpiryTrigger::LogicalSize {
                 upper_logical_bytes: HistoryLogicalBytes::new(1).unwrap(),
@@ -248,55 +323,16 @@ async fn full_history_restore_replays_exact_expiry_and_preserves_first_receipts(
                 deleted_age_seconds: None,
             }
         };
-        apply_expiry_policy(fixture, key, trigger, actor).await;
-        // Close a version in the same collection but outside the governing class.
-        let sibling = if family == Family::Object {
-            let other = fixture.create_class("expiry_sibling_class").await.unwrap();
-            let object = fixture
-                .create_object(other.id(), "sibling_original")
-                .await
-                .unwrap();
-            let original =
-                current_identity(fixture, HistorySource::Object(object.id()).target()).await;
-            fixture
-                .rename_object(object.id(), "sibling_live")
-                .await
-                .unwrap();
-            Some((object, original))
-        } else {
-            None
-        };
-        let mut closed = Vec::new();
-        let before_updates = FamilyImage::read(fixture.capture(true).await.unwrap(), family);
-        if let Some(resource) = source {
-            for next in &versions[1..] {
-                closed.push(current_identity(fixture, resource.target()).await);
-                resource.update(fixture, next).await;
-            }
-        } else {
-            match family {
-                Family::ClassRelation => fixture.close_class_relation_versions(&class).await,
-                Family::ObjectRelation => fixture.close_object_relation_versions(&class).await,
-                Family::ExportTemplate => fixture.close_export_template_versions().await,
-                Family::RemoteTarget => fixture.close_remote_target_versions().await,
-                Family::ComputedDefinitions => {
-                    fixture.close_computed_definition_versions(&class).await
-                }
-                Family::ClassSchema => fixture.create_expirable_schema_events().await,
-                _ => unreachable!("resource versions prepared above"),
-            }
-            .unwrap();
-        }
-        let backup = fixture.capture(true).await.unwrap();
-        let mut survivors = FamilyImage::read(backup.clone(), family);
-        if source.is_none() {
-            closed = survivors.newly_closed_since(&before_updates);
-        }
-        assert!(
-            closed.len() >= 3,
-            "exercise multiple independent receipts for {family:?}"
-        );
-        survivors.remove_expected(&closed);
+        let ExpiryHistory {
+            key,
+            class,
+            source,
+            sibling,
+            closed,
+            backup,
+            survivors,
+        } = prepare_expiry_history(fixture, family, trigger, actor).await;
+        let scope = key.scope();
         let runtime = storage.register_history_runtime(None).await.unwrap();
         let application = storage
             .capture_application_execution(Some(runtime.owner()))
@@ -452,7 +488,7 @@ async fn full_history_restore_replays_exact_expiry_and_preserves_first_receipts(
                 assert_eq!(facts.object_id(), id);
                 assert_eq!(facts.class_id(), class.id());
                 assert_eq!(facts.collection_id(), class.collection_id());
-                assert_eq!(facts.name(), versions[index]);
+                assert_eq!(facts.name(), EXPIRY_NAMES[index]);
             }
         }
         let target = manifest.members()[0].target();

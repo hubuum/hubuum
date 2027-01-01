@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use hubuum_domain::{PrincipalId, PrincipalIdentity};
 use hubuum_storage_core::{
-    ApplicationFence, DeletionCheckpointIdentity, HistoryAuthorityRevision,
-    HistoryExpiryTaskCheckpoint, HistoryExposureProtection, HistoryHoldTransition,
-    HistoryLifecycleControlChange, HistoryLifecycleOperationEvidence, HistoryLifecycleScan,
-    HistoryLifecycleSnapshot, HistoryLifecycleStorage, HistoryLogicalBytes,
+    ApplicationFence, ControlCheckpointCapture, DeletionCheckpointIdentity,
+    HistoryAuthorityRevision, HistoryExpiryTaskCheckpoint, HistoryExposureProtection,
+    HistoryHoldTransition, HistoryLifecycleControlChange, HistoryLifecycleOperationEvidence,
+    HistoryLifecycleScan, HistoryLifecycleSnapshot, HistoryLifecycleStorage, HistoryLogicalBytes,
     HistoryPolicyApplyError, HistoryPolicyApplyRequest, HistoryPolicyChange, HistoryPolicyPreview,
     HistoryPolicyRecord, HistoryPolicyReference, HistoryPolicyReviewConflict, HistoryPreviewImpact,
     HistoryRetentionHold, HistorySizeAccounting, HistorySizePressure, LogicalIdentityStorage,
@@ -108,6 +108,14 @@ fn apply_error(error: HistoryPolicyApplyError) -> ApiError {
         HistoryPolicyApplyError::Conflict(reason) => ApiError::HistoryPolicyReview(reason),
     }
 }
+
+fn apply_protection_error(error: ApiError) -> ApiError {
+    match error {
+        ApiError::ServiceUnavailable(_) => ApiError::HistoryPolicyProtectionUnavailable,
+        other => other,
+    }
+}
+
 async fn session(options: &ControlRecoveryOptions) -> Result<CheckpointSession, ApiError> {
     try_session(options).await?.ok_or_else(repository_busy)
 }
@@ -136,20 +144,24 @@ pub(crate) async fn apply(
     request: HistoryPolicyApplyRequest,
 ) -> Result<HistoryPolicyRecord, ApiError> {
     let principal = principal(context, admin).await?;
-    let session = session(options).await?;
+    let session = session(options).await.map_err(apply_protection_error)?;
     let storage = storage_handle(context);
     let before = storage.capture_control_checkpoint().await?;
     if !covers_checkpoint(&before, session.checkpoint()) {
-        return Err(unavailable(
-            "Recover current control authority before applying policy",
-        ));
+        return Err(ApiError::HistoryPolicyProtectionUnavailable);
     }
     let snapshot = storage.capture_history_lifecycle().await?;
     let change = snapshot
         .control()
         .apply(request, principal, snapshot.fence(), snapshot.observed_at())
         .map_err(apply_error)?;
-    let applied = commit_protected(context, session, change).await?;
+    // Only repository failures carry the protection reason. Preserve storage
+    // errors from the commit and checkpoint capture, including their own 503s.
+    let applied = storage.commit_history_lifecycle(change).await?;
+    let capture = storage.capture_control_checkpoint().await?;
+    let (applied, _) = publish_snapshot(capture, session, applied)
+        .await
+        .map_err(apply_protection_error)?;
     applied
         .control()
         .authority()
@@ -174,12 +186,19 @@ async fn commit_protected(
 
 async fn protect_snapshot(
     context: &AppContext,
+    session: CheckpointSession,
+    applied: HistoryLifecycleSnapshot,
+) -> Result<(HistoryLifecycleSnapshot, CheckpointSession), ApiError> {
+    let capture = storage_handle(context).capture_control_checkpoint().await?;
+    publish_snapshot(capture, session, applied).await
+}
+
+async fn publish_snapshot(
+    capture: ControlCheckpointCapture,
     mut session: CheckpointSession,
     applied: HistoryLifecycleSnapshot,
 ) -> Result<(HistoryLifecycleSnapshot, CheckpointSession), ApiError> {
-    let storage = storage_handle(context);
     let expected_authority = applied.control().authority().clone();
-    let capture = storage.capture_control_checkpoint().await?;
     if !capture
         .history_lifecycle()
         .is_some_and(|authority| authority.covers(&expected_authority))
