@@ -65,8 +65,9 @@ cleanup share the restore database. Both hold `RESTORE_TEST_LOCK` through
 fixture cleanup so they can check publication state in isolation.
 
 On Unix the signed history-expiry crash test starts its own worker subprocess
-and kills it either after signing the batch or after its first committed
-removal. Run the parent through the runner so that the child inherits the
+and kills it after signing the manifest, after the first or last committed
+removal, or after signing completion but before settling the task.
+Run the parent through the runner so that the child inherits the
 disposable restore database and role settings.
 The ignored child fixture requires the parent's policy and signed repository.
 

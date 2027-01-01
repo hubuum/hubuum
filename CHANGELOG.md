@@ -9,6 +9,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Project 3 administrators can trace a hot history expiry run from
+  admission to its first claim and final outcome in the event history.
+  **Breaking for Project 3 storage adapters using earlier 0.20 builds.**
+  Upgrade adapters together to [record each run transition](docs/storage_adapter_sdk.md#upgrading-from-019-to-020)
+  atomically with its task. No database migration is needed for this change.
+  Production expiry remains disabled (#513, #550).
+
 - Project 3 can verify a group of retained collection versions and all
   their declared dependencies before releasing any rows. Public archive
   tasks still select one collection. Adapters using the 0.20 development
@@ -1127,6 +1134,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [adapter migration guide](docs/storage_adapter_sdk.md#shared-task-acknowledgements).
 
 ### Fixed
+
+- History policy updates now return 404 for an unknown review or one owned
+  by another administrator even after the policy changes. Clients should
+  handle an inaccessible, mismatched or expired review before retrying a
+  stale revision (#513).
+
+- Prometheus now counts all four history policy review rejections in
+  `hubuum_api_errors_total`. Administrators can distinguish an unknown,
+  expired, mismatched or stale review without exposing review identifiers
+  in metric labels (#513).
 
 - OpenAPI now lists the history section names that the server already sends,
   including `collection_history`. Regenerate clients that used the previous

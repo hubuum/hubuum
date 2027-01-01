@@ -10,6 +10,7 @@ use std::future::{Future, ready};
 use std::panic::{AssertUnwindSafe, resume_unwind};
 
 mod removal_race;
+mod run_audit;
 
 async fn phase<T>(
     fixture: &Fixture,
@@ -334,6 +335,13 @@ impl TaskFixture {
             owner(connection).await?;
             restore_target.validate_connection(connection).await?;
             if let Some(id) = cleanup_task {
+                // Run-level events are outside the history authority restored by Fixture.
+                connection.batch_execute("SET LOCAL events.allow_purge='on'").await?;
+                sql_query("DELETE FROM public.events WHERE entity_type='lifecycle'
+                    AND metadata #>> '{lifecycle,name}' LIKE 'lifecycle.run.%'
+                    AND metadata #>> '{lifecycle,operation_id}' =
+                        (SELECT logical_identity #>> '{subject,identity,identity}' FROM public.tasks WHERE id=$1)")
+                    .bind::<Integer,_>(id.id()).execute(connection).await?;
                 sql_query("DELETE FROM hubuum_control.task_accounting WHERE task_id=$1").bind::<Integer,_>(id.id()).execute(connection).await?;
                 sql_query("DELETE FROM public.tasks WHERE id=$1").bind::<Integer,_>(id.id()).execute(connection).await?;
             }
@@ -1469,6 +1477,7 @@ async fn native_recovery_adopts_partial_batch_and_preserves_original_receipts(#[
             StorageTaskEventInput::new("succeeded","Recovered batch protected and complete"),StorageTaskCompletionPayload::HistoryExpiry))).await?;
         assert!(finished.checkpoint().is_none());
         assert_eq!(recover_task(&test,checkpoint.batch()).await?.unwrap().id(),finished.id());
+        run_audit::assert_recovered(&test, &finished, checkpoint.batch(), count).await?;
         if mode != "purged" {
             let old=phase(&test.fixture,&test.scope,test.fixture.storage.get_task_access(test.task.id())).await?.into_parts().0;
             assert!(old.status().is_terminal());
@@ -1479,71 +1488,78 @@ async fn native_recovery_adopts_partial_batch_and_preserves_original_receipts(#[
     result.unwrap();
 }
 
+async fn submissions(
+    test: &TaskFixture,
+) -> Result<(HistoryExpiryTaskSubmission, HistoryExpiryTaskSubmission), StorageError> {
+    phase(
+        &test.fixture,
+        &test.scope,
+        test.fixture.storage.fail_task(StorageTaskFailure::new(
+            test.lease.clone(),
+            "Admission fixture retires its seed task",
+            StorageTaskEventInput::new("failed", "Fixture task retired"),
+        )),
+    )
+    .await?;
+    let snapshot = test.fixture.storage.capture_history_lifecycle().await?;
+    let root = snapshot
+        .control()
+        .authority()
+        .policies()
+        .records()
+        .last()
+        .expect("seed policy");
+    let principal = phase(
+        &test.fixture,
+        &test.scope,
+        test.fixture
+            .storage
+            .resolve_logical_identity(StorageIdentityTarget::Principal(
+                PrincipalId::new(test.user.id()).unwrap(),
+            )),
+    )
+    .await?;
+    let Some(StorageIdentitySubject::Principal { identity }) = principal.subject() else {
+        panic!("fixture principal")
+    };
+    let application = ApplicationFence::new(
+        snapshot.fence().incarnation(),
+        snapshot.fence().deletion_revision().value() as i64,
+    )
+    .unwrap();
+    let scan = HistoryLifecycleScan::new(root.proposal().key(), 1000).unwrap();
+    let manual = HistoryExpiryTaskSubmission::manual(
+        scan.clone(),
+        application,
+        PrincipalId::new(test.user.id()).unwrap(),
+        identity.known_identity().unwrap(),
+    );
+    let periodic = HistoryExpiryTaskSubmission::periodic(scan, application, root).unwrap();
+    assert_eq!(
+        periodic.payload().origin(),
+        &HistoryExpiryOrigin::Scheduled {
+            initiator: Some(root.principal()),
+            policy: Some(HistoryPolicyReference::from(root))
+        }
+    );
+    Ok((manual, periodic))
+}
+
 #[rstest::rstest]
 #[case::manual_first(true)]
 #[case::periodic_first(false)]
 #[tokio::test]
 async fn native_concurrent_triggers_preserve_the_shared_scope_owner(#[case] manual_first: bool) {
-    use hubuum_storage_core::{HistoryExpiryTaskSubmission, HistoryPolicyReference};
     let _guard = CONTROL_LOCK.lock().await;
     let mut test = TaskFixture::new(StorageIdentityHistoryKind::Object).await;
     let result = async {
-        phase(
-            &test.fixture,
-            &test.scope,
-            test.fixture.storage.fail_task(StorageTaskFailure::new(
-                test.lease.clone(),
-                "Admission fixture retires its seed task",
-                StorageTaskEventInput::new("failed", "Fixture task retired"),
-            )),
-        )
-        .await?;
-        let snapshot = test.fixture.storage.capture_history_lifecycle().await?;
-        let root = snapshot
-            .control()
-            .authority()
-            .policies()
-            .records()
-            .last()
-            .expect("seed policy");
-        let principal = phase(
-            &test.fixture,
-            &test.scope,
-            test.fixture
-                .storage
-                .resolve_logical_identity(StorageIdentityTarget::Principal(
-                    PrincipalId::new(test.user.id()).unwrap(),
-                )),
-        )
-        .await?;
-        let Some(StorageIdentitySubject::Principal { identity }) = principal.subject() else {
-            panic!("fixture principal")
-        };
-        let application = ApplicationFence::new(
-            snapshot.fence().incarnation(),
-            snapshot.fence().deletion_revision().value() as i64,
-        )
-        .unwrap();
-        let scan = HistoryLifecycleScan::new(root.proposal().key(), 1000).unwrap();
-        let manual = HistoryExpiryTaskSubmission::manual(
-            scan.clone(),
-            application,
-            PrincipalId::new(test.user.id()).unwrap(),
-            identity.known_identity().unwrap(),
-        );
-        let periodic = HistoryExpiryTaskSubmission::periodic(scan, application, root).unwrap();
-        assert_eq!(
-            periodic.payload().origin(),
-            &HistoryExpiryOrigin::Scheduled {
-                initiator: Some(root.principal()),
-                policy: Some(HistoryPolicyReference::from(root))
-            }
-        );
+        let (manual, periodic) = submissions(&test).await?;
         let (first, second) = if manual_first {
             (manual, periodic)
         } else {
             (periodic, manual)
         };
+        let origin = first.payload().origin().clone();
         let original = test
             .fixture
             .storage
@@ -1570,6 +1586,7 @@ async fn native_concurrent_triggers_preserve_the_shared_scope_owner(#[case] manu
             assert!(!result.created());
             assert_eq!(result.task(), original.task());
         }
+        run_audit::assert_requested(&test, original.task(), &origin).await?;
         Ok::<_, StorageError>(())
     }
     .await;

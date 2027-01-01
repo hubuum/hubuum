@@ -779,6 +779,55 @@ fn changed_proposal_cannot_reuse_issued_review() {
         Err(HistoryPolicyReviewConflict::PreviewMismatch)
     );
 }
+
+#[rstest]
+#[case::original(101, None, HistoryPolicyReviewConflict::StalePreview)]
+#[case::expired(400, None, HistoryPolicyReviewConflict::PreviewExpired)]
+#[case::other_principal(
+    101,
+    Some(PrincipalIdentity::generate()),
+    HistoryPolicyReviewConflict::InaccessiblePreview
+)]
+#[case::other_after_expiry(
+    400,
+    Some(PrincipalIdentity::generate()),
+    HistoryPolicyReviewConflict::InaccessiblePreview
+)]
+fn superseded_policy_keeps_the_review_bound_to_its_owner_and_deadline(
+    #[case] now: i64,
+    #[case] other: Option<PrincipalIdentity>,
+    #[case] expected: HistoryPolicyReviewConflict,
+) {
+    let (preview, owner, fence) = preview_fixture();
+    let request = HistoryPolicyApplyRequest::new(
+        preview.proposal().clone(),
+        Some(preview.reference().clone()),
+    );
+    let applied = HistoryLifecycleControl::empty()
+        .issue_preview(preview, fence)
+        .unwrap()
+        .next()
+        .apply(request.clone(), owner, fence, at(100))
+        .unwrap();
+    let snapshot = HistoryLifecycleSnapshot::new(
+        applied.next().clone(),
+        fence.incarnation(),
+        fence.deletion_revision(),
+        at(now),
+    )
+    .unwrap();
+    let error = snapshot
+        .control()
+        .apply(
+            request,
+            other.unwrap_or(owner),
+            snapshot.fence(),
+            snapshot.observed_at(),
+        )
+        .unwrap_err();
+    assert!(matches!(error, HistoryPolicyApplyError::Conflict(reason) if reason == expected));
+}
+
 #[test]
 fn persisted_review_does_not_accept_renewed_expiry() {
     let (preview, _, _) = preview_fixture();

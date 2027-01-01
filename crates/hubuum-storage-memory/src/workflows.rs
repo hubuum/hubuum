@@ -1,7 +1,7 @@
 use super::*;
 use hubuum_domain::TaskIdentity;
-use hubuum_storage_core::StorageBackupTaskContent;
 use hubuum_storage_core::StorageTaskReadTarget;
+use hubuum_storage_core::{HistoryExpiryRunTransition, StorageBackupTaskContent};
 use hubuum_storage_core::{StorageExportTemplateRun, StorageExportTemplateRunTarget};
 
 #[async_trait]
@@ -647,7 +647,12 @@ impl TaskExecutionStorage for MemoryStorage {
         // A restored checkpoint also consumes resident capacity. The claim,
         // deadline and scheduling turn must roll back together if it cannot fit.
         let mut guard = state;
-        let mut staged = continuation.as_ref().map(|_| guard.clone());
+        // A failed first-claim audit must roll back the scheduler turn, lease
+        // and capacity charge even when there is no archive continuation.
+        let selected = &guard.tasks[&task_id.id()];
+        let first_expiry_claim =
+            selected.kind == StorageTaskKind::HistoryExpiry && selected.attempt_count == 0;
+        let mut staged = (continuation.is_some() || first_expiry_claim).then(|| guard.clone());
         let state = staged.as_mut().unwrap_or(&mut guard);
         let expires_at = now
             .checked_add_signed(Duration::milliseconds(
@@ -695,6 +700,9 @@ impl TaskExecutionStorage for MemoryStorage {
                 "Task claimed for validation",
             ),
         )?;
+        if first_expiry_claim {
+            state.append_expiry_run_event(&projection, HistoryExpiryRunTransition::Started, now)?;
+        }
         let claim = StorageTaskClaim::try_new(projection, lease).map_err(invalid_contract_value)?;
         state.task_capacity.scheduler.commit_selection(selection);
         if let Some(recovered) = staged {
@@ -733,10 +741,9 @@ impl TaskExecutionStorage for MemoryStorage {
         if batch_size == 0 {
             return Ok(Vec::new());
         }
-        let mut state = self.state.write_control().await;
-        state.task_capacity = state.task_accounting_snapshot()?;
+        let mut guard = self.state.write_control().await;
         let now = Utc::now();
-        let task_ids = state
+        let task_ids = guard
             .tasks
             .values()
             .filter(|task| {
@@ -760,7 +767,17 @@ impl TaskExecutionStorage for MemoryStorage {
             .take(batch_size)
             .map(|task| task.id)
             .collect::<Vec<_>>();
-        state.event_sequences.after(task_ids.len())?;
+        guard.event_sequences.after(task_ids.len())?;
+        // One task event per lease does not cover a required lifecycle audit.
+        // Stage the whole batch once so a later refusal also rolls back earlier
+        // settlements, without copying the backend on idle recovery polls.
+        let audited_stop = task_ids.iter().any(|id| {
+            let task = &guard.tasks[&id.id()];
+            task.requires_stop_audit() && task.control.stop_reason(now).is_some()
+        });
+        let mut staged = audited_stop.then(|| guard.clone());
+        let state = staged.as_mut().unwrap_or(&mut guard);
+        state.task_capacity = state.task_accounting_snapshot()?;
         let mut recovered = Vec::with_capacity(task_ids.len());
         for task_id in task_ids {
             if state
@@ -768,7 +785,7 @@ impl TaskExecutionStorage for MemoryStorage {
                 .get(&task_id.id())
                 .is_some_and(|task| task.control.stop_reason(now).is_some())
             {
-                recovered.push(state.finish_stopped_task(task_id, now, None)?);
+                recovered.push(state.finish_stopped_task_in_place(task_id, now, None)?);
                 continue;
             }
             let has_schema_work = state.schema_work.contains_key(&task_id.id());
@@ -874,6 +891,9 @@ impl TaskExecutionStorage for MemoryStorage {
             recovered.push(state.projected_task(id)?);
         }
         state.task_capacity = state.task_accounting_snapshot()?;
+        if let Some(committed) = staged {
+            *guard = committed;
+        }
         Ok(recovered)
     }
 
@@ -970,7 +990,7 @@ impl TaskExecutionStorage for MemoryStorage {
                 state.store_remote_call_result(lease.task_id(), artifact, now, phase)?;
                 state.account_task_output(lease.task_id())?;
             }
-            let stopped = state.finish_stopped_task(lease.task_id(), now, None)?;
+            let stopped = state.finish_worker_stop(lease.task_id(), now)?;
             *guard = state;
             return Ok(stopped);
         }
@@ -1016,6 +1036,11 @@ impl TaskExecutionStorage for MemoryStorage {
                     "History expiry completion counts differ from exact receipts",
                 ));
             }
+            state.append_expiry_run_event(
+                &projected,
+                HistoryExpiryRunTransition::Completed,
+                now,
+            )?;
         }
         match payload {
             StorageTaskCompletionPayload::ArchiveQuery(output) => {
@@ -1207,17 +1232,22 @@ impl TaskExecutionStorage for MemoryStorage {
             return Err(invalid_task_lease());
         }
         if task.control.stop_reason(now).is_some() {
-            let stopped = state.finish_stopped_task(lease.task_id(), now, None)?;
+            let stopped = state.finish_worker_stop(lease.task_id(), now)?;
             *guard = state;
             return Ok(stopped);
         }
-        let succeeded = task.progress.succeeded();
-        let processed = task.progress.processed().max(1);
         task.status = StorageTaskStatus::Failed;
         task.summary = Some(summary);
-        task.progress =
-            StorageTaskProgress::try_new(task.progress.total(), processed, succeeded, 1)
-                .map_err(invalid_contract_value)?;
+        // Expiry counts describe durable removals, even when execution fails.
+        if task.kind != StorageTaskKind::HistoryExpiry {
+            task.progress = StorageTaskProgress::try_new(
+                task.progress.total(),
+                task.progress.processed().max(1),
+                task.progress.succeeded(),
+                1,
+            )
+            .map_err(invalid_contract_value)?;
+        }
         task.started_at = task.started_at.or(Some(now));
         task.finished_at = Some(now);
         task.request_payload = None;
@@ -1239,6 +1269,10 @@ impl TaskExecutionStorage for MemoryStorage {
                 .get_mut(&lease.task_id().id())
                 .expect("schema work exists")
                 .finish(StorageSchemaWorkStatus::Failed, epoch);
+        }
+        if HistoryExpiryRunTransition::applies_to(&projection) {
+            let original = guard.projected_task(lease.task_id())?;
+            state.append_expiry_run_event(&original, HistoryExpiryRunTransition::Failed, now)?;
         }
         if projection.kind() == StorageTaskKind::ArchiveQuery {
             let evidence = state
@@ -1889,6 +1923,24 @@ impl ExportTemplateStorage for MemoryStorage {
 }
 
 impl MemoryState {
+    pub(super) fn append_expiry_run_event(
+        &mut self,
+        task: &StorageTask,
+        transition: HistoryExpiryRunTransition,
+        at: DateTime<Utc>,
+    ) -> Result<(), StorageError> {
+        if !HistoryExpiryRunTransition::applies_to(task) {
+            return Ok(());
+        }
+        let evidence = self
+            .logical_identities
+            .record_ref(StorageIdentityTarget::Task(task.id()))?;
+        if let Some(event) = transition.event(task, evidence, at)? {
+            self.append_retained_lifecycle_events(vec![event])?;
+        }
+        Ok(())
+    }
+
     pub(super) fn create_task_on(
         &mut self,
         request: StorageTaskCreateRequest,

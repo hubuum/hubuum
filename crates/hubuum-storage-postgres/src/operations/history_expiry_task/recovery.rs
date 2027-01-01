@@ -165,7 +165,9 @@ pub(super) async fn create_on(
         .returning(TaskRow::as_returning())
         .get_result::<TaskRow>(connection)
         .await?;
-    validated_task_checkpoint(connection, &row).await?;
+    let stored = row.clone().into_storage()?;
+    let evidence = task_evidence(connection, row.id).await?;
+    checkpoint_from_task(&stored, &evidence)?;
     let provenance = match submitter {
         Some(principal) => {
             MutationProvenance::user_for_task(principal, Some(principal), TaskId::new(row.id)?)
@@ -173,8 +175,16 @@ pub(super) async fn create_on(
         None => system_provenance(&row)?,
     };
     append_task_lifecycle_event(connection, &row, payload.admission_event(), &provenance).await?;
+    append_run_event(
+        connection,
+        &stored,
+        &evidence,
+        HistoryExpiryRunTransition::Requested,
+        stored.created_at(),
+    )
+    .await?;
     crate::worker_notifications::notify_task_queue(connection, row.id).await?;
-    row.into_storage()
+    Ok(stored)
 }
 
 #[derive(QueryableByName)]

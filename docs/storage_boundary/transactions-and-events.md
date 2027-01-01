@@ -935,6 +935,15 @@ closure obligations. Both adapters reject stale application images, maintenance,
 unknown scopes and unavailable admission capacity. Production workers remain
 gated until restore and resource qualification is complete.
 
+For a [scoped hot expiry run](../history_retention.md#tracing-a-hot-expiry-run),
+write the request, first start and terminal outcome in their respective
+task transactions. Use the original identity and the pre-redaction task for
+settlement. Roll back scheduling, capacity, task events and lease changes
+together if the required run event fails. A batch of lease recoveries has
+one commit boundary. Coalescing, duplicate stop requests and replacement
+claims add no run transition. A recovery task has its own operation ID
+and preserves the interrupted run's identity and batch.
+
 Warm archive runs share this admission budget.
 `HistoryLifecycleStorage::submit_history_warm_archive_task` rechecks the closed
 version, original policy and destination under the admission lock. Repeated

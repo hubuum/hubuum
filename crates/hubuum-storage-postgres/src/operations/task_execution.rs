@@ -2,6 +2,7 @@
 use hubuum_storage_core::artifacts::VerifiedArtifact;
 use hubuum_storage_core::{
     HistoryArchiveReadyResult, HistoryArchiveRetrievalAccess, HistoryArchiveTaskResultPublication,
+    HistoryExpiryRunTransition,
 };
 use hubuum_storage_core::{StorageBackupTaskContent, TaskOutputMetadata};
 
@@ -902,14 +903,15 @@ async fn finalize_task_connection(
 ) -> Result<TaskRow, PostgresStorageError> {
     use crate::schema::tasks::dsl as tasks;
     let row = live_claimed_task(connection, claimed).await?;
+    let kind = stored_task_kind(&row)?;
     if let Some(reason) = row
-        .control(stored_task_kind(&row)?)?
+        .control(kind)?
         .stop_reason(database_now(connection).await?.and_utc())
     {
         let provenance = worker_provenance(&row)?;
         return super::task_control::finish_stopped_on(connection, row, reason, &provenance).await;
     }
-    if stored_task_kind(&row)? == StorageTaskKind::HistoryExpiry
+    if kind == StorageTaskKind::HistoryExpiry
         && matches!(
             update.status,
             StorageTaskStatus::Succeeded | StorageTaskStatus::PartiallySucceeded
@@ -942,6 +944,19 @@ async fn finalize_task_connection(
         Some(PublishedOutputTime(at)) => at,
         None => terminal_task_time(connection).await?,
     };
+    if kind == StorageTaskKind::HistoryExpiry {
+        let outcome = match update.status {
+            StorageTaskStatus::Succeeded => HistoryExpiryRunTransition::Completed,
+            StorageTaskStatus::Failed => HistoryExpiryRunTransition::Failed,
+            _ => {
+                return Err(PostgresStorageError::invalid_input(
+                    "Invalid history expiry outcome",
+                ));
+            }
+        };
+        super::history_expiry_task::append_run_outcome(connection, &row, outcome, finished_at)
+            .await?;
+    }
     let finalized = diesel::update(
         tasks::tasks
             .filter(tasks::id.eq(claimed.id))

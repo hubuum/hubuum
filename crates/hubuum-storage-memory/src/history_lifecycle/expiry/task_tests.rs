@@ -7,6 +7,8 @@ use hubuum_storage_core::{
 use hubuum_task_core::TaskExecutionLimit;
 use rstest::rstest;
 
+mod run_audit;
+
 fn claim_request() -> StorageTaskClaimRequest {
     StorageTaskClaimRequest::new(
         TaskWorkerId::generate(),
@@ -1089,6 +1091,17 @@ async fn recovery_adopts_partial_batch_without_reviving_original_task(#[case] mo
             .await
             .unwrap();
             assert!(finished.checkpoint().is_none());
+            let facts = run_audit::events(&storage, &finished).await;
+            let [requested, started, completed] = facts.as_slice() else {
+                panic!("expected exactly one cleanup request, claim and completion")
+            };
+            for event in [requested, started, completed] {
+                assert_eq!(event["run_id"], original.manifest().run().to_string());
+                assert_eq!(event["batch_id"], checkpoint.batch().to_string());
+                assert_eq!(event["attribution"]["trigger"], "recovery");
+            }
+            assert_eq!(completed["name"], "lifecycle.run.completed");
+            assert_eq!(completed["counts"]["versions"], count);
             assert_eq!(
                 storage
                     .recover_history_expiry_task(checkpoint.batch())
@@ -1180,6 +1193,42 @@ async fn concurrent_triggers_share_scope_without_refreshing_original_task(
                 assert_eq!(result.task(), original.task());
             }
             assert_eq!(storage.state.read_control().await.tasks.len(), 1);
+            let facts = run_audit::events(&storage, original.task()).await;
+            let [requested] = facts.as_slice() else {
+                panic!("coalescing must preserve the first admission event")
+            };
+            assert_eq!(requested["name"], "lifecycle.run.requested");
+            assert_eq!(requested["operation_revision"], "1");
+            assert_eq!(
+                requested["attribution"]["trigger"],
+                if manual_first { "manual" } else { "scheduled" }
+            );
+            assert!(requested["batch_id"].is_null());
+            let policy = snapshot
+                .control()
+                .authority()
+                .policies()
+                .records()
+                .last()
+                .unwrap();
+            let actor = identity.known_identity().unwrap();
+            let initiator = if manual_first {
+                actor
+            } else {
+                policy.principal()
+            };
+            assert_eq!(
+                requested["attribution"]["initiator_principal_uuid"],
+                serde_json::json!(initiator)
+            );
+            assert_eq!(
+                requested["attribution"]["actor_principal_uuid"],
+                serde_json::json!(manual_first.then_some(actor))
+            );
+            assert_eq!(
+                requested["authority"]["policy_revision"],
+                serde_json::json!((!manual_first).then(|| policy.revision()))
+            );
         })
         .await;
     storage.unregister_runtime(runtime).await.unwrap();

@@ -330,16 +330,17 @@ async fn runtime_applies_only_an_issued_revision_bound_review(#[case] warm: bool
         )
         .await
         .unwrap();
+    let request = HistoryPolicyApplyRequest::new(
+        preview.proposal().clone(),
+        Some(preview.reference().clone()),
+    );
     let change = issued
         .control()
         .apply(
-            HistoryPolicyApplyRequest::new(
-                preview.proposal().clone(),
-                Some(preview.reference().clone()),
-            ),
+            request.clone(),
             principal,
             issued.fence(),
-            Utc::now(),
+            issued.observed_at(),
         )
         .unwrap();
     let result = fixture
@@ -347,6 +348,7 @@ async fn runtime_applies_only_an_issued_revision_bound_review(#[case] warm: bool
         .commit_history_lifecycle(change.clone())
         .await;
     let stale = fixture.storage.commit_history_lifecycle(change).await;
+    let current = fixture.storage.capture_history_lifecycle().await.unwrap();
     let saved = fixture.storage.capture_control_checkpoint().await.unwrap();
     if let Some((_, id)) = warm_scope {
         cleanup_expiry_fixture(fixture, id, Uuid::nil()).await;
@@ -371,6 +373,28 @@ async fn runtime_applies_only_an_issued_revision_bound_review(#[case] warm: bool
     }
     assert!(result.is_ok());
     assert!(matches!(stale, Err(error) if error.kind() == StorageErrorKind::Conflict));
+    // Reload the committed registry. Only its issuing principal may observe a
+    // stale review when retrying the original HTTP request after a lost reply.
+    let replay = |actor| {
+        current.control().apply(
+            request.clone(),
+            actor,
+            current.fence(),
+            current.observed_at(),
+        )
+    };
+    assert!(matches!(
+        replay(principal),
+        Err(HistoryPolicyApplyError::Conflict(
+            HistoryPolicyReviewConflict::StalePreview
+        ))
+    ));
+    assert!(matches!(
+        replay(PrincipalIdentity::generate()),
+        Err(HistoryPolicyApplyError::Conflict(
+            HistoryPolicyReviewConflict::InaccessiblePreview
+        ))
+    ));
 }
 
 async fn review_closed_collection(id: i32) -> HistoryLifecycleScanResult {

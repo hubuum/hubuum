@@ -1,5 +1,15 @@
 use super::*;
+use hubuum_storage_core::HistoryExpiryRunTransition;
 use serde_json::{Value, json};
+
+impl MemoryTaskRecord {
+    pub(super) fn requires_stop_audit(&self) -> bool {
+        matches!(
+            self.kind,
+            StorageTaskKind::ArchiveQuery | StorageTaskKind::HistoryExpiry
+        )
+    }
+}
 
 impl MemoryStorage {
     pub(super) async fn request_cancellation(
@@ -311,7 +321,7 @@ impl MemoryState {
         if self
             .tasks
             .get(&id.id())
-            .is_some_and(|t| t.kind == StorageTaskKind::ArchiveQuery)
+            .is_some_and(MemoryTaskRecord::requires_stop_audit)
         {
             let mut next = self.clone();
             let stopped = next.finish_stopped_task_in_place(id, now, context)?;
@@ -321,7 +331,23 @@ impl MemoryState {
         self.finish_stopped_task_in_place(id, now, context)
     }
 
-    fn finish_stopped_task_in_place(
+    /// Completion and failure already own a staged state. Record a racing
+    /// expiry stop under the worker settling the lease.
+    pub(super) fn finish_worker_stop(
+        &mut self,
+        id: TaskId,
+        now: DateTime<Utc>,
+    ) -> Result<StorageTask, StorageError> {
+        let task = self.tasks.get(&id.id()).ok_or_else(invalid_task_lease)?;
+        let worker = (task.kind == StorageTaskKind::HistoryExpiry).then(|| {
+            EventContext::from_mutation(MutationProvenance::worker(task.initiator_principal_id, id))
+                .with_trace_link(task.trace_link.clone())
+        });
+        self.finish_stopped_task_in_place(id, now, worker.as_ref())
+    }
+
+    /// Callers stage any state that requires an additional lifecycle audit.
+    pub(super) fn finish_stopped_task_in_place(
         &mut self,
         id: TaskId,
         now: DateTime<Utc>,
@@ -424,6 +450,14 @@ impl MemoryState {
             None
         };
         if status == StorageTaskStatus::Cancelled {
+            if kind == StorageTaskKind::HistoryExpiry {
+                let actor = context.map_or(ActorKind::System, EventContext::actor_kind);
+                self.append_expiry_run_event(
+                    &task.projection()?,
+                    HistoryExpiryRunTransition::Stopped { reason, actor },
+                    now,
+                )?;
+            }
             if kind == StorageTaskKind::ArchiveQuery {
                 self.withdraw_cancelled_archive_task(id);
             }

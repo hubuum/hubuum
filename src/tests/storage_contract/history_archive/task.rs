@@ -837,12 +837,20 @@ async fn claim_archive_task(
     ctx: &TestContext,
     task: &StorageTask,
 ) -> crate::services::tasks::ClaimedTask {
+    claim_archive_task_as(ctx, task, TaskWorkerId::generate()).await
+}
+
+async fn claim_archive_task_as(
+    ctx: &TestContext,
+    task: &StorageTask,
+    worker: TaskWorkerId,
+) -> crate::services::tasks::ClaimedTask {
     use crate::services::tasks::claim_next_task;
 
     let claimed = claim_next_task(
         &ctx.storage,
         StorageTaskClaimRequest::new(
-            TaskWorkerId::generate(),
+            worker,
             StorageTaskLeaseDuration::from_milliseconds(60000).unwrap(),
         )
         .with_kinds(TaskWorkerKinds::new(&[StorageTaskKind::ArchiveQuery]).unwrap()),

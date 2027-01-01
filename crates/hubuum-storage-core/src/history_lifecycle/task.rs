@@ -12,8 +12,10 @@ use crate::{
     TaskMetadataDetails,
 };
 
+mod run;
 #[cfg(test)]
 mod tests;
+pub use run::HistoryExpiryRunTransition;
 
 /// Approval issued by the trusted service after configured authorization.
 /// It is neither deserializable task input nor a durable permission grant.
