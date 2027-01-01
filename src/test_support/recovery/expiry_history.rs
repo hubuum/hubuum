@@ -43,6 +43,25 @@ impl RestoreContractFixture {
             .map(|_| ())
     }
 
+    /// Reconcile one interrupted provider publication under the offline recovery lock.
+    #[cfg(unix)]
+    pub async fn recover_with_archive_cleanup(
+        &self,
+        directory: &Path,
+        key: &Path,
+        publication: uuid::Uuid,
+        provider: &Path,
+    ) -> Result<(), ApiError> {
+        deletion_recovery::recover_with_archive_cleanup(
+            &self.storage,
+            directory,
+            key,
+            Some((publication, provider)),
+        )
+        .await
+        .map(|_| ())
+    }
+
     pub async fn reapply_recovered_control(
         &self,
         directory: &Path,

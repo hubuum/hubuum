@@ -13,6 +13,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::time::sleep;
 
+mod external;
+
 const PAUSED: &str = "expiry-paused ";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -75,6 +77,7 @@ async fn pause_history_worker() {
                 assert!(next.admitted());
                 assert_eq!(next.needs_receipt_protection(), index + 1 == members);
             }
+            external::stage_if_requested(&pool, &scope).await;
             if matches!(stop, StopAfter::ProtectedCompletion) {
                 let receipts = history_replay_fixture_protection(&pool, directory, key_file)
                     .await
@@ -120,6 +123,15 @@ struct Ownership {
 }
 
 async fn ownership(pool: &PostgresPool, task: TaskId) -> (i64, i64) {
+    let (runtimes, claims, archive_claims) = all_ownership(pool, task).await;
+    assert_eq!(
+        archive_claims, 0,
+        "hot-only expiry must not claim a provider"
+    );
+    (runtimes, claims)
+}
+
+async fn all_ownership(pool: &PostgresPool, task: TaskId) -> (i64, i64, i64) {
     with_transaction(pool, async |connection| {
         if database_role_tests_enabled() {
             diesel::sql_query("SELECT set_config('role',$1,true)")
@@ -134,8 +146,7 @@ async fn ownership(pool: &PostgresPool, task: TaskId) -> (i64, i64) {
         .bind::<Integer, _>(task.id())
         .get_result::<Ownership>(connection)
         .await?;
-        assert_eq!(row.archive_claims, 0, "hot-only expiry must not claim a provider");
-        Ok::<_, PostgresStorageError>((row.runtimes, row.claims))
+        Ok::<_, PostgresStorageError>((row.runtimes, row.claims, row.archive_claims))
     })
     .await
     .unwrap()
@@ -145,6 +156,15 @@ async fn crash_worker(
     signed: &SignedRestore<'_>,
     key: HistoryPolicyKey,
     stop: StopAfter,
+) -> (Uuid, TaskId) {
+    crash_worker_with_archive(signed, key, stop, None).await
+}
+
+async fn crash_worker_with_archive(
+    signed: &SignedRestore<'_>,
+    key: HistoryPolicyKey,
+    stop: StopAfter,
+    source: Option<StorageRecordIdentity>,
 ) -> (Uuid, TaskId) {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -156,6 +176,10 @@ async fn crash_worker(
         .env(
             "HUBUUM_TEST_EXPIRY_CRASH",
             serde_json::to_string(&(key, stop)).unwrap(),
+        )
+        .env(
+            external::ARCHIVE_SOURCE,
+            serde_json::to_string(&source).unwrap(),
         )
         .current_dir(signed.repository.parent().unwrap())
         .stdout(Stdio::piped())
@@ -256,9 +280,23 @@ async fn assert_member_audit(worker: &PostgresStorage, intent: &HistoryExpiryInt
 #[case::last_removal(StopAfter::LastRemoval)]
 #[case::protected_completion(StopAfter::ProtectedCompletion)]
 #[tokio::test]
-async fn signed_recovery_reconciles_a_killed_history_worker_before_replay(#[case] stop: StopAfter) {
+async fn signed_recovery_reconciles_a_killed_history_worker_before_replay(
+    #[case] stop: StopAfter,
+    #[values(
+        Family::Collection,
+        Family::Class,
+        Family::Object,
+        Family::ClassRelation,
+        Family::ObjectRelation,
+        Family::ExportTemplate,
+        Family::RemoteTarget,
+        Family::ComputedDefinitions,
+        Family::ClassSchema
+    )]
+    family: Family,
+) {
     with_signed_restore(StorageBackendKind::Postgres, async |signed, admitted| {
-        verify_crash_recovery(signed, admitted, stop).await;
+        verify_crash_recovery(signed, admitted, stop, family).await;
     })
     .await;
 }
@@ -267,6 +305,7 @@ async fn verify_crash_recovery(
     signed: SignedRestore<'_>,
     admitted: &mut Option<AdmittedBackup>,
     stop: StopAfter,
+    family: Family,
 ) {
     let SignedRestore {
         fixture,
@@ -281,10 +320,22 @@ async fn verify_crash_recovery(
         2,
         DEFAULT_DB_STATEMENT_TIMEOUT_MS,
     ));
-    let (key, closed) = expiry_source(fixture).await;
-    let backup = fixture.capture(true).await.unwrap();
-    let mut survivors = FamilyImage::read(backup.clone(), Family::Collection);
-    survivors.remove_expected(&closed);
+    let ExpiryHistory {
+        key,
+        closed,
+        backup,
+        survivors,
+        ..
+    } = prepare_expiry_history(
+        fixture,
+        family,
+        HistoryExpiryTrigger::Age {
+            age_seconds: HistoryRetentionSeconds::new(0).unwrap(),
+            deleted_age_seconds: None,
+        },
+        PrincipalIdentity::generate(),
+    )
+    .await;
     let previous = storage.read_application_control().await.unwrap();
     let before_recovery = AssertUnwindSafe(async {
         let (batch, task) = crash_worker(&signed, key, stop).await;
@@ -370,7 +421,12 @@ async fn verify_crash_recovery(
         previous.fence().incarnation()
     );
     assert!(!quarantined.is_released_for(&storage.read_deletion_control().await.unwrap()));
+    assert_eq!(partial.manifest().key(), key);
     assert_eq!(partial.manifest().members().len(), closed.len());
+    for member in partial.manifest().members() {
+        assert_eq!(member.family(), family);
+        assert!(closed.contains(&member.target()));
+    }
     assert_eq!(partial.removals().len(), stop.removals(closed.len()));
     if until.is_some() {
         let blocked = fixture
@@ -396,7 +452,7 @@ async fn verify_crash_recovery(
     let mut observer = pool.get().await.unwrap();
     for &target in &closed {
         assert_eq!(
-            race::copy_present(&mut observer, Family::Collection, target).await,
+            race::copy_present(&mut observer, family, target).await,
             !partial
                 .removals()
                 .iter()
@@ -445,7 +501,7 @@ async fn verify_crash_recovery(
             .is_released_for(&storage.read_deletion_control().await.unwrap())
     );
     assert_eq!(
-        FamilyImage::read(fixture.capture(true).await.unwrap(), Family::Collection),
+        FamilyImage::read(fixture.capture(true).await.unwrap(), family),
         survivors
     );
     assert_member_audit(&worker, intent).await;
@@ -462,7 +518,7 @@ async fn verify_crash_recovery(
         Some(intent)
     );
     assert_eq!(
-        FamilyImage::read(fixture.capture(true).await.unwrap(), Family::Collection),
+        FamilyImage::read(fixture.capture(true).await.unwrap(), family),
         survivors
     );
     assert_member_audit(&worker, intent).await;

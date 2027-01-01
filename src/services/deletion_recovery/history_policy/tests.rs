@@ -809,7 +809,7 @@ async fn policy_listing_serializes_capture_with_checkpoint_publication() {
             HistoryPolicyApplyRequest::new(next, None),
         ));
         attempted.store(
-            matches!(result, Err(ApiError::ServiceUnavailable(_))),
+            matches!(result, Err(ApiError::HistoryPolicyProtectionUnavailable)),
             std::sync::atomic::Ordering::SeqCst,
         );
     }));
@@ -1068,7 +1068,10 @@ async fn a_review_without_current_independent_protection_cannot_acknowledge_appl
         HistoryPolicyApplyRequest::new(issued.proposal().clone(), Some(issued.reference().clone())),
     )
     .await;
-    assert!(matches!(result, Err(ApiError::ServiceUnavailable(_))));
+    assert!(matches!(
+        result,
+        Err(ApiError::HistoryPolicyProtectionUnavailable)
+    ));
     assert_eq!(
         storage_handle(&fixture.context)
             .capture_history_lifecycle()
@@ -1571,13 +1574,23 @@ async fn accounting_requires_unscoped_administrator_and_publishes_complete_measu
     }
 }
 
-#[derive(Default)]
-struct HideSizeRecovery(std::sync::Mutex<Option<PathBuf>>);
-impl hubuum_storage_core::StorageObserver for HideSizeRecovery {
+struct HideRecovery {
+    operation: &'static str,
+    directory: std::sync::Mutex<Option<PathBuf>>,
+}
+impl HideRecovery {
+    fn after(operation: &'static str) -> Self {
+        Self {
+            operation,
+            directory: std::sync::Mutex::new(None),
+        }
+    }
+}
+impl hubuum_storage_core::StorageObserver for HideRecovery {
     fn operation_finished(&self, observation: &hubuum_storage_core::StorageObservation) {
-        if observation.operation() == "observe_history_size"
+        if observation.operation() == self.operation
             && observation.result() == "ok"
-            && let Some(path) = self.0.lock().unwrap().take()
+            && let Some(path) = self.directory.lock().unwrap().take()
         {
             fs::rename(&path, path.with_extension("withheld")).unwrap();
             fs::write(path, b"repository unavailable").unwrap();
@@ -1597,7 +1610,7 @@ async fn pressure_acknowledgement_requires_independent_recovery_protection(
         HistoryExpiryTrigger, HistoryLogicalBytes, HistoryPolicyReference, HistoryRetentionSeconds,
         StorageClassCreate,
     };
-    let observer = Arc::new(HideSizeRecovery::default());
+    let observer = Arc::new(HideRecovery::after("observe_history_size"));
     let storage = StorageHandle::from_registered_backend_with_observer(
         hubuum_storage_memory::MemoryStorage::new(),
         observer.clone(),
@@ -1643,7 +1656,7 @@ async fn pressure_acknowledgement_requires_independent_recovery_protection(
         .unwrap();
     let directory = fixture.root.join("repository");
     if unavailable {
-        *observer.0.lock().unwrap() = Some(directory.clone());
+        *observer.directory.lock().unwrap() = Some(directory.clone());
     }
     let result = if empty_pass {
         let actor = principal(&fixture.context, &fixture.admin).await.unwrap();

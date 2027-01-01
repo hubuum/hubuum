@@ -1,11 +1,10 @@
 # Scoped history retention
 
-The policy-control foundation for [#513](https://github.com/hubuum/hubuum/issues/513)
-implements immutable policy revisions, holds, bounded inspection and issued
-preview/application under `project/workload-lifecycle`. Permanent hot-history
-expiry and its execution/availability boundary are still being implemented.
-These policy routes do not start physical deletion. Archive adapters are not a
-prerequisite for hot-only expiry.
+[Project 3](https://github.com/hubuum/hubuum/issues/513) accepts immutable
+policy revisions, holds, bounded inspection, reviewed application and the
+gated hot-only executor on `project/workload-lifecycle`. Policy writes do
+not start physical deletion. The executor needs no archive provider.
+Production runs remain disabled pending [#796](https://github.com/hubuum/hubuum/issues/796).
 
 ## Administrator operations
 
@@ -347,6 +346,29 @@ for conflicts on an accessible review. Use the `class` label on
 `hubuum_api_errors_total` to count these four outcomes. After a lost response,
 inspect the immutable applied record and its retained review before reviewing
 another change.
+
+### When policy protection cannot be confirmed
+
+A `PUT /api/v1/admin/history-lifecycle/policies` response with HTTP 503 and
+`history_policy_protection_unavailable` can mean another writer held the
+checkpoint lock before the change, or publication failed after commit.
+The response carries `Cache-Control: no-store` and no `Retry-After` header.
+Count these failures with the following Prometheus selector.
+
+```promql
+hubuum_api_errors_total{class="history_policy_protection_unavailable"}
+```
+
+Read `GET /api/v1/admin/history-lifecycle/policies` once the repository is
+accessible. Check the scope, immutable revision, review reference when
+present and independent protection status. If the revision is pending,
+resolve the protection failure before relying on it. If the change is
+absent, check current authority and the original preconditions before
+retrying. Never create a new approval automatically. The
+[HTTP tests](../src/services/deletion_recovery/history_policy/tests/review.rs)
+check both the unchanged protected state and the committed pending state.
+
+### Inspection limits
 
 Inspection scans at most 1000 source rows and 1 MiB of identity metadata, and
 returns at most 16 payload-free samples. Coverage distinguishes complete from
@@ -771,11 +793,23 @@ member and protects all receipts before releasing quarantine. Restoring a
 full image from before submission must remove the closed copies again while
 preserving the surviving history, receipts, per-member audit IDs and clocks.
 
-These Unix cases cover collection history. Hot-only expiry creates no archive
-publication claim. The test checks that separately from the local execution
-claim. A [filesystem producer crash](../src/tests/storage_contract/history_archive/claim_crash.rs)
-requires independent provider reconciliation before release. Other history
-families and concurrent provider claims remain separate qualification work.
+Each interruption runs on all nine families. The fixtures cover collections,
+classes, objects, class and object relations, export templates, remote
+targets, computed definitions and class schema events. They derive expected
+versions from the pre-crash records and compare the surviving current, open
+and closed versions with a full backup after recovery and again after
+restore. Hot-only work must create no archive publication claim.
+
+A separate [mixed recovery test](../tests/restore_contract/history_expiry/worker/crash/external.rs)
+uses one runtime and two collections. When the worker dies, its expiry task
+has a first receipt and an unrelated filesystem write is sealed but
+unpublished. Recovery removes the stale registration and local task claim.
+The archive claim and sealed bytes survive. Replay and application access
+stay blocked until recovery fences the exact attempt at the original
+provider. Replay then preserves the first receipt and the unrelated
+collection history. This case covers overlapping ownership in one process.
+Separate provider processes and other storage services still require
+deployment evidence.
 
 The [Project 3 migration](deployment.md#project-3-workload-lifecycle) installs
 capacity and scheduling weights for history expiry and archive queries.
@@ -830,6 +864,16 @@ intact. Inspect the protected journal and collection erasure events for the
 exact members and removal receipts. Run summaries follow ordinary audit
 retention. They cannot reconstruct the journal after rollback.
 Upgrading does not backfill transitions that happened under an earlier writer.
+
+The protected journal records the original restrictions and per-copy
+receipts. The executor verifies signed membership before removal and signed
+receipts before completion. The last database removal and independent
+confirmation are separate events in time. A task completion event cannot
+stand in for a collection-scoped `erasure.completed` fact.
+[#796](https://github.com/hubuum/hubuum/issues/796) tracks the remaining
+[erasure audit transitions](lifecycle_audit_contract.md), including
+`erasure.recovery_protected` and `erasure.completed`, and fresh resource
+qualification. Live delivery remains under #550.
 
 ### Production qualification for history expiry tasks
 

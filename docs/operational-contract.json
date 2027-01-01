@@ -37,6 +37,7 @@
             "preview_expired",
             "preview_mismatch",
             "preview_not_found",
+            "history_policy_protection_unavailable",
             "idempotency_key_conflict",
             "idempotency_key_reserved",
             "task_details_expired",

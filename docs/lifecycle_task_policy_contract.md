@@ -240,7 +240,7 @@ reuse across a supported restore cannot recreate old deletion authority.
 | Malformed request or omitted required review | 400 using the standard validation envelope. | Correct the request; never silently change retrospective application to prospective. |
 | Unknown review or review issued to another principal | 404, `preview_not_found`, even after a policy update. | Do not infer hidden existence or permission. |
 | Unknown target or insufficient authority | Normal authorized 404/403 behavior. | Recheck scope and permission. |
-| Required protection unavailable | 503 with a bounded reason and meaningful retry guidance only where applicable. | Preserve the uncertain outcome and inspect authority; do not claim application succeeded. |
+| Independent policy protection unavailable | 503, `history_policy_protection_unavailable`, with no automatic retry delay. | [Check the stored revision and protection state](history_retention.md#when-policy-protection-cannot-be-confirmed) before retrying. A write can commit before checkpoint publication fails. |
 
 When a review is supplied, the server checks its issuer, proposal and
 fixed lifetime before reporting stale revisions. A temporary hold invalidates
@@ -287,8 +287,11 @@ The #512 envelope and retry/key semantics above are the reviewed producer
 contract. Dedicated consumer behavior remains explicitly tracked; source review
 and focused reader tests must not be presented as full workflow qualification.
 
-The #513 section fixes the proposed interface for implementation review. The
-shared [examples](contracts/lifecycle-policy/examples.json) are planning fixtures,
+The #513 server review covers bounded inspection, fixed preview lifetimes,
+principal and revision binding, hold changes, original cutoff semantics and
+[protected application](history_retention.md#review-and-protection).
+Production task activation and client acceptance remain separate.
+The shared [examples](contracts/lifecycle-policy/examples.json) are planning fixtures,
 with strict write shapes in the
 [change schema](contracts/lifecycle-policy/policy-change.schema.json) and
 [apply schema](contracts/lifecycle-policy/apply-request.schema.json). A preview
@@ -315,8 +318,7 @@ threshold, UUID/current-ID correspondence, and the cutoff against authoritative
 preview time. The 20-digit string limit does not prove that a value fits the
 implementation's integer type. Issuance, principal, revision and protection
 checks require server state and cannot be established by schema validation.
-These are not claims that the routes are implemented. Before feature acceptance, the
-server and consumer tests must cover stale/expired/mismatched proofs, changed
+For cross-client acceptance, server and consumer tests must cover stale/expired/mismatched proofs, changed
 holds/policies, lost responses, unknown optional fields/reasons, incomplete
 coverage, class moves/deletion and supported restore. These tests must exercise
 the actual authorization, persistence and execution boundaries.

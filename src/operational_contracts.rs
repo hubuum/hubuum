@@ -409,6 +409,7 @@ fn metric_label_contract(metric: &str, label: &'static str) -> MetricLabelContra
                 HistoryPolicyReviewConflict::PreviewExpired.as_str(),
                 HistoryPolicyReviewConflict::PreviewMismatch.as_str(),
                 HistoryPolicyReviewConflict::InaccessiblePreview.as_str(),
+                "history_policy_protection_unavailable",
                 "idempotency_key_conflict",
                 "idempotency_key_reserved",
                 "task_details_expired",
