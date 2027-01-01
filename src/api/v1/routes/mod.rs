@@ -73,10 +73,17 @@ pub fn config(cfg: &mut web::ServiceConfig) {
             .app_data(
                 web::JsonConfig::default()
                     .limit(4096)
-                    .error_handler(|error, _| {
+                    .error_handler(|error, request| {
                         use crate::errors::ApiError;
-                        use actix_web::error::JsonPayloadError;
+                        use crate::middlewares::api_request_admission::input_limit_exceeded;
+                        use actix_web::error::{JsonPayloadError, PayloadError};
                         match error {
+                            JsonPayloadError::Overflow { .. }
+                            | JsonPayloadError::Payload(PayloadError::Overflow)
+                                if input_limit_exceeded(request) =>
+                            {
+                                return crate::errors::json_error_handler(error, request);
+                            }
                             JsonPayloadError::Overflow { .. }
                             | JsonPayloadError::OverflowKnownLength { .. } => {
                                 ApiError::PayloadTooLarge("Archive query exceeds 4096 bytes".into())

@@ -1135,6 +1135,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Archive query submissions without a declared length now return HTTP 413
+  with `api_capacity_input_bytes` when the shared input limit stops the
+  upload. The separate 4 KiB archive query limit still applies.
+
 - History policy updates now return 404 for an unknown review or one owned
   by another administrator even after the policy changes. Clients should
   handle an inaccessible, mismatched or expired review before retrying a

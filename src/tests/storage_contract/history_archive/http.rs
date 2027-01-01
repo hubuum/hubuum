@@ -166,14 +166,25 @@ impl Api {
     ) -> reqwest::Response {
         let uuid = uuid::Uuid::from_bytes(*reference.task_identity.as_bytes());
         let path = format!("/api/v1/tasks?task_identity={uuid}");
+        self.discover_from(&path, original, username, reference)
+            .await
+    }
+
+    pub(super) async fn discover_from(
+        &self,
+        path: &str,
+        original: &Login,
+        username: &str,
+        reference: &Reference,
+    ) -> reqwest::Response {
         assert_eq!(
-            self.get(&path, original).await.status(),
+            self.get(path, original).await.status(),
             StatusCode::UNAUTHORIZED
         );
         let fresh = self.login(username).await;
         assert_ne!(fresh.session_id, original.session_id);
         let tasks: Vec<serde_json::Value> = self
-            .get(&path, &fresh)
+            .get(path, &fresh)
             .await
             .error_for_status()
             .unwrap()

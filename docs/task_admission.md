@@ -7,8 +7,8 @@ outside the SDK. This implements [#506](https://github.com/hubuum/hubuum/issues/
 on the durable identity foundation from #505.
 
 Fair selection, worker-pool availability and reserved execution scheduling are
-described in [shared task scheduling](task_scheduling.md). External artifact/provider obligations are added with #508/#516, rather
-than represented by unused placeholder tables here.
+described in [shared task scheduling](task_scheduling.md). Artifact staging
+and provider attempts have separate owners under #508 and #516.
 
 ## Ownership and restore reconciliation
 
@@ -19,8 +19,8 @@ than represented by unused placeholder tables here.
 | Execution occupancy | Task identity, unique lease token and control generation | Invalidate pre-restore execution ownership; only a fresh post-restore claim can occupy a slot. |
 | Resident request/output bytes | Actual application rows associated with task identity | Reconcile inside the replacement transaction; release only bytes whose managed rows were removed. |
 | Cumulative execution work | Immutable task identity | Preserve across terminal transitions, task disappearance, retries and logical restore. A new attempt adds work rather than replacing earlier charges. |
-| Future external physical obligations | Owning artifact/provider attempt | Added with the consuming feature; they must survive task disappearance until independently verified cleanup. |
-| Future deduplication and deletion decisions | Protected control authority | Added by #511/#512 in the same control foundation, with their independent recovery and expiry rules. |
+| External physical obligations | Owning artifact or provider attempt | Preserve the obligation after task disappearance until cleanup is verified. |
+| Deduplication and deletion decisions | Protected control authority | Apply the separate [deletion recovery](deletion_recovery.md) and [receipt expiry](task_retention.md) rules. |
 
 Ambiguous identity mappings cannot activate an identity-bound reservation.
 Restoring older application data cannot establish ownership by matching an
@@ -103,10 +103,13 @@ control lock. Eligibility aggregates occupied scopes once per decision.
 Completion and cancellation update accounting in the task transaction. Memory
 uses its state write lock and commits output publication and accounting together.
 
-Existing idempotency lookup runs before reservation creation and is rechecked
-under the admission lock. A recognized duplicate returns the existing task and
-charges nothing, even when its scope is full. This is the integration point for
-issue #512's protected receipts; task-row deduplication still has its existing lifetime.
+Idempotency lookup runs before reservation creation and is rechecked under
+the admission lock. A recognized duplicate consumes no new task capacity,
+even when its scope is full. An authorized matching retry returns the task
+while its details exist. After detail removal the [protected receipt](task_retention.md#retry-behavior)
+can still return HTTP 410 during the deduplication window. A retry on an
+[admitted HTTP route](api_request_admission.md) still reserves a request
+slot and can repeat preparation work.
 
 Resident accounting measures encoded request JSON and retained output content:
 export content/metadata/warnings, backup bytes, schema reports and remote response
@@ -120,9 +123,8 @@ Each new claim charges its retained input bytes. Output content publication
 charges new content even when replacement is smaller. Progress adds positive
 processed-item increments. Cumulative counters survive retries, completion,
 removal of application task rows and logical restore; replay itself does not
-charge another execution. They describe these measured operations, rather than
-estimating database scanning or provider traffic. #508/#516 attach their actual
-transfer/staging obligations when those consumers are introduced.
+charge another execution. These counters measure task execution. Database
+scans, staging and provider transfers require separate accounting.
 
 Lost leases retain occupancy until the existing recovery transaction fences
 and settles or requeues them. Requeued repair work retains its logical owner;
@@ -211,6 +213,33 @@ diagnostics expose `waiting_tasks` separately, leaving `active_tasks` limited to
 occupied validating/running work. Before downgrading, finish or cancel all tasks
 with checkpoints. The reverse migration refuses to discard a remaining wait or
 checkpoint into an older worker's ordinary execution path.
+
+### Archive requests across logins
+
+Project 3 accepts #516 for the server's durable state transitions.
+The [PostgreSQL restart tests](../src/tests/storage_contract/history_archive/task/review/reconnect.rs)
+submit a request, log out and end the API process. A new worker prepares
+directly readable data without recording a provider wait or dispatching a
+retrieval. In the delayed case a replacement worker resumes a parked task.
+In both cases a fresh login discovers the request through
+`GET /api/v1/tasks?kind=archive_query` without a saved ID. The test checks
+the task UUID, version, digest and original 48-hour result window.
+
+[Progress and cancellation](task_api.md#progress) follow the task and the
+caller's current authorization. Logout releases the session and leaves the
+request intact. Cancelling one consumer preserves another's access to a
+shared retrieval. The [request audit](history_archive_reads.md#archive-request-audit-events)
+retains the initiating principal and operation across sessions. The server
+tests cover durable transitions and safe sink previews. Live delivery
+remains disabled pending #550.
+
+The ordinary tests check timestamps and immediate reconnects.
+[#723](https://github.com/hubuum/hubuum/pull/723) records earlier evidence
+for a delayed result retrieved 25 hours after publication. The direct-warm
+archive case still needs that elapsed-time proof. [#794](https://github.com/hubuum/hubuum/issues/794)
+tracks both [next-day tests](artifact_s3.md) and cleanup on the integrated
+server. Client interoperability and live AWS recovery remain with #545
+and #517 respectively.
 
 ## Upgrade and recovery
 

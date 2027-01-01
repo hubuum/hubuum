@@ -107,21 +107,31 @@ async fn wait_for_request_stop(execution: &TaskExecutionContext) -> TaskStopReas
     }
 }
 
-/// Actual accepted chunks, including whitespace and bodies sent without a length header.
-#[derive(Clone, Default)]
-struct AdmittedPayloadBytes(Rc<Cell<u64>>);
+/// Actix maps stream overflow and its own JSON limit to the same error.
+/// Preserve the source of the rejection alongside the accepted byte count.
+#[derive(Default)]
+struct AdmittedPayload {
+    accepted: Cell<u64>,
+    rejected: Cell<bool>,
+}
+
+pub(crate) fn input_limit_exceeded(req: &actix_web::HttpRequest) -> bool {
+    req.extensions()
+        .get::<Rc<AdmittedPayload>>()
+        .is_some_and(|input| input.rejected.get())
+}
 
 pub(crate) fn captured_input_bytes(req: &actix_web::HttpRequest) -> Result<u64, ApiError> {
     req.extensions()
-        .get::<AdmittedPayloadBytes>()
-        .map(|bytes| bytes.0.get())
+        .get::<Rc<AdmittedPayload>>()
+        .map(|input| input.accepted.get())
         .ok_or(ApiError::ApiRequestAdmission(
             ApiRequestRejection::ReconciliationRequired,
         ))
 }
 
 fn bound_payload(req: &mut ServiceRequest, limit: u64, execution: TaskExecutionContext) {
-    let used = AdmittedPayloadBytes::default();
+    let used = Rc::new(AdmittedPayload::default());
     req.extensions_mut().insert(used.clone());
     let payload = req.take_payload();
     let stream = futures::stream::unfold(
@@ -136,15 +146,18 @@ fn bound_payload(req: &mut ServiceRequest, limit: u64, execution: TaskExecutionC
                 item = payload.next() => item?,
             };
             match item {
-                Ok(bytes) => match used.0.get().checked_add(bytes.len() as u64) {
+                Ok(bytes) => match used.accepted.get().checked_add(bytes.len() as u64) {
                     Some(total) if total <= limit => {
-                        used.0.set(total);
+                        used.accepted.set(total);
                         Some((Ok(bytes), (payload, used, false, execution)))
                     }
-                    _ => Some((
-                        Err(PayloadError::Overflow),
-                        (payload, used, true, execution),
-                    )),
+                    _ => {
+                        used.rejected.set(true);
+                        Some((
+                            Err(PayloadError::Overflow),
+                            (payload, used, true, execution),
+                        ))
+                    }
                 },
                 Err(error) => Some((Err(error), (payload, used, true, execution))),
             }

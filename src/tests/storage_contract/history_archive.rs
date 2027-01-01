@@ -2247,6 +2247,73 @@ async fn unsupported_family_is_not_complete_empty() {
     }
 }
 
+#[cfg(all(unix, feature = "integration-test-support"))]
+#[rstest]
+#[case::admission(1024, 1025, "API Request Admission")]
+#[case::archive_route(8192, 4097, "Payload Too Large")]
+#[actix_web::test]
+async fn chunked_archive_query_reports_the_limit_that_stopped_input(
+    #[case] input_limit: u64,
+    #[case] body_size: usize,
+    #[case] expected_error: &str,
+) {
+    use reqwest::{Client, StatusCode, header};
+
+    let storage = StorageHandle::from_registered_backend(MemoryStorage::new());
+    let current = storage.api_request_policy().await.unwrap();
+    storage
+        .replace_api_request_policy(StorageApiRequestPolicyUpdate::new(
+            current.revision(),
+            current
+                .policy()
+                .clone()
+                .with_input_bytes(TaskByteLimit::new(input_limit).unwrap()),
+        ))
+        .await
+        .unwrap();
+    TestContext::run(storage, async |ctx| {
+        let query = HistoryArchiveTaskQuery::new(
+            ctx.fixture.collection.id(),
+            HistoryArchivePoint::AsOf { at: Utc::now() },
+        );
+        let mut body = serde_json::to_vec(&query).unwrap();
+        body.resize(body_size, b' ');
+        let (origin, server) = http::listen(ctx.context.clone());
+        let handle = server.handle();
+        let server = actix_web::rt::spawn(server);
+        let client = Client::builder()
+            .no_proxy()
+            .http1_only()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        // With a declared length, admission could reject before the JSON extractor runs.
+        let request = client
+            .post(format!("{origin}/api/v1/archive-queries"))
+            .bearer_auth(&ctx.user.raw_token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::TRANSFER_ENCODING, "chunked")
+            .body(body)
+            .build()
+            .unwrap();
+        assert!(!request.headers().contains_key(header::CONTENT_LENGTH));
+        let response = client.execute(request).await.unwrap();
+        let status = response.status();
+        let body: serde_json::Value = response.json().await.unwrap();
+        handle.stop(true).await;
+        server.await.unwrap().unwrap();
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+        assert_eq!(body["error"], expected_error);
+        if expected_error == "API Request Admission" {
+            assert_eq!(body["reason"], "api_capacity_input_bytes");
+            assert_eq!(body["retryable"], false);
+        } else {
+            assert_eq!(body["message"], "Archive query exceeds 4096 bytes");
+        }
+    })
+    .await;
+}
+
 #[cfg(feature = "integration-test-support")]
 #[actix_web::test]
 async fn capture_overflow_has_a_typed_bounded_admission_outcome() {

@@ -1,4 +1,4 @@
-//! Exercise delayed retrieval across API and worker process restarts.
+//! Exercise warm preparation and delayed retrieval across API and worker restarts.
 mod process;
 use super::super::super::http::{self, Api, Login, Reference};
 use super::*;
@@ -14,15 +14,32 @@ use reqwest::StatusCode;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
+#[derive(Clone, Copy)]
+enum Preparation {
+    Warm,
+    Provider,
+}
+
+#[actix_web::test]
+async fn fresh_login_discovers_warm_result_prepared_after_logout() {
+    reconnect(Preparation::Warm, TimeDelta::zero()).await;
+}
+
 #[actix_web::test]
 async fn fresh_login_discovers_and_downloads_the_delayed_result() {
-    reconnect(TimeDelta::zero()).await;
+    reconnect(Preparation::Provider, TimeDelta::zero()).await;
+}
+
+#[actix_web::test]
+#[ignore = "requires a dedicated PostgreSQL fixture and 48 elapsed hours or synchronized test clocks"]
+async fn next_day_login_downloads_the_original_warm_result() {
+    reconnect(Preparation::Warm, TimeDelta::hours(25)).await;
 }
 
 #[actix_web::test]
 #[ignore = "requires a dedicated PostgreSQL fixture and 48 elapsed hours or synchronized test clocks"]
 async fn next_day_login_downloads_the_original_delayed_result() {
-    reconnect(TimeDelta::hours(25)).await;
+    reconnect(Preparation::Provider, TimeDelta::hours(25)).await;
 }
 
 async fn wait_until(when: chrono::DateTime<Utc>, pool: &PostgresPool) {
@@ -71,7 +88,7 @@ async fn physical_blocks(pool: &PostgresPool, artifact: ArtifactId) -> i64 {
     .unwrap()
 }
 
-struct ParkedArchive {
+struct SubmittedArchive {
     processes: ArchiveProcesses,
     source: HistoryArchiveRetrievalSource,
     version: VersionIdentity,
@@ -98,7 +115,14 @@ async fn enable_local_reader(ctx: &TestContext) {
         .into_value();
 }
 
-async fn with_parked_archive(test: impl AsyncFnOnce(&TestContext, ParkedArchive)) {
+async fn with_parked_archive(test: impl AsyncFnOnce(&TestContext, SubmittedArchive)) {
+    with_archive_request(Preparation::Provider, test).await;
+}
+
+async fn with_archive_request(
+    preparation: Preparation,
+    test: impl AsyncFnOnce(&TestContext, SubmittedArchive),
+) {
     let runtime_url = crate::test_support::archive_test_runtime_database_url();
     let migration_url = crate::test_support::archive_test_migration_database_url();
     let isolated = IsolatedRestoreTarget::new(
@@ -117,29 +141,37 @@ async fn with_parked_archive(test: impl AsyncFnOnce(&TestContext, ParkedArchive)
         let release = Utc::now();
         let processes = ArchiveProcesses::new(source.reference().identity().destination(), release);
         let query = HistoryArchiveTaskQuery::new(ctx.fixture.collection.id(), point);
+        let phase = match preparation {
+            Preparation::Warm => RuntimePhase::Read,
+            Preparation::Provider => RuntimePhase::Submit,
+        };
         let (original, reference) = processes
-            .with_api(RuntimePhase::Submit, async |api| {
+            .with_api(phase, async |api| {
                 api.submit_and_logout(username, &query).await
             })
             .await;
-        assert_eq!(
-            processes.dispatched_blocks(),
-            source.manifest().block_count() as usize
-        );
-        processes.worker(RuntimePhase::Park(reference.id)).await;
-        age_isolated_archive_wait(
-            &pool,
-            &isolated,
-            reference.task_identity,
-            HistoryArchiveRetrievalObservation::Restoring,
-            1,
-        )
-        .await
-        .unwrap();
+        // The submitting session and API process have both ended. Warm work
+        // stays queued until its first claim, without a provider checkpoint.
+        if matches!(preparation, Preparation::Provider) {
+            assert_eq!(
+                processes.dispatched_blocks(),
+                source.manifest().block_count() as usize
+            );
+            processes.worker(RuntimePhase::Park(reference.id)).await;
+            age_isolated_archive_wait(
+                &pool,
+                &isolated,
+                reference.task_identity,
+                HistoryArchiveRetrievalObservation::Restoring,
+                1,
+            )
+            .await
+            .unwrap();
+        }
 
         test(
             ctx,
-            ParkedArchive {
+            SubmittedArchive {
                 processes,
                 source,
                 version,
@@ -154,9 +186,9 @@ async fn with_parked_archive(test: impl AsyncFnOnce(&TestContext, ParkedArchive)
     .await;
 }
 
-async fn reconnect(delay: TimeDelta) {
-    with_parked_archive(async |ctx, parked| {
-        let ParkedArchive {
+async fn reconnect(preparation: Preparation, delay: TimeDelta) {
+    with_archive_request(preparation, async |ctx, submitted| {
+        let SubmittedArchive {
             processes,
             source,
             version,
@@ -164,13 +196,48 @@ async fn reconnect(delay: TimeDelta) {
             reference,
             release,
             pool,
-        } = parked;
+        } = submitted;
         let username = ctx.subject.name();
-        processes.worker(RuntimePhase::Deliver(reference.id)).await;
-        assert_eq!(
-            processes.dispatched_blocks(),
-            source.manifest().block_count() as usize
-        );
+        match preparation {
+            Preparation::Warm => {
+                processes
+                    .worker(RuntimePhase::PrepareWarm(reference.id))
+                    .await;
+                assert_eq!(processes.dispatched_blocks(), 0);
+                let inventory = pin_operator(ctx)
+                    .history_archive_copy_history(
+                        StorageRecordIdentity::new(ctx.resource, version),
+                        ctx.permit.fence(),
+                    )
+                    .await
+                    .unwrap();
+                assert!(inventory.retrieval_attempts().is_empty());
+                let scope = Some(ctx.fixture.collection.id());
+                let stable = reference.task_identity;
+                let waits =
+                    request_audit_facts(ctx, stable, "lifecycle.data_request.provider_wait", scope)
+                        .await;
+                assert!(waits.is_empty());
+                let facts =
+                    request_audit_facts(ctx, stable, "lifecycle.data_request.preparing", scope)
+                        .await;
+                let [prepared] = facts.as_slice() else {
+                    panic!("expected one direct preparation")
+                };
+                assert_eq!(prepared["operation_revision"], "2");
+                assert_eq!(
+                    prepared["attribution"]["initiator_principal_uuid"],
+                    json!(ctx.principal)
+                );
+            }
+            Preparation::Provider => {
+                processes.worker(RuntimePhase::Deliver(reference.id)).await;
+                assert_eq!(
+                    processes.dispatched_blocks(),
+                    source.manifest().block_count() as usize
+                );
+            }
+        }
         let publication = ctx
             .with_archive(ctx.storage.history_archive_task_result(
                 reference.task_identity,
@@ -203,7 +270,16 @@ async fn reconnect(delay: TimeDelta) {
         }
         processes
             .with_api(RuntimePhase::Read, async |api| {
-                let output = api.discover(&original, username, &reference).await;
+                // Discover the request without a saved task ID. Compare the
+                // returned identity with the receipt only after discovery.
+                let output = api
+                    .discover_from(
+                        "/api/v1/tasks?kind=archive_query",
+                        &original,
+                        username,
+                        &reference,
+                    )
+                    .await;
                 assert_eq!(output.status(), StatusCode::OK);
                 for header in ["cache-control", "content-encoding", "accept-ranges"] {
                     assert_eq!(
@@ -275,7 +351,10 @@ async fn reconnect(delay: TimeDelta) {
             assert_eq!(before.result_copies(), &[expired_copy]);
             assert_eq!(
                 before.retrieval_attempts().len(),
-                source.manifest().block_count() as usize
+                match preparation {
+                    Preparation::Warm => 0,
+                    Preparation::Provider => source.manifest().block_count() as usize,
+                }
             );
             let stored_blocks = physical_blocks(&pool, expired_copy).await;
             assert!(stored_blocks > 0);
@@ -318,7 +397,7 @@ enum RevokeAt {
 #[actix_web::test]
 async fn delayed_result_rechecks_revoked_access_across_processes(#[case] revoke_at: RevokeAt) {
     with_parked_archive(async |ctx, parked| {
-        let ParkedArchive {
+        let SubmittedArchive {
             processes,
             source,
             version,
@@ -405,7 +484,7 @@ async fn delayed_result_rechecks_revoked_access_across_processes(#[case] revoke_
 #[actix_web::test]
 async fn cancelling_a_parked_task_still_delivers_the_shared_retrieval_to_its_other_task() {
     with_parked_archive(async |ctx, parked| {
-        let ParkedArchive {
+        let SubmittedArchive {
             processes,
             source,
             version,
@@ -492,7 +571,7 @@ async fn cancelling_a_parked_task_still_delivers_the_shared_retrieval_to_its_oth
 #[ignore = "requires a dedicated PostgreSQL fixture and 48 elapsed hours or synchronized test clocks"]
 async fn a_restarted_worker_cannot_deliver_after_the_original_archive_request_expires() {
     with_parked_archive(async |ctx, parked| {
-        let ParkedArchive {
+        let SubmittedArchive {
             processes,
             source,
             reference,
