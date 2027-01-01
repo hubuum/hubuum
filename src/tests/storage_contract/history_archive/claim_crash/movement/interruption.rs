@@ -11,9 +11,8 @@ use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-const WORKER: &str = "HUBUUM_TEST_WARM_WORKER";
 const PAUSED: &str = "warm worker paused";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -49,7 +48,7 @@ impl StorageObserver for StopAfter {
 #[ignore = "leased archive worker killed by the isolated claim database test"]
 async fn pause_warm_worker() {
     let (stop, config): (StopAfter, String) =
-        serde_json::from_str(&std::env::var(WORKER).unwrap()).unwrap();
+        serde_json::from_reader(std::io::stdin().lock()).unwrap();
     let adapter = AdapterPostgresStorage::new(
         postgres_test_pool(&claim_test_runtime_database_url(), 4),
         Arc::new(RecordingPostgresObserver::default()),
@@ -91,10 +90,17 @@ async fn kill_worker(root: &Path, config: &str, stop: StopAfter) {
             "--nocapture",
         ])
         .current_dir(root)
-        .env(WORKER, serde_json::to_string(&(stop, config)).unwrap())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(&(stop, config)).unwrap())
+        .await
         .unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     timeout(Duration::from_secs(60), async {

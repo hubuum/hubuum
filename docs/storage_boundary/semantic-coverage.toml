@@ -320,7 +320,7 @@ source = "crates/hubuum-storage-core/src/event_administration.rs"
 methods = ["list_audit_events", "read_archive_movement_membership", "read_protected_erasure_membership"]
 effects = { page_read = ["list_audit_events"], point_read = ["read_archive_movement_membership", "read_protected_erasure_membership"] }
 shared_scenarios = [
-    "src/tests/storage_contract/history_archive/claim_crash/movement/retirement_audit.rs::check_published_phases",
+    "src/tests/storage_contract/history_archive/claim_crash/movement/retirement_audit.rs::check_transfer",
     "src/tests/storage_contract/operations.rs::every_available_storage_backend_supplies_complete_event_administration",
     "src/tests/storage_contract/login_events.rs::every_backend_filters_absent_audit_revisions_before_counting",
 ]
