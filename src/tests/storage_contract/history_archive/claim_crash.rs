@@ -29,6 +29,7 @@ use tokio::process::Command;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
+mod fencing;
 mod movement;
 mod retired_source;
 
@@ -512,6 +513,7 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
         &observations,
     ))
     .await;
+    Box::pin(fencing::check_native_fences(&fixture, &runtime)).await;
     Box::pin(recover_and_reconcile_publications(
         &fixture, &admin, runtime, &provider,
     ))

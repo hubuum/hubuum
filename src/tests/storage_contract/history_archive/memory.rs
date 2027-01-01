@@ -1,4 +1,4 @@
-//! Sample only this runtime, never the fixture builder, HTTP client or database.
+//! Sample RSS of the calling process. The kernel high-water mark includes its entire lifetime.
 use std::{
     fs,
     mem::MaybeUninit,
@@ -26,14 +26,14 @@ fn high_water(who: libc::c_int) -> u64 {
     }
 }
 
-pub(in super::super) struct Monitor {
+pub(super) struct Monitor {
     path: PathBuf,
     stop: mpsc::Sender<()>,
     samples: JoinHandle<Value>,
 }
 
 impl Monitor {
-    pub(in super::super) fn start(path: PathBuf) -> Self {
+    pub(super) fn start(path: PathBuf) -> Self {
         let (stop, receiver) = mpsc::channel();
         let samples = thread::spawn(move || {
             let mut system = System::new();
@@ -79,7 +79,7 @@ impl Monitor {
         }
     }
 
-    pub(in super::super) fn finish(self) {
+    pub(super) fn finish(self) {
         self.stop.send(()).unwrap();
         let mut data = self.samples.join().unwrap();
         let peak = high_water(libc::RUSAGE_SELF);

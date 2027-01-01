@@ -2,6 +2,7 @@ use super::*;
 use crate::models::EventNotificationRequest;
 use crate::services::event_administration::preview_event_notification;
 use crate::tests::storage_contract::history_archive::preview_sink::ArchivePreviewSink;
+use hubuum_domain::validate_json_value;
 use hubuum_storage_core::{EventDeliveryAdministrationStorage, StorageEventNotificationSelection};
 
 pub(super) async fn check(source: &ArchiveSource, run: TaskIdentity) {
@@ -19,6 +20,30 @@ pub(super) async fn check(source: &ArchiveSource, run: TaskIdentity) {
         .await
         .unwrap()
         .into_parts();
+    // Resuming the worker must neither duplicate a transition nor claim cleanup
+    // of the retained authorization and source captures when the task succeeds.
+    let mut committed = phases
+        .iter()
+        .filter_map(|row| {
+            let fact = &row.as_parts().0.metadata()["lifecycle"];
+            let name = fact["name"].as_str()?.strip_prefix("lifecycle.archive.")?;
+            Some((fact["operation_revision"].as_str().unwrap(), name))
+        })
+        .collect::<Vec<_>>();
+    committed.sort_unstable();
+    assert_eq!(
+        committed,
+        [
+            ("1", "transfer_started"),
+            ("2", "verified"),
+            ("3", "published"),
+            ("4", "source_retired")
+        ]
+    );
+    let schema = serde_json::from_str(include_str!(
+        "../../../../../../../docs/contracts/lifecycle-audit/sink-event.schema.json"
+    ))
+    .unwrap();
     let mut allowed = Vec::new();
     for row in &phases {
         let event = row.as_parts().0;
@@ -36,6 +61,7 @@ pub(super) async fn check(source: &ArchiveSource, run: TaskIdentity) {
             continue;
         }
         let document = preview.unwrap().payload;
+        validate_json_value(&schema, &document).unwrap();
         allowed.push((authority["name"].as_str().unwrap(), request.clone()));
         assert_eq!(
             document["metadata"],
@@ -85,10 +111,12 @@ pub(super) async fn check(source: &ArchiveSource, run: TaskIdentity) {
         ]
     );
     preview_sink.revoke(storage).await;
-    assert!(
-        preview_event_notification(storage, preview_sink.sink, &allowed[0].1)
-            .await
-            .is_err()
-    );
+    for (_, request) in allowed {
+        assert!(
+            preview_event_notification(storage, preview_sink.sink, &request)
+                .await
+                .is_err()
+        );
+    }
     preview_sink.cleanup(storage).await;
 }

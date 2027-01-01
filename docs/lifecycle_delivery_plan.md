@@ -56,6 +56,11 @@ following two issues retain the original requirements outside that scope.
   backup, remote invocation and computed rebuild submissions. Retain the
   next-day archive checks, client review (#545) and live delivery (#550)
   before claiming support for those workflows.
+  For a separate contention investigation, [#798](https://github.com/hubuum/hubuum/pull/798)
+  adds [checkpoint timing to the retention driver](https://github.com/hubuum/hubuum/blob/71ba8a10bc6055a825f00c67356586dbb3d37613/docs/performance/task_retention_measurement.md#measuring-checkpoint-contention).
+  Compare lock waits and holds across replicas with database waits and WAL
+  over the same interval. Keep detailed timing off during qualification and
+  measure verified archive movement separately.
 
 [#791](https://github.com/hubuum/hubuum/issues/791) coordinates performance
 follow-up with #785. For the server prototype we accept one measured
@@ -71,7 +76,7 @@ each feature from the checks still needed.
 | --- | --- | --- |
 | [#513](https://github.com/hubuum/hubuum/issues/513) Hot expiry | [Signed recovery](history_retention.md#a-worker-killed-before-or-after-the-first-removal) covers four crash points across nine families and a separate outstanding filesystem claim. [Run audit](history_retention.md#tracing-a-hot-expiry-run) distinguishes first claims, replacement workers and cleanup tasks. | Complete #796 before production activation. |
 | [#514](https://github.com/hubuum/hubuum/issues/514) Archive reads | [Grouped reads](history_archive_reads.md#sharing-a-read-allowance) share a durable 64 MiB limit. Readers and local grants are checked in one storage snapshot after the configured policy check. The [three-version diagnostic](performance/history_archive_budgets.md#combined-version-dependencies) met revision 3 P2. | Follow [cold exact retries](performance/history_archive_relocation.md) under #791. Qualify staging and worker memory across replicas under deployment load. |
-| [#515](https://github.com/hubuum/hubuum/issues/515) Warm movement | Tests distinguish publication from source retirement. The [single-transfer median](performance/lifecycle_budgets.md) was 1.735 MiB/s. | Interrupt each phase and verify continuous authorized reads. Measure sustained P5 throughput, WAL and expiry lag. |
+| [#515](https://github.com/hubuum/hubuum/issues/515) Warm movement | [Interrupted workers](history_retention.md#interrupted-warm-transfers) preserve authorized reads through retirement and signed recovery. The [four-version diagnostic](performance/lifecycle_budgets.md#warm-backlog-on-one-worker) measured 0.466 MiB/s in a debug build. | Qualify sustained P5 on the named profiles, P6 lag and recovery cleanup. Verify mixed workloads and residual-copy evidence with #794 and #550. |
 | [#516](https://github.com/hubuum/hubuum/issues/516) Durable waits | Both adapters preserve one wake, the original deadline and charges for replacement reads. The [restart cases](task_admission.md#archive-requests-across-logins) cover warm and delayed retrieval. | Run the direct-warm next-day check and repeat the delayed case on the integrated candidate under #794. |
 | [#517](https://github.com/hubuum/hubuum/issues/517) Cold retrieval | The release decision permits AWS retrieval to remain disabled. | Verify original source expiry, cleanup and delayed access with the [provider cases](artifact_s3.md). Live provider verification remains separate. |
 | [#518](https://github.com/hubuum/hubuum/issues/518) Erasure | [Reviewed catalog windows](deletion_recovery.md) cover selected copies. Primary-only and displaced-only versions need separate handling. | After #513 and #515, race deletion with pinned reads, retrieval and restore. Verify survivor access and keep completion blocked until every managed obligation settles. |

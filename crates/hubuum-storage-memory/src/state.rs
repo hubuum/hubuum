@@ -102,6 +102,7 @@ impl MemoryState {
             artifacts: Default::default(),
             history_archive: Default::default(),
             archive_waits: Default::default(),
+            archive_dataset: Uuid::new_v4(),
             lifecycle_baseline_incarnation: application_control.fence().incarnation(),
             application_control,
             pending_restore: false,

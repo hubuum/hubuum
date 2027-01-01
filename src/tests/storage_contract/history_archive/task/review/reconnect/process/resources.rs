@@ -1,7 +1,6 @@
 //! Explicit concurrent read diagnostic. The parent owns the fixtures and slow
 //! clients. Worker and download API each start in their own fresh test process.
-mod memory;
-pub(super) use memory::Monitor;
+pub(super) use crate::tests::storage_contract::history_archive::memory::Monitor;
 
 use super::*;
 use crate::services::history::segments::fixture::ArchiveLayout;

@@ -6,15 +6,56 @@ use chrono::DateTime;
 use diesel_async::SimpleAsyncConnection;
 use hubuum_domain::{CollectionId, PrincipalId, TaskIdentity};
 use hubuum_storage_core::{
-    LifecycleAuditFilter, LifecycleAuditMemberFilter, LifecycleAuditMembership,
-    StorageHistoryCollectionScope,
-};
-use hubuum_storage_core::{
-    StorageAuthenticationResourceScope, StorageAuthenticationTokenScope,
+    HistoryExpiryOrigin, LifecycleAuditFilter, LifecycleAuditMemberFilter,
+    LifecycleAuditMembership, StorageAuthenticationResourceScope, StorageAuthenticationTokenScope,
     StorageAuthorizationGrantKey, StorageAuthorizationGrantMutation,
-    StorageAuthorizationPermission,
+    StorageAuthorizationPermission, StorageHistoryCollectionScope,
 };
 use hubuum_storage_postgres::with_transaction;
+use serde_json::Value;
+
+fn check_assignment(
+    fact: &Value,
+    assignment: &HistoryWarmArchiveTask,
+    membership: &LifecycleAuditMembership,
+) {
+    let trigger = match assignment.origin() {
+        HistoryExpiryOrigin::Manual { .. } => "manual",
+        HistoryExpiryOrigin::Scheduled { .. } => "scheduled",
+    };
+    assert_eq!(
+        fact["scope"]["collection_uuid"],
+        json!(membership.collection())
+    );
+    assert_eq!(fact["operation_id"], json!(membership.operation()));
+    assert_eq!(fact["run_id"], json!(membership.operation()));
+    assert_eq!(fact["batch_id"], json!(membership.membership()));
+    assert_eq!(fact["attempt_id"], json!(assignment.location().attempt()));
+    assert_eq!(fact["attribution"]["trigger"], trigger);
+    assert_eq!(
+        fact["attribution"]["initiator_principal_uuid"],
+        json!(assignment.principal())
+    );
+    assert_eq!(
+        fact["authority"]["policy_revision"],
+        json!(assignment.sample().policy().revision())
+    );
+    assert_eq!(fact["copies"]["source_tier"], "hot");
+    assert_eq!(fact["copies"]["destination_tier"], "warm");
+    assert_eq!(
+        fact["copies"]["destination_id"],
+        json!(assignment.location().destination())
+    );
+    assert_eq!(
+        fact["copies"]["artifact_id"],
+        json!(assignment.location().artifact())
+    );
+    assert_eq!(fact["evidence"]["membership"]["count"], 1);
+    assert_eq!(
+        fact["evidence"]["membership"]["membership_id"],
+        json!(membership.membership())
+    );
+}
 
 /// Check the audit as soon as the catalog is readable, while the old hot reader
 /// still blocks retirement. A published destination cannot imply source removal.
@@ -24,23 +65,60 @@ pub(super) async fn check_published_phases(
     run: TaskIdentity,
     publication: Uuid,
 ) {
-    let row = source.capture.hot().unwrap();
+    check_transfer(
+        &source.storage,
+        source.capture.hot().unwrap(),
+        assignment,
+        run,
+        publication,
+        TransferStage::Publication,
+    )
+    .await;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in super::super) enum TransferStage {
+    Claim,
+    Verification,
+    Publication,
+}
+
+/// Return the original event identities in revision order for comparison after recovery.
+pub(in super::super) async fn check_transfer(
+    storage: &StorageHandle,
+    row: &HistoryArchiveRow,
+    assignment: &HistoryWarmArchiveTask,
+    run: TaskIdentity,
+    publication: Uuid,
+    stage: TransferStage,
+) -> Vec<Uuid> {
     let operation = Uuid::from_bytes(*run.as_bytes());
     let filter = LifecycleAuditFilter::new(None, Some(operation)).unwrap();
-    let stored = source
-        .storage
-        .list_audit_events(StorageAuditEventListQuery::new(
-            vec![row.collection().id()],
-            false,
-            StorageAuditEventFilters::new()
-                .lifecycle(filter)
-                .member(Some(LifecycleAuditMemberFilter::Exact(row.identity()))),
-            QueryOptions::empty(),
-        ))
-        .await
-        .unwrap()
-        .into_parts()
-        .0;
+    let query = async |member| {
+        storage
+            .list_audit_events(StorageAuditEventListQuery::new(
+                vec![row.collection().id()],
+                false,
+                StorageAuditEventFilters::new()
+                    .lifecycle(filter.clone())
+                    .member(member),
+                QueryOptions::empty(),
+            ))
+            .await
+            .unwrap()
+            .into_parts()
+            .0
+    };
+    let unrelated =
+        StorageRecordIdentity::new(row.identity().resource(), VersionIdentity::generate());
+    assert!(
+        query(Some(LifecycleAuditMemberFilter::Exact(unrelated)))
+            .await
+            .is_empty()
+    );
+    // Inspect the whole operation to catch a false success even if its membership
+    // is missing. The exact filter must find these same movement events.
+    let stored = query(None).await;
     let mut phases = stored
         .iter()
         .map(|entry| entry.as_parts().0)
@@ -58,69 +136,71 @@ pub(super) async fn check_published_phases(
             .parse::<u64>()
             .unwrap()
     });
-    let expected = [
-        (
-            "lifecycle.archive.transfer_started",
-            "started",
-            "1",
-            None,
-            None,
-        ),
-        (
+    let mut expected = vec![(
+        "lifecycle.archive.transfer_started",
+        "started",
+        "1",
+        None,
+        None,
+    )];
+    if stage != TransferStage::Claim {
+        expected.push((
             "lifecycle.archive.verified",
             "updated",
             "2",
             Some(publication),
             None,
-        ),
-        (
+        ));
+    }
+    if stage == TransferStage::Publication {
+        expected.push((
             "lifecycle.archive.published",
             "updated",
             "3",
             Some(publication),
             Some(publication),
-        ),
-    ];
+        ));
+    }
     assert_eq!(phases.len(), expected.len());
+    let exact = query(Some(LifecycleAuditMemberFilter::Exact(row.identity()))).await;
+    assert_eq!(exact.len(), phases.len());
     let membership =
         LifecycleAuditMembership::collection_archive_movement(run, publication, row.identity())
             .unwrap();
+    let mut identities = Vec::with_capacity(phases.len());
     for (event, (name, action, revision, verification, receipt)) in phases.into_iter().zip(expected)
     {
+        let id = event.event_id();
+        assert!(
+            exact
+                .iter()
+                .any(|entry| entry.as_parts().0.event_id() == id)
+        );
+        identities.push(id);
         let fact = &event.metadata()["lifecycle"];
         assert_eq!(fact["name"], name);
         assert_eq!(event.action().as_str(), action);
         assert_eq!(fact["operation_revision"], revision);
-        assert_eq!(
-            fact["attribution"]["initiator_principal_uuid"],
-            json!(assignment.principal())
-        );
+        check_assignment(fact, assignment, &membership);
         assert_eq!(fact["evidence"]["verification_id"], json!(verification));
         assert_eq!(fact["evidence"]["receipt_id"], json!(receipt));
         assert_eq!(
-            fact["evidence"]["membership"]["membership_id"],
-            json!(publication)
-        );
-        assert_eq!(
-            source
-                .storage
-                .read_archive_movement_membership(
-                    event.event_id(),
-                    StorageHistoryCollectionScope::All
-                )
+            storage
+                .read_archive_movement_membership(id, StorageHistoryCollectionScope::All)
                 .await
                 .unwrap()
                 .as_ref(),
             Some(&membership)
         );
     }
+    identities
 }
 
 pub(super) async fn check_committed_fact(
     source: &ArchiveSource,
     assignment: &HistoryWarmArchiveTask,
     run: TaskIdentity,
-    receipt: &serde_json::Value,
+    receipt: &Value,
     admin: Option<&PostgresPool>,
     fixture: &Fixture,
     principal: PrincipalId,
@@ -160,32 +240,8 @@ pub(super) async fn check_committed_fact(
             .unwrap();
     assert_eq!(event.occurred_at(), occurred);
     assert_eq!(fact["operation_revision"], "4");
-    assert_eq!(fact["operation_id"], json!(run));
-    assert_eq!(
-        fact["scope"]["collection_uuid"],
-        json!(row.identity().resource())
-    );
-    assert_eq!(
-        fact["attribution"]["initiator_principal_uuid"],
-        json!(assignment.principal())
-    );
-    assert_eq!(
-        fact["authority"]["policy_revision"],
-        json!(assignment.sample().policy().revision())
-    );
-    assert_eq!(
-        fact["copies"]["destination_id"],
-        json!(assignment.location().destination())
-    );
-    assert_eq!(
-        fact["copies"]["artifact_id"],
-        json!(assignment.location().artifact())
-    );
-    assert_eq!(fact["evidence"]["membership"]["count"], 1);
-    assert_eq!(
-        fact["evidence"]["membership"]["membership_id"],
-        receipt["publication"]
-    );
+    check_assignment(fact, assignment, &expected);
+    assert_eq!(fact["evidence"]["receipt_id"], receipt["publication"]);
     assert!(
         source
             .storage
@@ -236,15 +292,14 @@ pub(super) async fn check_committed_fact(
         .is_none()
     );
     assert_eq!(
-        read(StorageHistoryCollectionScope::All).await,
-        Some(expected)
+        read(StorageHistoryCollectionScope::All).await.as_ref(),
+        Some(&expected)
     );
-    let collection = row.collection().id();
     Box::pin(check_scoped_http(
         source,
         fixture,
         event.event_id(),
-        collection,
+        &expected,
         principal,
     ))
     .await;
@@ -254,12 +309,13 @@ async fn check_scoped_http(
     source: &ArchiveSource,
     fixture: &Fixture,
     event: Uuid,
-    authentic: CollectionId,
+    expected: &LifecycleAuditMembership,
     principal: PrincipalId,
 ) {
     let storage = &source.storage;
-    storage
-        .apply_local_collection_grant(StorageAuthorizationGrantMutation::new(
+    let authentic = source.capture.hot().unwrap().collection().id();
+    let grant = || {
+        StorageAuthorizationGrantMutation::new(
             StorageAuthorizationGrantKey::new(
                 authentic,
                 source.fixture.owned_group.as_ref().unwrap().id(),
@@ -267,13 +323,16 @@ async fn check_scoped_http(
             [StorageAuthorizationPermission::ReadAudit],
             false,
             EventContext::system(),
-        ))
+        )
+    };
+    storage
+        .apply_local_collection_grant(grant())
         .await
         .unwrap()
         .into_value();
     let other = CollectionId::new(1).unwrap();
     assert_ne!(authentic, other);
-    for (collection, status) in [(authentic, StatusCode::OK), (other, StatusCode::NOT_FOUND)] {
+    for (collection, status) in [(other, StatusCode::NOT_FOUND), (authentic, StatusCode::OK)] {
         let scope = StorageAuthenticationTokenScope::new(
             Some(vec![StorageAuthorizationPermission::ReadAudit]),
             Some(StorageAuthenticationResourceScope::new(
@@ -296,12 +355,45 @@ async fn check_scoped_http(
                 .configure(crate::api::config),
         )
         .await;
-        let request = test::TestRequest::get()
-            .uri(&format!("/api/v1/events/{}/members", event))
-            .insert_header(("Authorization", format!("Bearer {token}")))
-            .to_request();
-        let response = test::call_service(&app, request).await;
+        let request = || {
+            test::TestRequest::get()
+                .uri(&format!("/api/v1/events/{event}/members"))
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .to_request()
+        };
+        let response = test::call_service(&app, request()).await;
         assert_eq!(response.status(), status);
+        let hidden = if status == StatusCode::OK {
+            assert_eq!(response.headers().get("Cache-Control").unwrap(), "no-store");
+            let page: Value = test::read_body_json(response).await;
+            let [target] = expected.targets() else {
+                panic!("movement should have exactly one member");
+            };
+            assert_eq!(
+                page,
+                json!({
+                    "kind":"lifecycle_membership", "coverage":"complete",
+                    "operation_id":expected.operation(), "membership_id":expected.membership(),
+                    "collection_uuid":expected.collection(), "next_cursor":null,
+                    "expires_at":null, "retention":"control_lineage",
+                    "members":[{"resource_uuid":target.resource(), "version_uuid":target.version()}]
+                })
+            );
+            // A token that just read retained evidence must lose access immediately.
+            storage
+                .revoke_local_collection_grant(grant())
+                .await
+                .unwrap()
+                .into_value();
+            test::call_service(&app, request()).await
+        } else {
+            response
+        };
+        assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            test::read_body_json::<Value, _>(hidden).await,
+            json!({"error":"Not Found","message":"Event membership was not found"})
+        );
         crate::services::identity::revoke_token(
             storage,
             token_id,

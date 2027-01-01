@@ -305,6 +305,8 @@ impl HistoryArchivePublicationManifest {
         digest: [u8; 32],
     ) -> HistoryArchiveSourceReceipt {
         HistoryArchiveSourceReceipt {
+            original_image: Some(self.original_history().incarnation()),
+            read_image: None,
             migration: None,
             publication: self.publication_id(),
             identity: self.identity,
