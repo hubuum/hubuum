@@ -1,4 +1,4 @@
-//! Start each runtime against the same isolated PostgreSQL and simulated provider.
+//! Start each runtime against the same isolated PostgreSQL and optional simulated provider.
 //! The only provider state carried between processes is the set of dispatched blocks.
 mod resources;
 
@@ -23,6 +23,7 @@ pub(super) enum RuntimePhase {
     Park(TaskId),
     Deliver(TaskId),
     DeliverQueued(TaskId),
+    PrepareWarm(TaskId),
     FailWaiting(TaskId),
     Read,
     MeasureWorker,
@@ -164,7 +165,10 @@ async fn archive_runtime() {
     let mut context = AppContext::new(bound.clone(), permissions);
     if !matches!(
         phase,
-        RuntimePhase::Read | RuntimePhase::MeasureWorker | RuntimePhase::MeasureDownloads
+        RuntimePhase::Read
+            | RuntimePhase::PrepareWarm(_)
+            | RuntimePhase::MeasureWorker
+            | RuntimePhase::MeasureDownloads
     ) {
         let requests = Arc::new(DelayedRetrievals {
             ready_at: settings.ready_at,
@@ -206,7 +210,7 @@ async fn archive_runtime() {
             StorageTaskStatus::Waiting,
             StorageTaskStatus::Succeeded,
         )),
-        RuntimePhase::DeliverQueued(task) => Some((
+        RuntimePhase::DeliverQueued(task) | RuntimePhase::PrepareWarm(task) => Some((
             task,
             StorageTaskStatus::Queued,
             StorageTaskStatus::Succeeded,

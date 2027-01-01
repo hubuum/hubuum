@@ -270,7 +270,13 @@ both over HTTP and cancels the waiting task twice from a fresh login.
 A replacement worker must still deliver the other task's original version.
 The cancelled task has no output, and the physical retrieval count stays fixed.
 
-Run the elapsed-time case on a dedicated split-role PostgreSQL fixture:
+The warm case uses the same logout and restart sequence. The first worker
+reads the archive directly with no retrieval provider registered. Both
+cases discover the result by listing archive queries from a new login
+without a saved task ID, then check the original task UUID and digest.
+
+Run each elapsed-time case on a fresh split-role PostgreSQL fixture.
+For the delayed provider case, use the following command.
 
 ```bash
 source .env
@@ -278,7 +284,15 @@ case_name=tests::storage_contract::history_archive::task::review::reconnect::nex
 ./run_tests.sh "$case_name" -- --exact --ignored --nocapture
 ```
 
-This case waits until 25 hours after publication and again until the original
+For a directly readable warm archive, use the following command.
+
+```bash
+source .env
+case_name=tests::storage_contract::history_archive::task::review::reconnect::next_day_login_downloads_the_original_warm_result
+./run_tests.sh "$case_name" -- --exact --ignored --nocapture
+```
+
+Each case waits until 25 hours after publication and again until the original
 48-hour expiry. It also works with synchronized clocks on the test executable
 and its disposable PostgreSQL server. At each printed deadline, advance both
 fixture wall clocks past that timestamp. Leave the host clock and process

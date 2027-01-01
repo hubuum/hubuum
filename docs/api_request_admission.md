@@ -1,8 +1,9 @@
 # Expensive request admission
 
-The server reserves shared capacity for expensive requests and bounds the source population for object aggregates and import submissions. The [measured request inventory](performance/api_admission.md)
-identifies the paths covered by [#521](https://github.com/hubuum/hubuum/issues/521).
-Full [H5 resource qualification](performance/lifecycle_budgets.md) remains open.
+Project 3 accepts [#521](https://github.com/hubuum/hubuum/issues/521) for
+shared admission on selected authenticated routes, cancellation and settlement,
+and the operation limits below. [#793](https://github.com/hubuum/hubuum/issues/793)
+tracks the remaining [H5 resource qualification](#remaining-h5-resource-acceptance).
 
 ## Policy and coverage
 
@@ -22,6 +23,12 @@ visibility check and the indexed event lookup.
 `GET /api/v1/events/{event_uuid}/members` reserves the same shared audit
 capacity before resolving the event against protected deletion or history
 authority. Each continuation reserves its own capacity.
+
+The [route selector](../src/middlewares/api_request_admission.rs) also charges
+[archive query submissions and output, catalog previews and warm migration previews and runs](../src/api/v1/handlers/archive_queries.rs)
+as history requests. Structured audit searches through `POST /api/v1/search`
+and `POST /api/v1/search/stream` use the audit page and exact-total checks
+without reserving a slot in this HTTP lane.
 
 The authoritative PostgreSQL control policy initially permits 16 concurrent
 expensive requests deployment-wide and two per captured principal UUID. Each
@@ -188,11 +195,9 @@ require separate memory and scanned-byte qualification.
 
 ## Ownership, cancellation and restore
 
-One random request UUID owns each physical attempt; it is not a fabricated task.
-Admission serializes on the shared policy row, captures the stable principal UUID
-and current application incarnation, and charges the complete configured time
-allowance. This counter is admitted time, not a measurement of actual CPU time.
-Repeated preparation for a task duplicate is another physical attempt.
+One random request UUID owns each admitted attempt. PostgreSQL serializes
+admission on the shared policy row, captures the stable principal UUID and
+current application incarnation, and [charges the attempt](#how-to-interpret-a-request-charge).
 Task receipt lookup and durable task reservation semantics remain independent.
 
 Every productive database transaction takes a shared lock on the exact owner
@@ -246,6 +251,11 @@ All admission errors use `Cache-Control: no-store`. The standard outer tracing
 middleware supplies `X-Request-ID` and echoes a valid `X-Correlation-ID`. No
 other principal's identity, counts or workload appears in the body.
 
+For an archive query upload without a declared length, crossing the shared
+ingress limit returns HTTP 413 with `api_capacity_input_bytes`. If the
+archive query's own 4 KiB limit stops the request first, its existing
+HTTP 413 response identifies the archive query limit.
+
 | HTTP status | Bounded reason | Retryable |
 | --- | --- | --- |
 | 429 | `api_capacity_deployment`, `api_capacity_principal` | Yes, after capacity drains |
@@ -273,7 +283,20 @@ Backend-neutral storage observations use capability `api_request_admission` and
 the fixed policy/admit/settle operation names. They include cleanup success or
 failure without principal, owner, path or resource IDs in metric labels.
 
-## Remaining H5 resource acceptance
+## How to interpret a request charge
+
+The server reserves one shared slot and charges the **full configured duration**
+for each admitted attempt, even when its cost is unknown at admission.
+With the defaults, two admitted attempts against one idempotency key add
+two attempts and 30,000 charged milliseconds even if both finish immediately
+and only one task is created. A refusal before admission adds neither.
+Settlement frees the slot and preserves both counters. A new HTTP attempt has
+its own limits. Repeated reads inside an attempt share the original deadline.
+
+These counters measure admitted capacity. They cannot tell you how much
+CPU, memory or disk I/O a request used. A deadline signals cancellation.
+Work that cannot stop immediately can keep a slot occupied past the deadline.
+If a replica dies, follow the [owner recovery procedure](#ownership-cancellation-and-restore).
 
 The ingress wrapper counts HTTP payload chunks before forwarding them to JSON
 extraction. The JSON extractor also retains its existing decompression limits.
@@ -284,24 +307,33 @@ envelope keeps its original reason even when the configured result allowance
 is smaller than the error message. Storage queries may
 already have allocated their input rows before serialization. The memory adapter
 constructs ordinary history rows and audit envelopes only for the returned page.
-Resource history lists, class and object timeline markers, relationship history
-and the as-of class object population share a ceiling of 10,000 visible matches
-when an exact total is requested. Local PostgreSQL counts at most 10,001 matches
-in its page snapshot. Delegated readers apply the permission and token checks
-to each batch before counting. An excess match returns HTTP 413 with
-`api_capacity_candidates`. Continue with `include_total=false` or narrow the
-query. Retention gaps remain subject to the route's regular availability checks.
-Time occupancy is charged against the configured execution allowance.
-Scanned-byte qualification is still open.
 
-| Path | Current estimate/charging | Allocation before checks | Required remaining evidence/enforcement |
-| --- | --- | --- | --- |
-| Aggregates | Shared occupancy/time; up to 10,000 scoped source objects before item filters; 500-candidate, 8 MiB intermediate batches | PostgreSQL aggregate state, one decoded batch and serialized values | 64 MiB cumulative adapter captures or conservative SQL input per source pass; qualify physical work and intermediate memory against H5 |
-| Ordinary history lists | Shared occupancy/time, up to 10,000 fetched rows and 64 MiB across authorization batches | Ordered source measurements precede payload transfer or cloning | Qualify database predicate scans and query-plan memory |
-| History population and navigation | Shared history row and byte allowance for as-of object versions, timeline markers and exact entries, with separate exact totals | Adapters measure selected versions or marker fields before copying them | Qualify expiry evidence, as-of selection, predicate scans and remaining navigation allocations |
-| Audit | Shared occupancy/time, 10,000 visible matches for exact totals, 64 MiB of authorized source per page including lookahead | PostgreSQL measures projected fields before fetching them and omits hidden snapshots | Qualify predicate scan cost and visibility work under load |
-| Import submission | Actual ingress chunks, shared time allowance and 10,000 graph preparation candidates per attempt | JSON decoding precedes the candidate check | Measure and bound scanned bytes and intermediate allocations, including duplicate preparation |
-| Export submission | Direct and template submissions share ingress, time and occupancy limits | Saved export submission authorizes the template name and collection before reading stored settings. The actual body and saved settings share a 64 MiB allowance. The worker loads rendering text | Qualify cumulative preparation bytes across repeated physical attempts |
+## Remaining H5 resource acceptance
+
+The [H5 ceilings](performance/lifecycle_budgets.md#hard-resource-ceilings)
+remain 10,000 candidates, 64 MiB of captured or scanned input and 16 MiB of
+results. The table separates enforced units from work that still needs
+measurement or a conservative bound. Missing required source measurements
+stop the operation. A small result cannot establish a small scan.
+
+| Operation | Enforced in addition to shared admission | Still to qualify |
+| --- | --- | --- |
+| Object aggregate | 10,000 scoped objects before item filters. The 64 MiB limit covers captured candidates or the conservative sum across required SQL passes. | Database work and intermediate memory, including delegated grouping. |
+| Ordinary history, as-of populations and navigation | 10,000 fetched rows and 64 MiB across authorization batches, lookahead, [markers](https://github.com/hubuum/hubuum/pull/776) and [exact versions](https://github.com/hubuum/hubuum/pull/781). | Predicate scans, as-of selection, retention checks and query memory. |
+| Relationship history | [Authorization batches](../src/permissions/visibility.rs) of up to 128 candidates plus one lookahead row. | Cumulative scans and endpoint lookups. The ordinary history byte allowance does not cover these. |
+| Audit event pages | 64 MiB of authorized source per page including lookahead. Exact totals stop above 10,000 visible matches. | Predicate and visibility work before page selection. |
+| Import submission | Ingress bytes and 10,000 graph candidates after decoding, including retries. | Decoding, hashing and repeated preparation costs. |
+| Export submission | Ingress bytes for direct and saved exports. The saved settings and request body also share 64 MiB per attempt. | Preparation costs across retries, separate from worker rendering. |
+
+For admitted history and audit pages, an exact total above 10,000 visible
+matches returns HTTP 413 with `api_capacity_candidates`. Use
+`include_total=false` to skip the count. Page limits and retention checks
+still apply. A delegated history reader may fetch several batches
+before finding enough authorized rows. Denied candidates and repeated
+lookahead can therefore exhaust the ordinary history allowance even when
+few rows are visible. The [shared admission tests](../src/tests/storage_contract/api_request_admission.rs)
+cover owner isolation and cumulative charging. The [HTTP boundary tests](../tests/api_platform_suite/api_admission.rs)
+exercise exact totals at 10,000 and 10,001 matches.
 
 Five fresh API processes per shape measured 10,000-row reads and task submission.
 The six small-page reads reached a maximum sampled process RSS increase of
@@ -309,11 +341,13 @@ The six small-page reads reached a maximum sampled process RSS increase of
 even though it reused the original task. See the
 [per-shape measurements and procedure](performance/api_admission.md#authenticated-request-memory-in-a-fresh-api-process).
 
-H5 remains 10,000 candidates, 64 MiB captured/scanned input and 16 MiB results.
-SQL statement counts, response sizes and planner estimates cannot substitute for
-actual source accounting. Unsupported or unknown-cost shapes must fail or use an
-explicit finite conservative bound in the remaining implementation. Physical
-retries remain chargeable. Partial work must never become a complete empty result.
+The [packaged large-page measurements](performance/api_admission.md#larger-packaged-history-pages)
+used a single reader per process. Before sizing concurrency from these results,
+measure simultaneous large responses with delegated authorization, both with
+and without totals. Include disconnects and retries. Record peak memory and
+cumulative scan bytes separately from returned rows and repeated buffer visits.
+H5 requires charging repeated physical work and rejecting or conservatively
+bounding unknown costs. Exhaustion must never look like a complete empty result.
 
 ### Packaged replica and recovery test
 
@@ -344,8 +378,8 @@ the application incarnation changed and both cumulative charges survived. A
 fresh login reads the retained policy revision and original history. That read
 adds one attempt and the duration from the retained policy.
 
-Large-row and exact-boundary resource tests, consumer contract qualification
-and final integration checks remain open for #521.
+This drill covers shared admission and recovery. Cross-client error and retry
+verification remains part of [#545](https://github.com/hubuum/hubuum/issues/545).
 
 ## Upgrade
 

@@ -1,9 +1,9 @@
 # Lifecycle delivery plan
 
 Implementation tracking for [#503](https://github.com/hubuum/hubuum/issues/503),
-starting 2026-10-27. The issue remains the design authority and the three parent
-epics retain their complete requirements. This plan orders reviewable work; it
-does not claim any archive or permanent-deletion behavior has shipped.
+starting 2026-10-27. The issue remains the design authority. The three parent
+epics record the original requirements. The review below identifies where
+remaining evidence is tracked after a server milestone decision.
 
 The [lifecycle audit contract proposal](lifecycle_audit_contract.md) tracks #550's
 transition matrix, exact membership evidence, safe sink views and shared
@@ -22,17 +22,33 @@ tracks further task scaling work.
 
 ## Server acceptance review · 1 January 2027
 
-The [project board](https://github.com/orgs/hubuum/projects/3) tracks 18
-server implementation issues. Ten are closed, including the collection
-archive prototype in #514. Its [result contract](lifecycle_archive_contract.md)
-covers exact and as-of reads while hot copies remain available. Client
-implementation and live verification continue under #545.
+The server milestone accepts 12 of the 18 original implementation issues
+on the [project board](https://github.com/orgs/hubuum/projects/3). Hot
+expiry (#513) is in progress. Timeline search (#519) can now start because
+the [collection read contract](lifecycle_archive_contract.md) in #514 and
+durable waits in #516 are available. Movement, cold retrieval, erasure and
+migration still depend on earlier work.
 
-Three server issues are in progress. Hot expiry (#513) blocks warm movement
-(#515). Durable waits (#516) are needed for timeline search (#519) and
-cold retrieval (#517). Shared API admission (#521) can be qualified
-independently. The five remaining server issues depend on these features
-or their successors.
+For [#250](https://github.com/hubuum/hubuum/issues/250), the milestone
+covers [admission and accounting](task_admission.md) (#506),
+[coordinated scheduling](task_scheduling.md#measurement) (#507),
+[durable waits](task_admission.md#durable-waiting-foundation) (#516) and
+[shared HTTP reservations](api_request_admission.md) (#521). These
+mechanisms can be tested before all lifecycle producers exist. The
+following two issues retain the original requirements outside that scope.
+
+- [#793](https://github.com/hubuum/hubuum/issues/793) owns the remaining
+  [H5 checks](api_request_admission.md#remaining-h5-resource-acceptance).
+  Per-attempt reservations cannot establish cumulative physical cost.
+  Structured audit search still needs shared admission for JSON and
+  streaming requests. All H5 limits remain in force.
+- [#794](https://github.com/hubuum/hubuum/issues/794) collects integration
+  evidence from #513 and #515–#520. Verify overlapping manual and scheduled
+  runs, original deadlines, conflicting pins and erasure, search and transfer
+  accounting, and progress under contention. Include preparation costs for
+  backup, remote invocation and computed rebuild submissions. Retain the
+  next-day archive checks, client review (#545) and live delivery (#550)
+  before claiming support for those workflows.
 
 [#791](https://github.com/hubuum/hubuum/issues/791) coordinates performance
 follow-up with #785. For the server prototype we accept one measured
@@ -50,12 +66,12 @@ each feature from the checks still needed.
 | [#513](https://github.com/hubuum/hubuum/issues/513) Hot expiry | [Signed recovery](history_retention.md#a-worker-killed-before-or-after-the-first-removal) tests process death after signing the manifest, after the first or last removal and after signing completion. [Run audit](history_retention.md#tracing-a-hot-expiry-run) distinguishes first claims, replacement workers and cleanup tasks. | Exercise other history families and concurrent external claims. Verify resource limits before enabling production admission. |
 | [#514](https://github.com/hubuum/hubuum/issues/514) Archive reads | [Grouped reads](history_archive_reads.md#sharing-a-read-allowance) share a durable 64 MiB limit. Readers and local grants are checked in one storage snapshot after the configured policy check. The [three-version diagnostic](performance/history_archive_budgets.md#combined-version-dependencies) met revision 3 P2. | Follow [cold exact retries](performance/history_archive_relocation.md) under #791. Qualify staging and worker memory across replicas under deployment load. |
 | [#515](https://github.com/hubuum/hubuum/issues/515) Warm movement | Tests distinguish publication from source retirement. The [single-transfer median](performance/lifecycle_budgets.md) was 1.735 MiB/s. | Interrupt each phase and verify continuous authorized reads. Measure sustained P5 throughput, WAL and expiry lag after #513 and #514. |
-| [#516](https://github.com/hubuum/hubuum/issues/516) Durable waits | Both adapters preserve a single wake and the original deadline through partial readiness, duplicate replies and lease replacement. The second verified read incurs its own charge. | Qualify restart and original availability windows with the elapsed-time fixture. Keep live provider qualification under #517. |
-| [#517](https://github.com/hubuum/hubuum/issues/517) Cold retrieval | The release decision permits AWS retrieval to remain disabled. | Run both [elapsed-time cases](artifact_s3.md) for delayed access, expiry and cleanup. Live provider verification remains separate. |
+| [#516](https://github.com/hubuum/hubuum/issues/516) Durable waits | Both adapters preserve one wake, the original deadline and charges for replacement reads. The [restart cases](task_admission.md#archive-requests-across-logins) cover warm and delayed retrieval. | Run the direct-warm next-day check and repeat the delayed case on the integrated candidate under #794. |
+| [#517](https://github.com/hubuum/hubuum/issues/517) Cold retrieval | The release decision permits AWS retrieval to remain disabled. | Verify original source expiry, cleanup and delayed access with the [provider cases](artifact_s3.md). Live provider verification remains separate. |
 | [#518](https://github.com/hubuum/hubuum/issues/518) Erasure | [Reviewed catalog windows](deletion_recovery.md) cover selected copies. Primary-only and displaced-only versions need separate handling. | After #513 and #515, race deletion with pinned reads, retrieval and restore. Verify survivor access and keep completion blocked until every managed obligation settles. |
-| [#519](https://github.com/hubuum/hubuum/issues/519) Timeline and search | Segment fixtures cover missing dependencies. The public archive service supports point lookups. | After #514 and #516, exercise a bounded timeline across hot and archived data. Distinguish incomplete coverage from an empty result and invalidate stale cursors. |
+| [#519](https://github.com/hubuum/hubuum/issues/519) Timeline and search | Segment fixtures cover missing dependencies. The public archive service supports point lookups. | Exercise a bounded timeline across hot and archived data. Distinguish incomplete coverage from an empty result and invalidate stale cursors. |
 | [#520](https://github.com/hubuum/hubuum/issues/520) Migration | Warm filesystem assignments survive restart. | Interrupt after publication and before source retirement. Check read continuity, destination withdrawal and residual copies before extending to other adapters. |
-| [#521](https://github.com/hubuum/hubuum/issues/521) API admission | [Request measurements](performance/api_admission.md) cover two replicas and single-reader memory. Repeated block visits cannot establish physical bytes read. | Measure concurrent delegated reads with and without totals. Separate H5 candidate counts, scan bytes and peak memory through disconnect and retry. |
+| [#521](https://github.com/hubuum/hubuum/issues/521) API admission | [Request measurements](performance/api_admission.md) cover two replicas and single-reader memory. Repeated block visits cannot establish physical bytes read. | Under #793, measure concurrent delegated reads with and without totals. Separate H5 candidate counts, scan bytes and peak memory through disconnect and retry. |
 | [#545](https://github.com/hubuum/hubuum/issues/545) Public contracts | Capability discovery and task UUID checks have server and client fixtures. | Check all clients against the same build through identity reuse, interrupted downloads, a new login and revoked access. |
 | [#550](https://github.com/hubuum/hubuum/issues/550) Audit and delivery | Recovery invalidates old reviews and marks earlier delivery history unknown. | Verify retry authorization, bounded catch-up and administrator status and acknowledgement under [the delivery contract](lifecycle_audit_contract.md). |
 
@@ -126,8 +142,7 @@ the changelog in every PR; explicitly document supported API/backup/configuratio
 breaks and upgrade actions. Internal benchmark-only work has no user-facing
 changelog entry and must say so in its PR description.
 
-Progress snapshot, 2026-11-01; GitHub issues and pull requests retain the live
-status and acceptance evidence:
+The following milestones link to the evidence for each implementation.
 
 - #504: merged in #522 with a reproducible synthetic baseline, initial targets
   and acceptance gates. See [lifecycle budgets](performance/lifecycle_budgets.md).
@@ -155,8 +170,9 @@ status and acceptance evidence:
   other history families and deployment qualification remain open. Track
   the cold retry cost separately in #791.
 - #516: Archive query workers use the [durable wait](task_admission.md#durable-waiting-foundation)
-  introduced by #538. Tests use a disconnected provider and exercise wake
-  tokens at the storage boundary. Live provider operation remains unqualified.
+  introduced by #538. The restart tests cover both a simulated provider
+  and direct warm preparation without a provider. Live provider operation
+  remains unqualified.
 - #521: [Shared API reservations](api_request_admission.md) and
   [two-replica recovery checks](performance/api_admission.md) cover
   disconnects, operator settlement after a crash and restore. H5 still
