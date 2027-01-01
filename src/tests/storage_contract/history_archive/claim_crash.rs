@@ -485,8 +485,9 @@ async fn isolated_claim_database(observations: Arc<Observations>) -> (PostgresPo
         .validate_connection(&mut postgres_test_pool(&runtime, 1).get().await.unwrap())
         .await
         .unwrap();
+    // The lifecycle worker has six runtime connections and two for control.
     let adapter = AdapterPostgresStorage::new(
-        postgres_test_pool(&runtime, 4),
+        postgres_test_pool(&runtime, 6),
         Arc::new(RecordingPostgresObserver::default()),
     );
     (

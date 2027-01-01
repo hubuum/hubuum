@@ -5,6 +5,8 @@ use hubuum_domain::TaskId;
 use rand::{RngExt, SeedableRng, distr::Alphanumeric, rngs::StdRng};
 use std::time::Instant;
 
+mod eligibility;
+
 #[derive(QueryableByName)]
 struct WalSample {
     #[diesel(sql_type = sql_types::Text)]
@@ -162,6 +164,14 @@ async fn warm_worker_backlog_throughput() {
     measure_movement(4).await;
 }
 
+#[actix_web::test]
+#[ignore = "sustained movement requires an idle, isolated PostgreSQL instance and real filesystem"]
+async fn warm_worker_sustained_throughput() {
+    // Cross the 64 MiB WAL ceiling for a single batch in aggregate. Each
+    // one-version movement task still has its own independently measured limit.
+    measure_movement(32).await;
+}
+
 const DESCRIPTION_BYTES: usize = 3 * 1024 * 1024;
 
 async fn close_versions(
@@ -221,6 +231,13 @@ struct Transfer {
     closure_to_retirement_ms: i64,
 }
 
+#[derive(serde::Serialize)]
+struct Batch {
+    completed_after_seconds: f64,
+    end_lsn: String,
+    wal_bytes: i64,
+}
+
 async fn verify_transfer(
     admin: &PostgresPool,
     source: &ArchiveSource,
@@ -260,7 +277,7 @@ async fn verify_transfer(
     let lag = record.retired_at - assignment.sample().closed_at();
     assert!(lag >= TimeDelta::zero());
     let logical_bytes = handoff.manifest().source_bytes();
-    assert!((DESCRIPTION_BYTES as u64..=HISTORY_ARCHIVE_ROW_BYTES as u64).contains(&logical_bytes));
+    assert!((1..=HISTORY_ARCHIVE_ROW_BYTES as u64).contains(&logical_bytes));
     let (reference, intent) = handoff.retained_artifact().unwrap();
     source
         .store
@@ -288,10 +305,20 @@ async fn measure_movement(rows: usize) {
     let (source, context) = unblocked_source(&fixture, runtime.clone()).await;
     let submissions = close_versions(&fixture, &source, &runtime, rows).await;
     let mut completed = Vec::with_capacity(rows);
+    let mut batches = Vec::with_capacity(rows);
     let mut first_lease = None;
+    // Sample one database round trip through the same control pool. Do this
+    // outside the timed worker window so the probes do not compete with it.
+    let mut round_trip_us = Vec::with_capacity(64);
+    for _ in 0..64 {
+        let sent = Instant::now();
+        wal_since(&admin, None).await;
+        round_trip_us.push(sent.elapsed().as_micros());
+    }
     let report = fixture.root.join("movement-memory.json");
     let monitor = Monitor::start(report.clone());
     let start = wal_since(&admin, None).await;
+    let mut previous_lsn = start.position.clone();
     let timer = Instant::now();
     // Keep the default single outstanding slot. Each completed version frees
     // capacity for the next admission. Never reset the timer between claims.
@@ -331,9 +358,17 @@ async fn measure_movement(rows: usize) {
         );
         assert_eq!(finished.progress().succeeded(), 1);
         completed.push((target, id));
+        let completed_after_seconds = timer.elapsed().as_secs_f64();
+        let wal = wal_since(&admin, Some(&previous_lsn)).await;
+        previous_lsn.clone_from(&wal.position);
+        batches.push(Batch {
+            completed_after_seconds,
+            end_lsn: wal.position,
+            wal_bytes: wal.bytes,
+        });
     }
-    let elapsed = timer.elapsed().as_secs_f64();
-    let end = wal_since(&admin, Some(&start.position)).await;
+    let elapsed = batches.last().unwrap().completed_after_seconds;
+    let wal_bytes: i64 = batches.iter().map(|batch| batch.wal_bytes).sum();
     monitor.finish();
     let memory: serde_json::Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
 
@@ -341,7 +376,9 @@ async fn measure_movement(rows: usize) {
     // verified, retired version contributes to the throughput numerator.
     let mut transfers = Vec::with_capacity(rows);
     for (target, id) in completed {
-        transfers.push(verify_transfer(&admin, &source, target, id).await);
+        let transfer = verify_transfer(&admin, &source, target, id).await;
+        assert!(transfer.logical_bytes >= DESCRIPTION_BYTES as u64);
+        transfers.push(transfer);
     }
     assert_eq!(transfers.len(), rows);
     let logical_bytes: u64 = transfers.iter().map(|item| item.logical_bytes).sum();
@@ -358,15 +395,21 @@ async fn measure_movement(rows: usize) {
             "rows": rows, "logical_bytes": logical_bytes, "published_artifact_bytes": stored_bytes,
             "receipt_readback_bytes_lower_bound": 2 * stored_bytes,
             "logical_mib_per_second": logical_bytes as f64 / (1024.0 * 1024.0) / elapsed,
-            "start_lsn": start.position, "first_lease_end_lsn": first_wal.position, "end_lsn": end.position,
-            "first_lease_status": first_status.as_str(), "first_lease_wal": first_wal.bytes, "wal_through_completion": end.bytes,
+            "start_lsn": start.position, "first_lease_end_lsn": first_wal.position, "end_lsn": previous_lsn,
+            "first_lease_status": first_status.as_str(), "first_lease_wal": first_wal.bytes, "wal_through_completion": wal_bytes,
             "first_lease_seconds": first_duration.as_secs_f64(), "seconds_through_completion": elapsed,
             "transfers": transfers, "process_memory": memory,
+            "batches": batches, "control_round_trip_us": round_trip_us,
         })
     );
     for name in ["native_peak_bytes", "sampled_peak_bytes"] {
         assert!(memory[name].as_u64().unwrap() <= 512 * 1024 * 1024);
     }
+    assert!(
+        batches
+            .iter()
+            .all(|batch| (0..=64 * 1024 * 1024).contains(&batch.wal_bytes))
+    );
     source
         .storage
         .unregister_runtime(source.registration)
