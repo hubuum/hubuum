@@ -505,15 +505,10 @@ integration records, remains restricted to unscoped runtime administrators.
 
 ## Queue introspection
 
-Admin queue state is exposed through:
-
-- `GET /api/v0/meta/tasks`
-
-Relevant code:
-
-- [src/api/handlers/meta.rs](https://github.com/hubuum/hubuum/blob/main/src/api/handlers/meta.rs)
-
-This endpoint exports:
+Use `GET /api/v0/meta/tasks` as an administrator to inspect shared queue
+state alongside the responding process's configuration and checkpoint
+activity. The [handler](../src/api/handlers/meta.rs) reports the following
+queue and worker information.
 
 - configured worker counts
 - poll interval
@@ -525,7 +520,20 @@ This endpoint exports:
 - oldest queued task timestamp
 - oldest active task timestamp
 
-This is intended as an operational view of queue depth and worker activity.
+The `process_checkpoint` field shows completed lock waits and holds since
+this process started. Its `owners` rows separate admissions, sweeps, status
+checks and other operations. Each row includes counts, total and maximum
+durations in milliseconds, and the number of holds longer than one second.
+One timed-out batch can refuse several submissions. Compare the admission
+row's `timeouts` with `process_checkpoint.admission_timeouts` to see how many
+waiters were affected.
+
+These counters work with metrics disabled. Reading them requires no
+checkpoint lock. A load balancer may send successive requests to different
+replicas. To see the work of dedicated workers or compare phases across
+processes, scrape each replica and use the [checkpoint metrics](metrics.md#task-admission-and-checkpoint-contention).
+The [task queue runbook](../observability/runbooks/task-queue.md) lists
+the aggregate evidence to include in a problem report.
 
 ## Failure handling
 

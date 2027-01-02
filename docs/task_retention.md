@@ -387,6 +387,12 @@ Set `HUBUUM_CONTROL_CHECKPOINT_MEASURE=true` to include a cumulative
 this administrator process only and changes no lifecycle behavior; aggregate
 separate invocations explicitly when measuring a multi-command operation.
 
+For a controlled investigation, `HUBUUM_CONTROL_CHECKPOINT_TIMING=true`
+emits JSON timing records on stderr for checkpoint sessions, including
+admission timeouts and time spent holding the publication lock. This option
+defaults to off. See [measuring checkpoint contention](performance/task_retention_measurement.md#measuring-checkpoint-contention)
+for the measurement driver, units and interpretation.
+
 Purge decisions and hold releases currently remain for the full lineage. This
 does not erase other backups, WAL, artifacts outside the selected scope or prior
 downloads. Receipts keep sensitive matching fields in explicit bounded records

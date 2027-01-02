@@ -23,8 +23,8 @@ mod admission_queue;
 use admission_queue::{AdmissionQueue, BatchSelection};
 
 use super::repository::{
-    AuthenticatedPayloadCache, CheckpointRepository, CheckpointSession, DurableCheckpoint,
-    SessionRequest, repository_busy,
+    Attempt, AuthenticatedPayloadCache, CheckpointRepository, CheckpointSession, DurableCheckpoint,
+    Miss, Owner, SessionRequest, repository_busy,
 };
 use super::task_key::{ReceiptInput, TaskReceiptKey};
 use super::{invalid_control, unavailable};
@@ -315,7 +315,9 @@ impl TaskReceiptService {
         let _coalescing = configuration.publication.lock().await;
         wait.finish(true);
         let session = open_session(configuration).await?;
-        let (expiry, _) = select_expiry(context).await?;
+        let (expiry, _) = session
+            .measure(|p| &p.selection_us, select_expiry(context))
+            .await?;
         let _session = match expiry {
             Some(batch) => expire_batch(context, session, batch).await?,
             None => session,
@@ -403,27 +405,42 @@ impl TaskReceiptService {
         let wait = CheckpointTimer::start(CheckpointOperation::CoalescingWait);
         let mut schedule = configuration.publication.lock().await;
         wait.finish(true);
-        let Some(session) = try_open_session(configuration).await? else {
+        let Some(session) = try_open_session(configuration, Owner::Sweep).await? else {
             return Ok(None);
         };
         // Freeze the two bounded selections before the initial capture. New
         // arrivals need not force another full snapshot of the same authority.
         // Both selections are read-only. A lost acknowledgement must still be
         // repaired before either selection can change primary state.
-        let pending_admissions = storage
-            .list_pending_task_admissions(MAX_PENDING_ADMISSIONS_PER_PASS)
+        let pending_admissions = session
+            .measure(
+                |p| &p.selection_us,
+                storage.list_pending_task_admissions(MAX_PENDING_ADMISSIONS_PER_PASS),
+            )
             .await?;
-        let (expiry, selection) = select_expiry(context).await?;
+        let (expiry, selection) = session
+            .measure(|p| &p.selection_us, select_expiry(context))
+            .await?;
         let caught_up = pending_admissions.is_empty()
             && expiry.as_ref().is_none_or(|batch| {
                 batch.receipts().len() + batch.reservations().len() < selection.limit() as usize
             });
         let mut session = publish_current(context, session).await?;
-        let activated = activate_pending(context, &session, pending_admissions).await?;
+        let activated = session
+            .measure(
+                |p| &p.activation_us,
+                activate_pending(context, &session, pending_admissions),
+            )
+            .await?;
         // Preparation records intents only. The post-expiry publication can
         // protect those tickets as it acknowledges the exact retired receipts.
         // Defer any preparation error so it cannot starve receipt expiry.
-        let purges = prepare_purges(&storage, source, &mut schedule).await;
+        let purges = session
+            .measure(
+                |p| &p.prepare_us,
+                prepare_purges(&storage, source, &mut schedule),
+            )
+            .await;
         let expired = expiry.is_some();
         if let Some(batch) = expiry {
             session = expire_batch(context, session, batch).await?;
@@ -459,8 +476,11 @@ impl TaskReceiptService {
             require_captured_purge(&session, &ticket)?;
             let protected = ProtectedTaskPurge::new(ticket.clone(), checkpoint_identity(&session)?)
                 .map_err(invalid_control)?;
-            match storage
-                .purge_task_details_batch(protected, remaining)
+            match session
+                .measure(
+                    |p| &p.purge_us,
+                    storage.purge_task_details_batch(protected, remaining),
+                )
                 .await?
             {
                 TaskPurgeProgress::More {
@@ -645,23 +665,27 @@ async fn activate_waiting(
     session: &CheckpointSession,
     batch: Vec<WaitingAdmission>,
 ) {
-    let group = match AdmissionGroup::new(storage, session).await {
-        Ok(group) => group,
-        Err(error) => {
-            refuse_admissions(batch, error);
-            return;
-        }
-    };
-    // Every waiter keeps its own transaction and result. Cancellation drops
-    // the senders and leaves durable pending admissions recoverable.
-    join_all(batch.into_iter().map(|admission| {
-        let group = &group;
-        async move {
-            let result = group.activate(admission.ticket).await;
-            let _ = admission.result.send(result);
-        }
-    }))
-    .await;
+    session
+        .measure(|p| &p.activation_us, async {
+            let group = match AdmissionGroup::new(storage, session).await {
+                Ok(group) => group,
+                Err(error) => {
+                    refuse_admissions(batch, error);
+                    return;
+                }
+            };
+            // Every waiter keeps its own transaction and result. Cancellation drops
+            // the senders and leaves durable pending admissions recoverable.
+            join_all(batch.into_iter().map(|admission| {
+                let group = &group;
+                async move {
+                    let result = group.activate(admission.ticket).await;
+                    let _ = admission.result.send(result);
+                }
+            }))
+            .await;
+        })
+        .await;
 }
 
 fn refuse_admissions(batch: Vec<WaitingAdmission>, error: ApiError) -> u64 {
@@ -716,7 +740,10 @@ impl<'a> AdmissionGroup<'a> {
         }
         let protected = ProtectedTaskAdmission::new(ticket, self.checkpoint.clone(), self.fence)
             .map_err(invalid_control)?;
-        Ok(self.storage.activate_task_submission(protected).await?)
+        let outcome = self.storage.activate_task_submission(protected).await;
+        self.session
+            .record_activation(matches!(outcome, Ok(TaskActivationOutcome::Activated(_))));
+        Ok(outcome?)
     }
 }
 
@@ -805,7 +832,7 @@ fn charge_progress(
 }
 
 async fn open_session(configuration: &Arc<Configuration>) -> Result<CheckpointSession, ApiError> {
-    try_open_session(configuration)
+    try_open_session(configuration, Owner::Other)
         .await?
         .ok_or_else(repository_busy)
 }
@@ -817,28 +844,41 @@ async fn wait_for_session(
     // Contention between replicas must not turn one pending admission into a
     // storm of fully authenticated HTTP retries. Only a busy lock is retried;
     // every attempt still opens and verifies the independent repository.
+    let attempt = Attempt::start(match request {
+        SessionRequest::Publisher => Owner::Admission,
+        SessionRequest::Status | SessionRequest::WaitingStatus(_) => Owner::Status,
+    });
     let deadline = Instant::now() + Duration::from_secs(1);
     while Instant::now() < deadline {
         let session;
-        (request, session) = try_requested_session(configuration, request).await?;
+        (request, session) = try_requested_session(configuration, request, attempt).await?;
         if let Some(session) = session {
             return Ok(Some(session));
         }
         sleep_until(deadline.min(Instant::now() + Duration::from_millis(10))).await;
     }
+    drop(request); // Release any reserved status turn before emitting diagnostics.
+    attempt.missed(Miss::Timeout);
     Ok(None)
 }
 
 async fn try_open_session(
     configuration: &Arc<Configuration>,
+    owner: Owner,
 ) -> Result<Option<CheckpointSession>, ApiError> {
-    let (_, session) = try_requested_session(configuration, SessionRequest::Publisher).await?;
+    let attempt = Attempt::start(owner);
+    let (_, session) =
+        try_requested_session(configuration, SessionRequest::Publisher, attempt).await?;
+    if session.is_none() {
+        attempt.missed(Miss::Busy);
+    }
     Ok(session)
 }
 
 async fn try_requested_session(
     configuration: &Arc<Configuration>,
     mut request: SessionRequest,
+    attempt: Attempt,
 ) -> Result<(SessionRequest, Option<CheckpointSession>), ApiError> {
     let configuration = Arc::clone(configuration);
     tokio::task::spawn_blocking(move || {
@@ -851,7 +891,7 @@ async fn try_requested_session(
         }
         let session = repository
             .with_payload_cache(Arc::clone(&configuration.payload_cache))
-            .try_requested_session(&mut request)?;
+            .try_requested_session(&mut request, attempt)?;
         Ok((request, session))
     })
     .await
@@ -877,7 +917,12 @@ async fn publish_current(
     context: &impl StorageContext,
     mut session: CheckpointSession,
 ) -> Result<CheckpointSession, ApiError> {
-    let capture = storage_handle(context).capture_control_checkpoint().await?;
+    let capture = session
+        .measure(
+            |p| &p.capture_us,
+            storage_handle(context).capture_control_checkpoint(),
+        )
+        .await?;
     tokio::task::spawn_blocking(move || {
         session.publish_control(&capture)?;
         Ok(session)
@@ -940,10 +985,13 @@ async fn expire_batch(
             "Independent checkpoint does not protect the selected revision and exact terminal expiry anchors",
         ));
     }
-    let revision = storage
-        .expire_task_receipts(
-            ProtectedReceiptExpiry::new(batch.clone(), checkpoint_identity(&session)?)
-                .map_err(invalid_control)?,
+    let revision = session
+        .measure(
+            |p| &p.expiry_us,
+            storage.expire_task_receipts(
+                ProtectedReceiptExpiry::new(batch.clone(), checkpoint_identity(&session)?)
+                    .map_err(invalid_control)?,
+            ),
         )
         .await?;
     session = publish_current(context, session).await?;

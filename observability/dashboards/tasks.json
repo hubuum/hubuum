@@ -451,6 +451,238 @@
           "legendFormat": "__auto"
         }
       ]
+    },
+    {
+      "id": 15,
+      "title": "Task admissions refused in 5m",
+      "type": "timeseries",
+      "description": "Waiters refused after the publication lock deadline. One timed-out batch can affect multiple requests. Retries can repeat.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (deployment, instance) (increase(hubuum_control_checkpoint_admission_timeouts_total{deployment=~\"$deployment\"}[5m]))",
+          "legendFormat": "__auto"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "Checkpoint waits by outcome in 5m",
+      "type": "timeseries",
+      "description": "One logical wait includes all lock retries. Busy worker sweeps can defer maintenance without refusing a submission.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (deployment, owner, outcome) (increase(hubuum_control_checkpoint_wait_duration_seconds_count{deployment=~\"$deployment\"}[5m]))",
+          "legendFormat": "__auto"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "title": "Checkpoint wait p95 on acquisition",
+      "type": "timeseries",
+      "description": "Only successful acquisitions contribute. Check the separate timeout counts for failed waits.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 64,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (deployment, owner, le) (rate(hubuum_control_checkpoint_wait_duration_seconds_bucket{deployment=~\"$deployment\",outcome=\"acquired\"}[5m])))",
+          "legendFormat": "__auto"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "title": "Checkpoint hold p95",
+      "type": "timeseries",
+      "description": "Elapsed time from acquisition through release. A long hold can block other processes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 64,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (deployment, owner, le) (rate(hubuum_control_checkpoint_hold_duration_seconds_bucket{deployment=~\"$deployment\"}[5m])))",
+          "legendFormat": "__auto"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "title": "Checkpoint hold time in 5m",
+      "type": "timeseries",
+      "description": "Estimated seconds from completed holds across scraped processes. A hold that crosses a window boundary contributes when released.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 72,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (deployment, owner) (increase(hubuum_control_checkpoint_hold_duration_seconds_sum{deployment=~\"$deployment\"}[5m]))",
+          "legendFormat": "__auto"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "title": "Checkpoint holds over 1 second in 5m",
+      "type": "timeseries",
+      "description": "Holds longer than the one-second admission wait budget. A long hold alone does not prove a particular request timed out.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 72,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (deployment, owner) (increase(hubuum_control_checkpoint_hold_duration_seconds_count{deployment=~\"$deployment\"}[5m])) - sum by (deployment, owner) (increase(hubuum_control_checkpoint_hold_duration_seconds_bucket{deployment=~\"$deployment\",le=~\"1|1[.]0\"}[5m]))",
+          "legendFormat": "__auto"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "title": "Time under the checkpoint lock by phase in 5m",
+      "type": "timeseries",
+      "description": "Cumulative phase time inside completed holds. Repeated work in the same phase is combined for each hold.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 80,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (deployment, owner, phase) (increase(hubuum_control_checkpoint_phase_duration_seconds_sum{deployment=~\"$deployment\"}[5m]))",
+          "legendFormat": "__auto"
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "title": "Checkpoint file operations p95",
+      "type": "timeseries",
+      "description": "These operations can run inside a publication. Adding their durations to publication time would double count work.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 80,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (deployment, operation, le) (rate(hubuum_control_checkpoint_operation_duration_seconds_bucket{deployment=~\"$deployment\",operation=~\"read|write|encode_sign|verify|fsync_file|fsync_directory\"}[5m])))",
+          "legendFormat": "__auto"
+        }
+      ]
     }
   ]
 }

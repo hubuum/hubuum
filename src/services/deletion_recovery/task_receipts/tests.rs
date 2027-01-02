@@ -235,9 +235,13 @@ async fn contended_background_retention_leaves_authority_and_task_details_untouc
 // Complete exactly one unsuccessful poll while the initial publisher still
 // owns LOCK. Parking this request models the interval between two retries.
 async fn waiting_status(configuration: &Arc<Configuration>) -> SessionRequest {
-    let (request, session) = try_requested_session(configuration, SessionRequest::Status)
-        .await
-        .unwrap();
+    let (request, session) = try_requested_session(
+        configuration,
+        SessionRequest::Status,
+        Attempt::start(Owner::Status),
+    )
+    .await
+    .unwrap();
     assert!(session.is_none());
     let independent = fs::File::open(&configuration.directory).unwrap();
     assert!(matches!(
@@ -316,7 +320,7 @@ async fn queued_status_rejects_a_replaced_directory() {
     fs::create_dir(&configuration.directory).unwrap();
     fs::set_permissions(&configuration.directory, fs::Permissions::from_mode(0o700)).unwrap();
     drop(held);
-    let result = try_requested_session(configuration, status).await;
+    let result = try_requested_session(configuration, status, Attempt::start(Owner::Status)).await;
     assert!(matches!(result, Err(ApiError::ServiceUnavailable(message))
         if message.contains("repository changed")));
 }
@@ -329,7 +333,7 @@ async fn queued_status_rechecks_the_key_after_a_publisher_exits() {
     let status = waiting_status(configuration).await;
     fs::write(&configuration.key_file, [72; 32]).unwrap();
     drop(held);
-    let result = try_requested_session(configuration, status).await;
+    let result = try_requested_session(configuration, status, Attempt::start(Owner::Status)).await;
     assert!(matches!(result, Err(ApiError::ServiceUnavailable(message))
         if message.contains("authentication key changed")));
 }
@@ -599,7 +603,7 @@ async fn background_maintenance_respects_another_repository_publisher() {
         .sweep_task_retention(&fixture.storage)
         .await
         .unwrap();
-    let publication = try_open_session(fixture.service.configuration().unwrap())
+    let publication = try_open_session(fixture.service.configuration().unwrap(), Owner::Sweep)
         .await
         .unwrap()
         .expect("a bounded pass must release publication ownership");

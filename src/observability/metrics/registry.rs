@@ -200,6 +200,18 @@ fn build_metrics() -> Result<Metrics, String> {
             &meter,
             "hubuum_control_checkpoint_lock_duration",
         ),
+        checkpoint_wait_duration: duration_histogram(
+            &meter,
+            "hubuum_control_checkpoint_wait_duration",
+        ),
+        checkpoint_hold_duration: duration_histogram(
+            &meter,
+            "hubuum_control_checkpoint_hold_duration",
+        ),
+        checkpoint_phase_duration: duration_histogram(
+            &meter,
+            "hubuum_control_checkpoint_phase_duration",
+        ),
         checkpoint_gc_files: u64_counter(&meter, "hubuum_control_checkpoint_gc_files"),
         checkpoint_gc_bytes: u64_counter(&meter, "hubuum_control_checkpoint_gc_bytes"),
         token_hash_key_info: u64_gauge(&meter, "hubuum_token_hash_key_info"),
@@ -343,6 +355,7 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+    use crate::observability::metrics::{CheckpointOwner, CheckpointPhase, CheckpointWaitOutcome};
 
     fn prometheus_text(registry: &Registry) -> String {
         let mut encoded = Vec::new();
@@ -428,6 +441,42 @@ mod tests {
                 "0.5", "1", "2.5", "5", "10", "30", "+Inf",
             ]
         );
+    }
+
+    #[rstest]
+    #[case::wait("wait", r#"outcome="timeout",owner="admission""#)]
+    #[case::hold("hold", r#"owner="sweep""#)]
+    #[case::phase("phase", r#"owner="sweep",phase="purge""#)]
+    fn checkpoint_histograms_export_bounded_labels_and_deadline(
+        #[case] kind: &str,
+        #[case] labels: &str,
+    ) {
+        let metrics = build_metrics().unwrap();
+        for elapsed in [Duration::from_secs(1), Duration::from_millis(1500)] {
+            metrics.record_checkpoint_wait(
+                CheckpointOwner::Admission,
+                CheckpointWaitOutcome::Timeout,
+                elapsed,
+            );
+            metrics.record_checkpoint_hold(CheckpointOwner::Sweep, elapsed);
+            metrics.record_checkpoint_phase(
+                CheckpointOwner::Sweep,
+                CheckpointPhase::Purge,
+                elapsed,
+            );
+        }
+        let body = prometheus_text(&metrics.registry);
+        let name = format!("hubuum_control_checkpoint_{kind}_duration_seconds");
+        for expected in [
+            format!(r#"{name}_bucket{{{labels},le="1"}} 1"#),
+            format!("{name}_count{{{labels}}} 2"),
+            format!("{name}_sum{{{labels}}} 2.5"),
+        ] {
+            assert!(
+                body.lines().any(|line| line == expected),
+                "missing {expected}"
+            );
+        }
     }
 
     #[test]

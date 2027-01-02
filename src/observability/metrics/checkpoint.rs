@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -6,6 +7,14 @@ use opentelemetry::KeyValue;
 use serde::Serialize;
 
 use super::current;
+
+mod ownership;
+
+pub(crate) use ownership::{
+    CheckpointOwner, CheckpointPhase, CheckpointStatus, CheckpointWaitOutcome,
+    checkpoint_admission_timeouts, checkpoint_hold, checkpoint_metrics_enabled, checkpoint_phase,
+    checkpoint_status, checkpoint_wait,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum CheckpointOperation {
@@ -114,6 +123,12 @@ struct LockMeasurement {
     duration_ns: u64,
 }
 
+pub(crate) fn checkpoint_timing_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED
+        .get_or_init(|| std::env::var("HUBUUM_CONTROL_CHECKPOINT_TIMING").as_deref() == Ok("true"))
+}
+
 pub(crate) fn checkpoint_measurement() -> Option<CheckpointMeasurement> {
     if std::env::var("HUBUUM_CONTROL_CHECKPOINT_MEASURE").as_deref() != Ok("true") {
         return None;
@@ -158,6 +173,10 @@ fn nanos(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
+pub(crate) fn checkpoint_operation_nanos(operation: CheckpointOperation) -> u64 {
+    TOTALS.duration_ns[operation as usize].load(Ordering::Relaxed)
+}
+
 fn operation_finished(operation: CheckpointOperation, success: bool, duration: Duration) {
     let index = operation as usize;
     TOTALS.calls[index].fetch_add(1, Ordering::Relaxed);
@@ -172,12 +191,6 @@ fn operation_finished(operation: CheckpointOperation, success: bool, duration: D
         metrics
             .checkpoint_duration
             .record(duration.as_secs_f64(), &attributes);
-    }
-}
-
-pub(crate) fn checkpoint_admission_timeouts(waiters: u64) {
-    if let Some(metrics) = current() {
-        metrics.checkpoint_admission_timeouts.add(waiters, &[]);
     }
 }
 

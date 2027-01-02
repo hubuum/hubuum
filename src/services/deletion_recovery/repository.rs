@@ -27,6 +27,9 @@ use crate::observability::metrics::{
 pub(super) use crate::observability::metrics::{CheckpointMeasurement, checkpoint_measurement};
 
 mod measured_io;
+mod timing;
+use timing::PublicationLock;
+pub(super) use timing::{Attempt, Miss, Owner};
 mod payload_cache;
 pub(super) use payload_cache::AuthenticatedPayloadCache;
 
@@ -135,7 +138,7 @@ impl StatusTurn {
 pub(super) struct CheckpointSession {
     repository: CheckpointRepository,
     checkpoint: DurableCheckpoint,
-    _lock: File,
+    lock: PublicationLock,
 }
 
 impl CheckpointSession {
@@ -157,7 +160,10 @@ impl CheckpointSession {
         &mut self,
         capture: &ControlCheckpointCapture,
     ) -> Result<(), ApiError> {
-        self.checkpoint = self.repository.publish_control_locked(capture, false)?;
+        let result = self
+            .lock
+            .measure_publication(|| self.repository.publish_control_locked(capture, false));
+        self.checkpoint = result?;
         Ok(())
     }
 }
@@ -166,7 +172,7 @@ impl CheckpointSession {
 /// state is independently read back. Process death releases the OS lock.
 pub(super) struct RecoveryEvidence {
     checkpoint: DurableCheckpoint,
-    _lock: File,
+    _lock: PublicationLock,
 }
 
 impl RecoveryEvidence {
@@ -356,12 +362,18 @@ impl CheckpointRepository {
     /// Contention is the only deferred outcome. Authentication and filesystem
     /// failures remain errors, and an acquired session still verifies HEAD.
     pub(super) fn try_into_session(self) -> Result<Option<CheckpointSession>, ApiError> {
-        self.try_requested_session(&mut SessionRequest::Publisher)
+        let attempt = Attempt::start(Owner::Other);
+        let session = self.try_requested_session(&mut SessionRequest::Publisher, attempt)?;
+        if session.is_none() {
+            attempt.missed(Miss::Busy);
+        }
+        Ok(session)
     }
 
     pub(super) fn try_requested_session(
         self,
         request: &mut SessionRequest,
+        attempt: Attempt,
     ) -> Result<Option<CheckpointSession>, ApiError> {
         // A nonblocking publisher can otherwise take LOCK repeatedly between
         // status polls. The shared turn lasts only through a single attempt.
@@ -385,7 +397,7 @@ impl CheckpointRepository {
                 return Err(unavailable("Cannot coordinate control repository access"));
             }
         }
-        let Some(lock) = self.try_lock()? else {
+        let Some(lock) = self.try_lock(attempt)? else {
             if matches!(request, SessionRequest::Status) {
                 *request = SessionRequest::WaitingStatus(StatusTurn(self.directory));
             }
@@ -400,11 +412,13 @@ impl CheckpointRepository {
                 .unlock()
                 .map_err(|_| unavailable("Cannot release control repository turn"))?;
         }
-        let checkpoint = self.latest_locked()?;
+        let checkpoint = self.latest_locked();
+        lock.authentication_finished();
+        let checkpoint = checkpoint?;
         Ok(Some(CheckpointSession {
             repository: self,
             checkpoint,
-            _lock: lock,
+            lock,
         }))
     }
 
@@ -787,11 +801,15 @@ impl CheckpointRepository {
             .map_err(|_| unavailable("Cannot sync recovery evidence"))
     }
 
-    fn lock(&self) -> Result<File, ApiError> {
-        self.try_lock()?.ok_or_else(repository_busy)
+    fn lock(&self) -> Result<PublicationLock, ApiError> {
+        let attempt = Attempt::start(Owner::Other);
+        self.try_lock(attempt)?.ok_or_else(|| {
+            attempt.missed(Miss::Busy);
+            repository_busy()
+        })
     }
 
-    fn try_lock(&self) -> Result<Option<File>, ApiError> {
+    fn try_lock(&self, attempt: Attempt) -> Result<Option<PublicationLock>, ApiError> {
         let started = Instant::now();
         let file = match checked_file(&self.root.join("LOCK"), true) {
             Ok(file) => file,
@@ -816,8 +834,13 @@ impl CheckpointRepository {
                 ));
             }
         }
-        checkpoint_lock_finished(CheckpointLockOutcome::Acquired, started.elapsed());
-        Ok(Some(file))
+        let acquired = Instant::now();
+        let lock = PublicationLock::new(file, attempt, acquired);
+        checkpoint_lock_finished(
+            CheckpointLockOutcome::Acquired,
+            acquired.duration_since(started),
+        );
+        Ok(Some(lock))
     }
 }
 

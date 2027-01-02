@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::net::IpAddr;
 
     use actix_web::{http::StatusCode, test};
@@ -11,7 +12,7 @@ mod tests {
         reset_login_rate_limit as reset_login_rate_limit_for_tests,
     };
     use crate::tests::api_operations::{delete_request, get_request};
-    use crate::tests::asserts::assert_response_status;
+    use crate::tests::asserts::{assert_response_status, header_value};
     use crate::tests::{TestContext, lock_test_mutex, test_context};
 
     const LOGIN_RATE_LIMIT_ENDPOINT: &str = "/api/v0/meta/login-rate-limit";
@@ -77,6 +78,50 @@ mod tests {
         assert!(body["active_tasks"].is_number());
         assert!(body["total_task_events"].is_number());
         assert!(body["total_import_result_rows"].is_number());
+    }
+
+    #[rstest]
+    #[actix_web::test]
+    async fn task_queue_meta_exposes_only_aggregate_checkpoint_counters(
+        #[future(awt)] test_context: TestContext,
+    ) {
+        let context = test_context;
+        let resp = get_request(&context.pool, &context.admin_token, "/api/v0/meta/tasks").await;
+        let resp = assert_response_status(resp, StatusCode::OK).await;
+        assert_eq!(
+            header_value(&resp, "Cache-Control").as_deref(),
+            Some("no-store")
+        );
+        let body: Value = test::read_body_json(resp).await;
+        let checkpoint = body["process_checkpoint"].as_object().unwrap();
+        assert_eq!(checkpoint.len(), 2);
+        assert!(checkpoint["admission_timeouts"].is_u64());
+        let owners = checkpoint["owners"].as_array().unwrap();
+        let expected = BTreeSet::from(["admission", "sweep", "status", "other"]);
+        assert_eq!(owners.len(), expected.len());
+        assert_eq!(
+            owners
+                .iter()
+                .map(|row| row["owner"].as_str().unwrap())
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+        let counters = [
+            "acquired",
+            "busy",
+            "timeouts",
+            "wait_ms",
+            "max_wait_ms",
+            "hold_ms",
+            "max_hold_ms",
+            "holds_over_one_second",
+        ];
+        for row in owners {
+            assert_eq!(row.as_object().unwrap().len(), counters.len() + 1);
+            for field in counters {
+                assert!(row[field].is_u64(), "expected unsigned {field}");
+            }
+        }
     }
 
     #[rstest]

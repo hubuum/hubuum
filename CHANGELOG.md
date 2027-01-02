@@ -9,6 +9,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Administrators can see checkpoint waits, admission timeouts and long
+  holds for the responding process in `GET /api/v0/meta/tasks`. Prometheus
+  reports wait, hold and phase durations by operation. The task dashboard
+  and admission timeout alert help identify contention across replicas.
+  Enable `HUBUUM_CONTROL_CHECKPOINT_TIMING=true` for [detailed diagnostics](docs/performance/task_retention_measurement.md#measuring-checkpoint-contention)
+  during a controlled investigation.
+
 - Project 3 administrators can trace a hot history expiry run from
   admission to its first claim and final outcome in the event history.
   **Breaking for Project 3 storage adapters using earlier 0.20 builds.**
