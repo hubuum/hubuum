@@ -357,6 +357,25 @@ fn metric_label_contract(metric: &str, label: &'static str) -> MetricLabelContra
             | "hubuum_control_checkpoint_lock_duration_seconds",
             "outcome",
         ) => strings(&["acquired", "contended", "failure"]),
+        (
+            "hubuum_control_checkpoint_wait_duration_seconds"
+            | "hubuum_control_checkpoint_hold_duration_seconds"
+            | "hubuum_control_checkpoint_phase_duration_seconds",
+            "owner",
+        ) => strings(&["admission", "sweep", "status", "other"]),
+        ("hubuum_control_checkpoint_wait_duration_seconds", "outcome") => {
+            strings(&["acquired", "busy", "timeout"])
+        }
+        ("hubuum_control_checkpoint_phase_duration_seconds", "phase") => strings(&[
+            "authenticate",
+            "selection",
+            "capture",
+            "activation",
+            "prepare",
+            "expiry",
+            "purge",
+            "publish",
+        ]),
         ("hubuum_tracing_info", "sampling_mode") => TracingSamplingMode::value_variants()
             .iter()
             .map(|mode| mode.as_str().to_string())
@@ -951,7 +970,9 @@ struct CliArgumentMetadata {
 
 fn process_environment_metadata(name: &str) -> Option<CliArgumentMetadata> {
     let (value_kind, default, allowed_values): (&str, &[&str], &[&str]) = match name {
-        "HUBUUM_CONTROL_CHECKPOINT_MEASURE" => ("boolean", &["false"], &["true", "false"]),
+        "HUBUUM_CONTROL_CHECKPOINT_MEASURE" | "HUBUUM_CONTROL_CHECKPOINT_TIMING" => {
+            ("boolean", &["false"], &["true", "false"])
+        }
         "HUBUUM_MEASUREMENT_CPU_AFFINITY" => ("cpu_set", &[], &[]),
         "HUBUUM_TEST_HISTORY_QUALIFICATION_REPORT" => ("path", &[], &[]),
         "HUBUUM_TEST_HISTORY_QUALIFICATION_SHAPE" => (
@@ -1439,6 +1460,7 @@ fn admin_process_environment(name: &str) -> bool {
         name,
         "HUBUUM_TOKEN_HASH_KEY"
             | "HUBUUM_CONTROL_CHECKPOINT_MEASURE"
+            | "HUBUUM_CONTROL_CHECKPOINT_TIMING"
             | "HUBUUM_TOKEN_HASH_ACTIVE_KEY_ID"
             | "HUBUUM_TOKEN_HASH_PREVIOUS_KEY_IDS"
             | "HUBUUM_REQUIRE_STABLE_TOKEN_HASH_KEY"

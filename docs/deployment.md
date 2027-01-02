@@ -470,6 +470,12 @@ history, archive retrieval and lifecycle delivery. The migrations already on
 `main`, including class ownership, independent object collections and shared
 task acknowledgements, keep their original versions.
 
+The protected control schema records the dataset that supplied each
+retired hot version. Signed control recovery on that dataset allows a new,
+authorized reader to open its archived copy. Logical replacement creates a
+new dataset, even if restored collection IDs match. Keep the protected
+control schema and its matching recovery material with the database.
+
 The migration sets a two-second lock timeout and a 600-second statement
 timeout for the transaction. The statement timeout applies to each SQL
 command sent separately. Allow additional time for the migrator's backfills.

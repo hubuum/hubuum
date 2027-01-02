@@ -57,8 +57,8 @@ use hubuum_storage_core::{
     HistoryArchiveStorage, HistoryLifecycleStorage, HistoryProducerContext, LogicalIdentityStorage,
     StorageAuthorizationResource, StorageAuthorizationResourceKey,
     StorageAuthorizationResourcesQuery, StorageBackupHistorySection, StorageError,
-    StorageErrorKind, StorageIdentityResourceKind, StorageIdentitySubject, StorageIdentityTarget,
-    StorageRecordIdentity,
+    StorageErrorKind, StorageExecutionScope, StorageIdentityResourceKind, StorageIdentitySubject,
+    StorageIdentityTarget, StorageRecordIdentity,
 };
 use hubuum_storage_core::{
     HistoryArchiveReadGroup, HistoryArchiveReadOutcome,
@@ -310,6 +310,16 @@ impl HistoryArchiveRequest {
     }
 }
 
+enum ArchiveCaptureDecision {
+    Authorized {
+        id: Uuid,
+        principal: PrincipalIdentity,
+        resource: ResourceIdentity,
+        archive_reader: Option<Arc<dyn ArtifactStore>>,
+    },
+    BudgetLimited,
+}
+
 pub enum HistoryArchiveAdmission {
     Captured(Box<HistoryArchiveQuery>),
     BudgetLimited(Box<HistoryArchiveBudgetLimited>),
@@ -531,9 +541,12 @@ async fn authorize_capture<S: AuthzSubject + ?Sized>(
     .await
 }
 
-async fn admit_archive_read(
-    storage: &StorageHandle,
-) -> Result<HistoryArchiveExecutionOwner, ApiError> {
+struct AdmittedArchiveRead {
+    owner: HistoryArchiveExecutionOwner,
+    scope: StorageExecutionScope,
+}
+
+async fn admit_archive_read(storage: &StorageHandle) -> Result<AdmittedArchiveRead, ApiError> {
     let permit = storage.admit_application_work().await?;
     if permit.owner().is_none() {
         return Err(ApiError::ServiceUnavailable(
@@ -543,9 +556,19 @@ async fn admit_archive_read(
     let scope = storage
         .current_execution_scope()
         .with_application_access(permit);
-    Ok(storage
+    let owner = storage
         .run_in_scope(scope, storage.admit_history_archive_execution())
-        .await?)
+        .await?;
+    match owner
+        .permit()
+        .reenter_scope(&storage.current_execution_scope())
+    {
+        Ok(scope) => Ok(AdmittedArchiveRead { owner, scope }),
+        Err(error) => {
+            settle_unused_execution(storage, owner).await?;
+            Err(error.into())
+        }
+    }
 }
 
 // A bare preparation error proves neither historical authorization nor a
@@ -632,6 +655,20 @@ async fn authorize_capture_refusal<S: AuthzSubject + ?Sized>(
     Ok(())
 }
 
+/// Only for a completed admission that issued no provider or output work.
+async fn settle_unused_execution(
+    storage: &StorageHandle,
+    owner: HistoryArchiveExecutionOwner,
+) -> Result<(), StorageError> {
+    let drained = owner
+        .after_drained(std::future::ready(Ok(())), std::future::ready(Ok(())))
+        .await?;
+    storage.settle_history_producer(drained.producer()).await?;
+    storage
+        .settle_history_publication(drained.into_publication())
+        .await
+}
+
 impl HistoryArchiveQuery {
     pub const fn id(&self) -> Uuid {
         self.id
@@ -643,12 +680,10 @@ impl HistoryArchiveQuery {
         request: HistoryArchiveRequest,
     ) -> Result<HistoryArchiveAdmission, ApiError> {
         let storage = storage_handle(context);
-        let owner = admit_archive_read(&storage).await?;
+        let AdmittedArchiveRead { owner, scope } = admit_archive_read(&storage).await?;
         let permit = owner.permit().clone();
-        let scope = permit.reenter_scope(&storage.current_execution_scope())?;
-        storage
-            .clone()
-            .run_in_scope(scope, async move {
+        let admitted = storage
+            .run_in_scope(scope, async {
                 let resource = collection_resource(&storage, request.collection).await?;
                 authorize(context, subject, scopes, request.collection, resource, None).await?;
                 let principal = principal(context, subject).await?;
@@ -676,9 +711,7 @@ impl HistoryArchiveQuery {
                 )
                 .await?
                 else {
-                    return Ok(HistoryArchiveAdmission::BudgetLimited(Box::new(
-                        HistoryArchiveBudgetLimited { _owner: owner },
-                    )));
+                    return Ok(ArchiveCaptureDecision::BudgetLimited);
                 };
                 authorize(
                     context,
@@ -689,27 +722,50 @@ impl HistoryArchiveQuery {
                     capture.authorization(),
                 )
                 .await?;
-                let query = Self {
+                // Configured authorization may outlive the original runtime or
+                // application fence. Never admit a handle using stale authority.
+                Self::load_admitted_capture(&storage, capture.id(), principal, &permit).await?;
+                Ok(ArchiveCaptureDecision::Authorized {
                     id: capture.id(),
                     principal,
-                    collection: request.collection,
                     resource,
-                    permit: permit.clone(),
-                    owner,
-                    storage: storage.clone(),
-                    read_window: None,
                     archive_reader: capture.archive().map(|descriptor| {
                         context
                             .history_archive_readers()
                             .for_reference(descriptor.location())
                     }),
-                };
-                // Configured authorization may outlive the original runtime or
-                // application fence. Never admit a handle using stale authority.
-                query.load_capture().await?;
-                Ok(HistoryArchiveAdmission::Captured(Box::new(query)))
+                })
             })
-            .await
+            .await;
+        match admitted {
+            Ok(ArchiveCaptureDecision::Authorized {
+                id,
+                principal,
+                resource,
+                archive_reader,
+            }) => Ok(HistoryArchiveAdmission::Captured(Box::new(Self {
+                id,
+                principal,
+                collection: request.collection,
+                resource,
+                permit,
+                owner,
+                storage,
+                read_window: None,
+                archive_reader,
+            }))),
+            Ok(ArchiveCaptureDecision::BudgetLimited) => {
+                Ok(HistoryArchiveAdmission::BudgetLimited(Box::new(
+                    HistoryArchiveBudgetLimited { _owner: owner },
+                )))
+            }
+            Err(error) => {
+                // Admission returned without issuing provider work or handing a
+                // result to a consumer. A dropped future cannot reach this path.
+                settle_unused_execution(&storage, owner).await?;
+                Err(error)
+            }
+        }
     }
     /// Poll progress without starting a segment read or charging its work, even
     /// when every attached provider block has become readable.
@@ -944,8 +1000,17 @@ impl HistoryArchiveQuery {
                 .resumed_capture(HistoryArchiveRetrievalAccess::Inspect, window)
                 .await?);
         }
-        self.storage
-            .history_archive_capture(self.id, self.principal, &self.permit)
+        Self::load_admitted_capture(&self.storage, self.id, self.principal, &self.permit).await
+    }
+
+    async fn load_admitted_capture(
+        storage: &StorageHandle,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveCapture, ApiError> {
+        storage
+            .history_archive_capture(id, principal, permit)
             .await?
             .ok_or_else(|| ApiError::Gone("History request expired or unavailable".into()))
     }

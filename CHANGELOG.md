@@ -20,6 +20,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   and reconcile runtime grants with matching binaries. Recreate disposable
   intermediate databases. Public timeline discovery remains disabled (#519).
 
+- Administrators can see checkpoint waits, admission timeouts and long
+  holds for the responding process in `GET /api/v0/meta/tasks`. Prometheus
+  reports wait, hold and phase durations by operation. The task dashboard
+  and admission timeout alert help identify contention across replicas.
+  Enable `HUBUUM_CONTROL_CHECKPOINT_TIMING=true` for [detailed diagnostics](docs/performance/task_retention_measurement.md#measuring-checkpoint-contention)
+  during a controlled investigation.
+
 - Project 3 administrators can trace a hot history expiry run from
   admission to its first claim and final outcome in the event history.
   **Breaking for Project 3 storage adapters using earlier 0.20 builds.**
@@ -1122,6 +1129,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Upgrade
 
+- **Breaking for Project 3 development databases and archive adapters.**
+  Retired versions now carry the identity of the application dataset that
+  supplied the hot row. Recreate disposable databases from the supported
+  baseline and update archive adapters together. Preserve this identity
+  during control recovery and rotate it on logical replacement. See the
+  [adapter guide](docs/storage_adapter_sdk.md#retired-archive-reads-across-control-recovery) (#515).
+
 - **Breaking for development databases.** Project 3 adds one offline migration,
   `2026-12-29-000001_workload_lifecycle`, to the existing `main` history.
   Stop writers, back up PostgreSQL and independent recovery material, run
@@ -1145,6 +1159,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [adapter migration guide](docs/storage_adapter_sdk.md#shared-task-acknowledgements).
 
 ### Fixed
+
+- Authorized exact and as-of reads can reopen a verified warm version
+  after signed control recovery on the same dataset. Existing reader handles
+  remain invalid after recovery (#515).
+
+- A rejected archive read now releases its reader once admission has
+  finished. Previously, a denied request could keep the server waiting to
+  retire a verified warm version until recovery (#515).
+
+- The Project 3 memory backend now rejects a cancelled warm archive worker
+  before it can reopen its claimed input or replay a catalog publication.
+  A committed archive remains available to authorized readers (#515).
 
 - When the server cannot confirm independent protection of a history policy
   change, administrators receive HTTP 503 with

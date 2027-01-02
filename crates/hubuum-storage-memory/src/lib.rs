@@ -397,6 +397,8 @@ struct MemoryState {
     history_lifecycle: HistoryLifecycleControl,
     history_publications: HistoryPublicationRegistry,
     application_control: ApplicationControlState,
+    // Preserved by control recovery. Replacement data gets its own identity.
+    archive_dataset: Uuid,
     // Local to this installation, even when a logical restore replaces the slots.
     lifecycle_baseline_incarnation: Uuid,
     pending_restore: bool,

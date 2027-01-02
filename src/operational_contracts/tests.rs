@@ -9,6 +9,7 @@ use super::*;
 const METRIC_SOURCES: &[&str] = &[
     include_str!("../observability/metrics.rs"),
     include_str!("../observability/metrics/checkpoint.rs"),
+    include_str!("../observability/metrics/checkpoint/ownership.rs"),
     include_str!("../observability/metrics/computed_field.rs"),
     include_str!("../observability/metrics/db.rs"),
     include_str!("../observability/metrics/event.rs"),

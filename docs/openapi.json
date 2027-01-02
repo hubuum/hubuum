@@ -359,7 +359,15 @@
         "operationId": "getApiV0MetaTasks",
         "responses": {
           "200": {
-            "description": "Task queue and worker state",
+            "description": "Shared task queue state, worker configuration and checkpoint activity in this API process",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -370,6 +378,16 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unscoped human administrator required",
             "content": {
               "application/json": {
                 "schema": {
@@ -34028,6 +34046,108 @@
           }
         }
       },
+      "CheckpointOwner": {
+        "type": "string",
+        "description": "Local operation requesting exclusive use of the checkpoint repository.",
+        "enum": [
+          "admission",
+          "sweep",
+          "status",
+          "other"
+        ]
+      },
+      "CheckpointOwnerStatus": {
+        "type": "object",
+        "description": "Completed waits and lock holds for one local operation. Durations are\nrounded down to whole milliseconds after accumulation.",
+        "required": [
+          "owner",
+          "acquired",
+          "busy",
+          "timeouts",
+          "wait_ms",
+          "max_wait_ms",
+          "hold_ms",
+          "max_hold_ms",
+          "holds_over_one_second"
+        ],
+        "properties": {
+          "acquired": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Successful acquisitions recorded when the lock was released.",
+            "minimum": 0
+          },
+          "busy": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Requests that returned busy without acquiring the lock.",
+            "minimum": 0
+          },
+          "hold_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total time spent holding the lock through file release.",
+            "minimum": 0
+          },
+          "holds_over_one_second": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Completed holds strictly longer than one second.",
+            "minimum": 0
+          },
+          "max_hold_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Longest completed hold in milliseconds.",
+            "minimum": 0
+          },
+          "max_wait_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Longest completed wait in milliseconds.",
+            "minimum": 0
+          },
+          "owner": {
+            "$ref": "#/components/schemas/CheckpointOwner",
+            "description": "Operation requesting the lock."
+          },
+          "timeouts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Logical waits that reached their deadline, counted once per batch.",
+            "minimum": 0
+          },
+          "wait_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total time spent waiting across all outcomes, including retry delays.",
+            "minimum": 0
+          }
+        }
+      },
+      "CheckpointStatus": {
+        "type": "object",
+        "description": "Checkpoint activity in the responding process since startup, even when\nPrometheus export is off. Concurrent updates can cross the snapshot boundary.",
+        "required": [
+          "admission_timeouts",
+          "owners"
+        ],
+        "properties": {
+          "admission_timeouts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Admission waiters refused on timeout. One batch can refuse many waiters.",
+            "minimum": 0
+          },
+          "owners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckpointOwnerStatus"
+            },
+            "description": "Cumulative observations for each operation, including inactive operations."
+          }
+        }
+      },
       "ClassComputationState": {
         "type": "object",
         "required": [
@@ -53239,7 +53359,8 @@
           "export_tasks",
           "reindex_tasks",
           "total_task_events",
-          "total_import_result_rows"
+          "total_import_result_rows",
+          "process_checkpoint"
         ],
         "properties": {
           "active_tasks": {
@@ -53285,6 +53406,10 @@
           "partially_succeeded_tasks": {
             "type": "integer",
             "format": "int64"
+          },
+          "process_checkpoint": {
+            "$ref": "#/components/schemas/CheckpointStatus",
+            "description": "Checkpoint observations since this API process started. Separate workers\nand other replicas have their own counters."
           },
           "queued_tasks": {
             "type": "integer",

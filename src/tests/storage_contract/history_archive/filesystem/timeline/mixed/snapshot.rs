@@ -5,6 +5,56 @@ use opentelemetry::KeyValue;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
+#[rstest]
+#[case::before_pinning(false)]
+#[case::after_pinning(true)]
+#[actix_web::test]
+async fn denied_timeline_settles_its_reader(#[case] after_pinning: bool) {
+    with_overflow_backend(async |ctx| {
+        let MixedVersions { rows, window } = mixed_versions(ctx).await;
+        let policy = Arc::new(MockTreetopBackend::new());
+        if after_pinning {
+            // Allow the current name but deny the older name in the window.
+            policy.add_rule(MockAllowRule {
+                group_id: ctx.fixture.owned_group.as_ref().unwrap().id().id(),
+                action: crate::models::Permissions::ReadCollection,
+                resource_kind: ResourceKind::Collection,
+                resource_id: None,
+                attrs: ResourceFields {
+                    collection_id: Some(ctx.fixture.collection.id().id()),
+                    name: Some(rows[2].collection().name().to_owned()),
+                    ..Default::default()
+                },
+            });
+        }
+        let context = AppContext::new(storage_handle(&ctx.context), policy);
+        let trace = TraceCapture::new("debug");
+        let outcome = HistoryArchiveTimeline::capture(
+            &context,
+            &ctx.subject,
+            None,
+            ctx.fixture.collection.id(),
+            window,
+            TimelinePredicate::All,
+            Utc::now() + TimeDelta::hours(1),
+        )
+        .with_subscriber(trace.dispatch())
+        .await;
+        assert!(matches!(outcome, Err(ApiError::Forbidden(_))));
+        assert_eq!(
+            operation_count(&trace, "admit_history_archive_execution"),
+            1
+        );
+        assert_eq!(
+            operation_count(&trace, "capture_history_archive_timeline_batch") > 0,
+            after_pinning
+        );
+        assert_eq!(operation_count(&trace, "settle_history_producer"), 1);
+        assert_eq!(operation_count(&trace, "settle_history_publication"), 1);
+    })
+    .await;
+}
+
 #[actix_web::test]
 async fn archive_refusal_requires_the_original_local_grant() {
     with_overflow_backend(async |ctx| {
@@ -167,13 +217,10 @@ async fn admission_batches_through_the_first_unresolved_hot_boundary(
         .await;
         // An exact run may include the start of a gap. Each subsequent
         // hot boundary depends on the preceding captured interval.
-        let batch = KeyValue::new("operation", "capture_history_archive_timeline_batch");
-        let calls = trace
-            .spans()
-            .into_iter()
-            .filter(|span| span.name == "storage_operation" && span.attributes.contains(&batch))
-            .count();
-        assert_eq!(calls, batches);
+        assert_eq!(
+            operation_count(&trace, "capture_history_archive_timeline_batch"),
+            batches
+        );
         if ctx.storage.descriptor().kind() == StorageBackendKind::Postgres {
             // The initial plan and final joint validation each read the
             // catalog once in addition to the reads during admission.
@@ -191,19 +238,26 @@ async fn admission_batches_through_the_first_unresolved_hot_boundary(
     .await;
 }
 
+fn operation_count(trace: &TraceCapture, operation: &'static str) -> usize {
+    let attribute = KeyValue::new("operation", operation);
+    trace
+        .spans()
+        .into_iter()
+        .filter(|span| span.name == "storage_operation" && span.attributes.contains(&attribute))
+        .count()
+}
+
 fn assert_joint_check(trace: &TraceCapture, reservations: usize) {
-    let spans = trace.spans();
-    let count = |operation: &'static str| {
-        let attribute = KeyValue::new("operation", operation);
-        spans
-            .iter()
-            .filter(|span| span.name == "storage_operation" && span.attributes.contains(&attribute))
-            .count()
-    };
-    assert_eq!(count("validate_history_archive_timeline"), 1);
-    assert_eq!(count("history_archive_capture"), 0);
-    assert_eq!(count("history_archive_catalog"), 0);
-    assert_eq!(count("reserve_history_archive_read"), reservations);
+    assert_eq!(
+        operation_count(trace, "validate_history_archive_timeline"),
+        1
+    );
+    assert_eq!(operation_count(trace, "history_archive_capture"), 0);
+    assert_eq!(operation_count(trace, "history_archive_catalog"), 0);
+    assert_eq!(
+        operation_count(trace, "reserve_history_archive_read"),
+        reservations
+    );
 }
 
 #[actix_web::test]

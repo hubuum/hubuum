@@ -1922,6 +1922,10 @@ CREATE UNIQUE INDEX hubuumobject_history_cleanup_version_uuid
 CREATE TABLE hubuum_control.application_control (
     id SMALLINT PRIMARY KEY CHECK (id = 1),
     incarnation UUID NOT NULL CHECK (incarnation <> '00000000-0000-0000-0000-000000000000'),
+    -- Only logical replacement rotates the dataset. A new application
+    -- incarnation still invalidates every previously issued reader.
+    archive_dataset UUID NOT NULL DEFAULT gen_random_uuid()
+        CHECK (archive_dataset <> '00000000-0000-0000-0000-000000000000'),
     -- Logical replacement and physical quarantine both rotate incarnation.
     -- Retain its initial value even when logical restore discards every slot.
     delivery_origin UUID NOT NULL CHECK (delivery_origin <> '00000000-0000-0000-0000-000000000000'),
@@ -2106,7 +2110,7 @@ BEGIN
     SELECT material INTO STRICT authority FROM hubuum_control.deletion_authority WHERE id=1 FOR UPDATE;
     UPDATE hubuum_control.deletion_authority SET material=material WHERE id=1;
     empty_authority := authority->'intents' = '{}'::jsonb;
-    UPDATE hubuum_control.application_control SET incarnation=gen_random_uuid(), reapplication_revision=NULL,
+    UPDATE hubuum_control.application_control SET incarnation=gen_random_uuid(),archive_dataset=gen_random_uuid(), reapplication_revision=NULL,
         released_revision=CASE WHEN empty_authority THEN (authority->>'revision')::bigint END,
         checkpoint=NULL, pending_restore=NOT empty_authority WHERE id=1;
     RETURN empty_authority;
@@ -2940,7 +2944,7 @@ BEGIN
     SELECT activation INTO STRICT task_activation FROM hubuum_control.task_retention_control WHERE id=1 FOR UPDATE;
     UPDATE hubuum_control.task_retention_control SET reapplied_incarnation=NULL,reapplied_revision=NULL WHERE id=1;
     empty_authority := authority->'intents'='{}'::jsonb AND task_activation->>'state'='disabled';
-    UPDATE hubuum_control.application_control SET incarnation=gen_random_uuid(),reapplication_revision=NULL,
+    UPDATE hubuum_control.application_control SET incarnation=gen_random_uuid(),archive_dataset=gen_random_uuid(),reapplication_revision=NULL,
         released_revision=CASE WHEN empty_authority THEN (authority->>'revision')::bigint END,
         checkpoint=NULL,pending_restore=NOT empty_authority WHERE id=1;
     RETURN empty_authority;
@@ -4693,7 +4697,7 @@ BEGIN
     UPDATE hubuum_control.task_retention_control SET reapplied_incarnation=NULL,reapplied_revision=NULL WHERE id=1;
     empty_authority := authority->'intents'='{}'::jsonb AND task_activation->>'state'='disabled'
         AND (SELECT material #>> '{authority,revision}'='0' FROM hubuum_control.history_lifecycle_control WHERE id=1);
-    UPDATE hubuum_control.application_control SET incarnation=gen_random_uuid(),reapplication_revision=NULL,
+    UPDATE hubuum_control.application_control SET incarnation=gen_random_uuid(),archive_dataset=gen_random_uuid(),reapplication_revision=NULL,
         released_revision=CASE WHEN empty_authority THEN (authority->>'revision')::bigint END,
         checkpoint=NULL,pending_restore=NOT empty_authority WHERE id=1;
     RETURN empty_authority;
@@ -7699,6 +7703,7 @@ CREATE INDEX history_archive_latest_source_retirement
 
 -- Erase original authorization and mutation attribution together.
 CREATE TABLE hubuum_control.history_archive_retired_sources (
+    archive_dataset UUID NOT NULL,
     resource_uuid UUID NOT NULL,
     version_uuid UUID NOT NULL,
     publication_id UUID NOT NULL UNIQUE,
@@ -7735,7 +7740,7 @@ BEGIN
     PERFORM 1 FROM hubuum_control.deletion_authority WHERE id=1
         AND material->>'revision'=history_fence->>'deletion_revision' FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Archive removal deletion authority changed'; END IF;
-    PERFORM 1 FROM hubuum_control.application_control WHERE id=1
+    SELECT archive_dataset INTO NEW.archive_dataset FROM hubuum_control.application_control WHERE id=1
         AND incarnation=(history_fence->>'incarnation')::uuid FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Archive removal application incarnation changed'; END IF;
     reference := NEW.material->'policy';
@@ -7827,23 +7832,27 @@ CREATE TRIGGER confirm_collection_archive_removal AFTER DELETE ON public.collect
 
 CREATE FUNCTION public.hubuum_history_archive_retired_source(
     subject uuid, version uuid, registration uuid, ownership uuid, image uuid, revision bigint
-) RETURNS TABLE(source jsonb, handoff jsonb)
+) RETURNS TABLE(source jsonb, handoff jsonb, retired_dataset uuid, active_dataset uuid)
 LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $function$
 BEGIN
     IF public.hubuum_archive_history_entry(registration,ownership,image,revision) IS NOT TRUE
         OR public.hubuum_history_archive_resource_available(subject) IS NOT TRUE THEN RETURN; END IF;
     RETURN QUERY
     SELECT s.material, jsonb_build_object(
+        'original_image', h.record #>> '{manifest,execution,history,incarnation}',
         'publication', h.publication_id, 'identity', h.record #> '{manifest,identity}',
         'valid_from', h.record #> '{manifest,valid_from}', 'valid_to', h.record #> '{manifest,valid_to}',
         'generation', h.record->'generation', 'authorization_digest', h.record #> '{manifest,authorization_digest}',
         'location', jsonb_build_object('identity',h.record #> '{manifest,location}','manifest_digest',h.record->'verified_digest')
-    ) FROM hubuum_control.history_archive_retired_sources s
+    ), s.archive_dataset, a.archive_dataset
+    FROM hubuum_control.history_archive_retired_sources s
+    JOIN hubuum_control.application_control a ON a.id=1 AND a.incarnation=image AND a.archive_dataset=s.archive_dataset
     JOIN hubuum_control.history_archive_source_retirements t USING(publication_id,removal_xid)
     JOIN hubuum_control.history_archive_reconciled_handoffs h USING(publication_id)
     JOIN public.collections c ON c.id=(s.material #>> '{primary,authorization,collection}')::integer
         AND c.logical_identity #>> '{subject,identity,identity}'=subject::text
-    WHERE s.resource_uuid=subject AND s.version_uuid=version AND (s.material->>'image')::uuid=image
+    WHERE s.resource_uuid=subject AND s.version_uuid=version
+      AND s.material->>'image'=h.record #>> '{manifest,execution,history,incarnation}'
       AND h.record #> '{manifest,identity}' = s.material #> '{primary,authorization,identity}'
       AND (h.record->>'generation')::numeric = (h.record #>> '{manifest,generation}')::numeric + 1
       AND (
@@ -9723,7 +9732,7 @@ BEGIN
               AND p.object_version=(previous #>> '{identity,version}')::uuid
               AND previous->'manifest_digest'=to_jsonb(ARRAY(SELECT get_byte(p.manifest_digest,i) FROM generate_series(0,31) i)))
             THEN RAISE EXCEPTION 'Migration lost an original physical location' USING ERRCODE='55000'; END IF;
-        SELECT s.publication_id, s.material, h.record,
+        SELECT s.publication_id, s.material, s.archive_dataset, h.record,
             jsonb_build_object('identity', h.record #> '{manifest,location}', 'manifest_digest', h.record->'verified_digest') AS original,
             prior.receipt INTO origin_record
             FROM hubuum_control.history_archive_retired_sources s
@@ -9731,7 +9740,9 @@ BEGIN
             LEFT JOIN hubuum_control.history_archive_migrated_custody prior ON prior.resource=s.resource_uuid AND prior.version=s.version_uuid
             WHERE s.resource_uuid=held.resource AND s.version_uuid=version_id FOR SHARE OF s;
         IF FOUND THEN
-            IF (origin_record.material->>'image')::uuid IS DISTINCT FROM image
+            IF NOT EXISTS (SELECT FROM hubuum_control.application_control a WHERE a.id=1 AND a.incarnation=image
+                    AND a.archive_dataset=origin_record.archive_dataset)
+                OR origin_record.material->>'image' IS DISTINCT FROM origin_record.record #>> '{manifest,execution,history,incarnation}'
                 OR origin_record.material #> '{primary,authorization,identity}' IS DISTINCT FROM selected->'identity'
                 OR origin_record.material #> '{primary,payload_digest}' IS DISTINCT FROM selected->'payload_digest'
                 OR (origin_record.material #>> '{primary,valid_from}')::timestamptz IS DISTINCT FROM (selected->>'valid_from')::timestamptz
@@ -9757,25 +9768,29 @@ REVOKE ALL ON FUNCTION public.hubuum_history_archive_finish_migration(uuid,uuid,
 
 CREATE OR REPLACE FUNCTION public.hubuum_history_archive_retired_source(
     subject uuid, version uuid, registration uuid, ownership uuid, image uuid, revision bigint
-) RETURNS TABLE(source jsonb, handoff jsonb)
+) RETURNS TABLE(source jsonb, handoff jsonb, retired_dataset uuid, active_dataset uuid)
 LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $function$
 BEGIN
     IF public.hubuum_archive_history_entry(registration,ownership,image,revision) IS NOT TRUE
         OR public.hubuum_history_archive_resource_available(subject) IS NOT TRUE THEN RETURN; END IF;
     RETURN QUERY
     SELECT s.material, jsonb_build_object(
+        'original_image', h.record #>> '{manifest,execution,history,incarnation}',
         'publication', h.publication_id, 'identity', h.record #> '{manifest,identity}',
         'valid_from', h.record #> '{manifest,valid_from}', 'valid_to', h.record #> '{manifest,valid_to}',
         'generation', h.record->'generation', 'authorization_digest', h.record #> '{manifest,authorization_digest}',
         'location', jsonb_build_object('identity',h.record #> '{manifest,location}','manifest_digest',h.record->'verified_digest')
-    ) || CASE WHEN m.receipt IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('migration',m.receipt) END
+    ) || CASE WHEN m.receipt IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('migration',m.receipt) END,
+        s.archive_dataset, a.archive_dataset
     FROM hubuum_control.history_archive_retired_sources s
+    JOIN hubuum_control.application_control a ON a.id=1 AND a.incarnation=image AND a.archive_dataset=s.archive_dataset
     JOIN hubuum_control.history_archive_source_retirements t USING(publication_id,removal_xid)
     JOIN hubuum_control.history_archive_reconciled_handoffs h USING(publication_id)
     LEFT JOIN hubuum_control.history_archive_migrated_custody m ON m.resource=s.resource_uuid AND m.version=s.version_uuid
     JOIN public.collections c ON c.id=(s.material #>> '{primary,authorization,collection}')::integer
         AND c.logical_identity #>> '{subject,identity,identity}'=subject::text
-    WHERE s.resource_uuid=subject AND s.version_uuid=hubuum_history_archive_retired_source.version AND (s.material->>'image')::uuid=image
+    WHERE s.resource_uuid=subject AND s.version_uuid=hubuum_history_archive_retired_source.version
+      AND s.material->>'image'=h.record #>> '{manifest,execution,history,incarnation}'
       AND h.record #> '{manifest,identity}' = s.material #> '{primary,authorization,identity}'
       AND (h.record->>'generation')::numeric = (h.record #>> '{manifest,generation}')::numeric + 1
       AND (

@@ -382,7 +382,8 @@ pub(super) async fn handoff(
                 .record
                 .publication()
                 .source_receipt()?
-                .with_migrated_custody(retired.custody.clone());
+                .with_migrated_custody(retired.custody.clone())
+                .bind_dataset(retired.dataset, guard.archive_dataset, permit.application())?;
             transfers.push((key, receipt.transfer(catalog, replacement, publication)?));
         }
     }

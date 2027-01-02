@@ -207,13 +207,7 @@ impl super::HistoryArchiveReaders {
             Err(error) => {
                 // Only synchronous adapter transactions ran above. No provider work
                 // was issued, and the capture future has returned.
-                let drained = owner
-                    .after_drained(std::future::ready(Ok(())), std::future::ready(Ok(())))
-                    .await?;
-                storage.settle_history_producer(drained.producer()).await?;
-                storage
-                    .settle_history_publication(drained.into_publication())
-                    .await?;
+                super::settle_unused_execution(storage, owner).await?;
                 return Err(error.into());
             }
         };

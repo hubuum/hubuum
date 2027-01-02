@@ -27,8 +27,8 @@ use hubuum_storage_core::history_archive_encoded_size;
 use hubuum_storage_core::{HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview};
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveRetiredPrimary,
-    HistoryArchiveRetiredSource, HistoryArchiveSettledPublication, HistoryArchiveSubmissionKey,
-    HistoryWarmArchiveTask,
+    HistoryArchiveRetiredSource, HistoryArchiveSettledPublication, HistoryArchiveSourceReceipt,
+    HistoryArchiveSubmissionKey, HistoryWarmArchiveTask,
 };
 use hubuum_storage_core::{
     HistoryArchiveMovementPolicy, HistoryArchiveMovementTransition, HistoryArchiveTaskOutcome,
@@ -289,10 +289,14 @@ async fn retired_source_on(
         source: Value,
         #[diesel(sql_type=Jsonb)]
         handoff: Value,
+        #[diesel(sql_type=SqlUuid)]
+        retired_dataset: Uuid,
+        #[diesel(sql_type=SqlUuid)]
+        active_dataset: Uuid,
     }
     let id = member.identity();
     let result = fenced!(
-        sql_query("SELECT source, handoff FROM public.hubuum_history_archive_retired_source($1,$2,$3,$4,$5,$6)")
+        sql_query("SELECT source, handoff, retired_dataset, active_dataset FROM public.hubuum_history_archive_retired_source($1,$2,$3,$4,$5,$6)")
             .bind::<SqlUuid,_>(Uuid::from_bytes(*id.resource().as_bytes()))
             .bind::<SqlUuid,_>(Uuid::from_bytes(*id.version().as_bytes())),
         permit
@@ -303,10 +307,12 @@ async fn retired_source_on(
                 serde_json::from_value(row.source).map_err(|e| {
                     PostgresStorageError::invalid_persisted_value("retired archive source", e)
                 })?;
-            let handoff = serde_json::from_value(row.handoff).map_err(|e| {
-                PostgresStorageError::invalid_persisted_value("archive source handoff", e)
-            })?;
-            Ok(source.observe(&handoff, catalog, request.selection(), permit)?)
+            let handoff: HistoryArchiveSourceReceipt = serde_json::from_value(row.handoff)
+                .map_err(|e| {
+                    PostgresStorageError::invalid_persisted_value("archive source handoff", e)
+                })?;
+            let bound = handoff.bind_dataset(row.retired_dataset, row.active_dataset, permit)?;
+            Ok(source.observe(&bound, catalog, request.selection(), permit)?)
         })
         .transpose()
 }

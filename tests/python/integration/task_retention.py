@@ -5,6 +5,7 @@ Raw constrained evidence must be evaluated before claiming the P6 target.
 """
 import argparse
 import copy
+from contextlib import ExitStack
 import hashlib
 import ipaddress
 import json
@@ -20,6 +21,7 @@ import uuid
 from integration.corpus import Api, Deployment, POSTGRES_IMAGE, wait_for
 from support import ROOT
 from support.task_effects import EffectFixture
+from support.task_retention_timing import ROLES as TIMING_ROLES, postgres_samples, write_timing_report
 
 
 def write_json(path, value):
@@ -295,7 +297,7 @@ class Monitor:
 
 class RetentionDeployment(Deployment):
     def __init__(self, image, root, profile="diagnostic", recovery_probes=False, affinity=False,
-                 safety_probes=False, *, direct_container_network=False):
+                 safety_probes=False, *, direct_container_network=False, checkpoint_timing=False):
         super().__init__(image, POSTGRES_IMAGE)
         self.root = root
         self.repository = root / "repository"
@@ -306,6 +308,8 @@ class RetentionDeployment(Deployment):
         self.role = "api"
         self.profile = profile
         self.direct_container_network = direct_container_network
+        self.checkpoint_timing = checkpoint_timing
+        self.timing_clients = {}
         self.effect_host = "host-gateway"
         self.application_containers = []
         self.recovery_probes = recovery_probes
@@ -343,7 +347,8 @@ class RetentionDeployment(Deployment):
                         "--memory-swap", "4g" if self.profile == "shared" else "2g",
                         "--env", "POSTGRES_USER=corpus", "--env", f"POSTGRES_PASSWORD={self.password}",
                         "--env", "POSTGRES_DB=source", *database_command,
-                        "-c", "log_min_messages=fatal", "-c", "log_min_error_statement=panic")
+                        "-c", "log_min_messages=fatal", "-c", "log_min_error_statement=panic",
+                        *(["-c", "track_wal_io_timing=on"] if self.checkpoint_timing else []))
             wait_for("PostgreSQL", lambda: self.docker("exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "corpus", "-d", "source", check=False).returncode == 0)
             networks = json.loads(self.docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", name).stdout)
             address = ipaddress.ip_address(networks[self.name]["IPAddress"])
@@ -409,6 +414,8 @@ class RetentionDeployment(Deployment):
             "HUBUUM_EXPORT_OUTPUT_RETENTION_HOURS": "1",
             "HUBUUM_BACKUP_OUTPUT_RETENTION_HOURS": "1",
         }
+        if self.checkpoint_timing:
+            config["HUBUUM_CONTROL_CHECKPOINT_TIMING"] = "true"
         if self.effects is not None:
             values += ["--add-host", f"retention-effect:{self.effect_host}",
                        "--volume", f"{self.effects.certificate.resolve()}:/effect-ca.pem:ro,z"]
@@ -501,6 +508,13 @@ class RetentionDeployment(Deployment):
         self.container_affinities[container] = mask
         return ["--entrypoint", "taskset", self.image, "-c", mask, "/entrypoint.sh"]
 
+    def record_timing_client(self, container):
+        # Capture while live. The local profile replaces its API with a combined
+        # process and a restarted container can reuse the same address.
+        if self.checkpoint_timing:
+            role = container.removeprefix(self.name + "-")
+            self.timing_clients[role] = self.network_address(container, "IPAddress")
+
     def start_worker(self, index=0):
         self.role = "worker"
         name = self.name + f"-worker-{index}"
@@ -510,6 +524,7 @@ class RetentionDeployment(Deployment):
                     "--publish", "127.0.0.1::8080",
                     *self.environment("source"), *self.application_command(name, f"worker-{index}"))
         self.wait_for_startup(name, "/metrics")
+        self.record_timing_client(name)
         self.role = "api"
         return name
 
@@ -572,6 +587,7 @@ class RetentionDeployment(Deployment):
                     "--publish", "127.0.0.1::8080", *self.environment("source"),
                     *self.application_command(name, f"{role}-{index}"))
         self.wait_for_startup(name, "/readyz")
+        self.record_timing_client(name)
         api = Api("http://" + self.host_endpoint(name, 8080))
         self.role = "api"
         return api, name
@@ -582,6 +598,7 @@ class RetentionDeployment(Deployment):
                 "HUBUUM_DATABASE_ROLE_MODE": "single", "HUBUUM_TOKEN_HASH_KEY": self.token_key,
                 "HUBUUM_CONTROL_RECOVERY_DIRECTORY": str(self.repository.resolve()),
                 "HUBUUM_CONTROL_RECOVERY_KEY": str(self.key.resolve())}
+        values["HUBUUM_CONTROL_CHECKPOINT_TIMING"] = "true" if self.checkpoint_timing else "false"
         if self.affinity:
             values["HUBUUM_MEASUREMENT_CPU_AFFINITY"] = self.cpu_plan["administrator"]
         return values
@@ -700,6 +717,37 @@ def replay_recovery_probe(arguments, deployment, origins, root, monitor):
                                               "external_counter_preserved": True})
 
 
+def collect_application_logs(deployment, root, *, completed):
+    roles, incomplete = [], set()
+    for index, container in enumerate(deployment.application_containers):
+        role = container.removeprefix(deployment.name + "-")
+        roles.append(role)
+        try:
+            stopped = deployment.docker("stop", "--time", "45", container, check=False)
+            result = deployment.docker("logs", container, check=False)
+            (root / f"application-{index}.log").write_text(
+                result.stdout + ("\n" if deployment.checkpoint_timing else "") + result.stderr, encoding="utf-8")
+            if not deployment.checkpoint_timing or not (stopped.returncode or result.returncode):
+                continue
+        except (OSError, UnicodeError, subprocess.TimeoutExpired):
+            if not deployment.checkpoint_timing:
+                raise
+        # A live replica can still emit its final hold. Collect the remaining
+        # replicas but never publish a timing report based on partial logs.
+        incomplete.add(role if role in TIMING_ROLES else "unknown")
+    if deployment.checkpoint_timing:
+        try:
+            write_json(root / "postgres-clients.json", deployment.timing_clients)
+            if incomplete:
+                raise RuntimeError("Incomplete checkpoint timing logs for " + ", ".join(sorted(incomplete)))
+            write_timing_report(root, roles)
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+            # Preserve the original measurement failure and its diagnostic evidence.
+            (root / "timing-incomplete").touch()
+            if completed:
+                raise
+
+
 def measured_run(arguments, root, run_index):
     root.mkdir(mode=0o700)
     workload = json.loads(arguments.workload.read_text(encoding="utf-8"))
@@ -710,7 +758,8 @@ def measured_run(arguments, root, run_index):
     write_json(recipe, workload)
     with RetentionDeployment(arguments.image, root, arguments.profile, arguments.recovery_probes,
                              arguments.cpu_affinity, arguments.safety_probes,
-                             direct_container_network=arguments.direct_container_network) as deployment:
+                             direct_container_network=arguments.direct_container_network,
+                             checkpoint_timing=arguments.checkpoint_timing) as deployment:
         deployment.admin("source", "--migrate")
         deployment.admin("source", "--control-checkpoint", "/control", "--control-checkpoint-key", "/control.key", "--initialize-control-checkpoint")
         deployment.admin("source", "--task-retention", "set-policy", "--task-retention-deduplication-seconds", "120", "--task-retention-details-seconds", "30")
@@ -743,7 +792,8 @@ def measured_run(arguments, root, run_index):
         monitor = Monitor(deployment, deployment.repository)
         completed = False
         try:
-            with monitor:
+            with monitor, ExitStack() as sampler:
+                sampler.enter_context(postgres_samples(deployment, root))
                 monitor.add(deployment.name + "-db")
                 for container in api_containers:
                     monitor.add(container)
@@ -776,6 +826,9 @@ def measured_run(arguments, root, run_index):
                                     "--refill-workload", str(recipe),
                                     "--refill-max-batch", str(arguments.refill_max_batch)]
                     run_native(deployment, observe, timeout=arguments.timeout + 180)
+                    # End the observer connection before optional recovery probes
+                    # disconnect clients or rewind the disposable primary.
+                    sampler.close()
                     if arguments.output_probe:
                         observe_output_probe(arguments, deployment, root)
                     if arguments.safety_probes:
@@ -811,7 +864,8 @@ def measured_run(arguments, root, run_index):
                 "steady_seconds": arguments.steady_seconds,
                 "refill_max_batch": arguments.refill_max_batch,
                 "steady_state": arguments.steady_seconds > 0, "p6_acceptance": False,
-                "selected_probes": {"real_output_expiry": arguments.output_probe,
+                "selected_probes": {"checkpoint_timing": arguments.checkpoint_timing,
+                                    "real_output_expiry": arguments.output_probe,
                                     "logical_recovery": arguments.recovery_probes,
                                     "physical_recovery": arguments.physical_recovery_probes,
                                     "retention_safety": arguments.safety_probes},
@@ -819,11 +873,7 @@ def measured_run(arguments, root, run_index):
                 "limitations": ["recovery/output/hold drills are separate", "raw occupancy and eligible denominators require evaluation"],
             })
             tokens.unlink(missing_ok=True)
-            for index, container in enumerate(deployment.application_containers):
-                deployment.docker("stop", "--time", "45", container, check=False)
-                result = deployment.docker("logs", container, check=False)
-                (root / f"application-{index}.log").write_text(
-                    result.stdout + result.stderr, encoding="utf-8")
+            collect_application_logs(deployment, root, completed=completed)
         if monitor.errors:
             raise RuntimeError("Resource measurement failed; inspect resources.json")
 
@@ -844,6 +894,8 @@ def main(argv=None):
     parser.add_argument("--refill-max-batch", type=int, default=256,
                         help="Maximum actual submissions per refill (1..1000); concurrency remains in the workload recipe")
     parser.add_argument("--recovery-probes", action="store_true")
+    parser.add_argument("--checkpoint-timing", action="store_true",
+                        help="Record per-session wait and hold times and sample PostgreSQL waits and WAL I/O")
     parser.add_argument("--cpu-affinity", action="store_true",
                         help="Use verified fixed CPU masks; image must include taskset")
     parser.add_argument("--direct-container-network", action="store_true",

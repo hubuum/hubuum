@@ -126,10 +126,7 @@ impl PreparedTimeline {
         id: Uuid,
     ) -> Result<Self, ApiError> {
         let storage = storage_handle(context);
-        let owner = admit_archive_read(&storage).await?;
-        let scope = owner
-            .permit()
-            .reenter_scope(&storage.current_execution_scope())?;
+        let AdmittedArchiveRead { owner, scope } = admit_archive_read(&storage).await?;
         storage
             .clone()
             .run_in_scope(scope, async move {
@@ -149,7 +146,7 @@ impl PreparedTimeline {
                 let (actor, sources, metadata, rows, inputs, result) = match loaded {
                     Ok(loaded) => loaded,
                     Err(error) => {
-                        settle_local(storage, owner).await?;
+                        settle_unused_execution(&storage, owner).await?;
                         return Err(error);
                     }
                 };
@@ -169,7 +166,7 @@ impl PreparedTimeline {
                     .authorize(Evidence::Saved(&sources), context, subject, scopes)
                     .await
                 {
-                    settle_local(access.storage, access.owner).await?;
+                    settle_unused_execution(&access.storage, access.owner).await?;
                     return Err(error);
                 }
                 Ok(Self {

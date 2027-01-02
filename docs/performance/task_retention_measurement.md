@@ -204,6 +204,56 @@ Compare counts within the same window. Sampling can miss short acquisitions,
 and repeated observations of one process cannot establish a continuous hold.
 Only the independent checkpoint and primary observations prove expiry.
 
+### Measuring checkpoint contention
+
+For a diagnostic run, add `--checkpoint-timing` to the same driver command.
+Use the same build for the application and the native administrator. The flag
+sets `HUBUUM_CONTROL_CHECKPOINT_TIMING=true` on the measured processes and
+enables `track_wal_io_timing` on the disposable PostgreSQL 18.7 instance.
+Leave the flag off during qualification. Timing records and the additional
+observer connection have a cost.
+
+`checkpoint-timing.json` contains individual session events, nearest-rank
+p50/p95/p99 by replica, operation and outcome for the steady window, and
+the same summary for its final 240 seconds. `at_us` is the Unix time in
+microseconds at acquisition or refusal. Durations use a monotonic clock.
+A window includes whole events with `at_us` in its half-open interval.
+
+- `wait_us` includes dispatch, repository setup and all attempts to obtain
+  the session. Admission starts after the local queue and batching delay.
+  A worker can return `busy` on one attempt. Each admission `timeout` counts
+  one failed batch wait. Use the existing timeout counter to count refused
+  HTTP requests. The event's `overlaps` list clips observed lock holds to
+  that wait. Gaps can include status coordination, retry sleep, scheduling
+  or missing records. Overlap alone cannot establish causation.
+- `hold_us` runs from obtaining the exclusive lock through descriptor release.
+  The process emits a record on stderr after release. Compare authentication,
+  capture, activation, selection, preparation, expiry, purge and publication
+  wall times. Storage intervals include pool waits and scheduling. In-lock
+  `activation_us` includes fence and proof preparation and any activations
+  completed in the session. `tickets` counts completed activation attempts
+  and `activated` counts newly activated tasks.
+- Encoding and sync times are nested in the hold and can overlap the reported
+  phases. They use process counter differences under the fixture's single
+  repository lock. Do not add them to phase durations. Publication counts
+  include attempts. A lock acquisition alone gives no evidence of success.
+
+`postgres-timing.jsonl` samples active database sessions, wait events, blocking
+backend IDs and cumulative WAL writes, syncs and times once per second
+through the main workload. The database sampler stops before subsequent
+output, safety and recovery drills. `postgres-clients.json` maps each
+replica role to its fixture address. A replacement process can reuse an
+address. Check process lifetimes before attributing a sample to one role.
+
+Compare WAL counter differences over matching windows. PostgreSQL can delay
+statistics updates and short waits can fall between samples. Keep the raw
+logs, database samples and address map private. Share only reviewed timing
+summaries and aggregate database results. Check trace coverage against the
+workload and resource reports before interpreting missing events. None of
+these diagnostics prove verified expiry.
+
+### Retry and resource checks
+
 Administrator setup retries only the exact repository-lock refusal for a bounded
 30-second retry budget, retaining attempt counts and total elapsed time. Native
 cleanup observers retain every refused process attempt and retry within their

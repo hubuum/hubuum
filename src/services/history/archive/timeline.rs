@@ -143,26 +143,34 @@ impl HistoryArchiveTimeline {
             history_archive_encoded_size(name, 4096)?;
         }
         let storage = storage_handle(context);
-        let owner = admit_archive_read(&storage).await?;
-        let scope = owner
-            .permit()
-            .reenter_scope(&storage.current_execution_scope())?;
+        let AdmittedArchiveRead { owner, scope } = admit_archive_read(&storage).await?;
         storage
             .clone()
             .run_in_scope(scope, async move {
-                let resource = window.resource();
-                authorize(context, subject, scopes, collection, resource, None).await?;
-                let principal = principal(context, subject).await?;
-                let catalog = storage
-                    .history_archive_catalog(resource, owner.permit())
-                    .await?;
-                let mut inputs = ByteLimit::new(HISTORY_ARCHIVE_READ_BYTES as usize).start();
-                inputs
-                    .consume(history_archive_encoded_size(
-                        &catalog,
-                        HISTORY_ARCHIVE_CATALOG_BYTES,
-                    )?)
-                    .map_err(|_| over_budget())?;
+                let prepared = async {
+                    let resource = window.resource();
+                    authorize(context, subject, scopes, collection, resource, None).await?;
+                    let principal = principal(context, subject).await?;
+                    let catalog = storage
+                        .history_archive_catalog(resource, owner.permit())
+                        .await?;
+                    let mut inputs = ByteLimit::new(HISTORY_ARCHIVE_READ_BYTES as usize).start();
+                    inputs
+                        .consume(history_archive_encoded_size(
+                            &catalog,
+                            HISTORY_ARCHIVE_CATALOG_BYTES,
+                        )?)
+                        .map_err(|_| over_budget())?;
+                    Ok::<_, ApiError>((principal, catalog, inputs))
+                }
+                .await;
+                let (principal, catalog, inputs) = match prepared {
+                    Ok(prepared) => prepared,
+                    Err(error) => {
+                        settle_unused_execution(&storage, owner).await?;
+                        return Err(error);
+                    }
+                };
                 let mut query = Self {
                     access: Access {
                         id: Uuid::new_v4(),
@@ -182,22 +190,35 @@ impl HistoryArchiveTimeline {
                         pins: Vec::new(),
                     },
                 };
-                let admission = query.pin_window(context, subject, scopes).await;
-                // A size refusal also describes the window. Authorize its
-                // already-captured prefix before disclosing that outcome.
-                if admission.is_ok()
-                    || (!query.captures.pins.is_empty()
-                        && matches!(admission, Err(ApiError::PayloadTooLarge(_))))
-                {
-                    query
-                        .access
-                        .authorize(Evidence::Direct(&query.captures), context, subject, scopes)
-                        .await?;
+                if let Err(error) = query.pin_and_authorize(context, subject, scopes).await {
+                    // Capture has returned without dispatching a provider read.
+                    // A dropped future never reaches this settlement.
+                    settle_unused_execution(&query.access.storage, query.access.owner).await?;
+                    return Err(error);
                 }
-                admission?;
                 Ok(query)
             })
             .await
+    }
+
+    async fn pin_and_authorize<S: AuthzSubject + ?Sized>(
+        &mut self,
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+    ) -> Result<(), ApiError> {
+        let admission = self.pin_window(context, subject, scopes).await;
+        // A size refusal also describes the window. Authorize its
+        // already-captured prefix before disclosing that outcome.
+        if admission.is_ok()
+            || (!self.captures.pins.is_empty()
+                && matches!(admission, Err(ApiError::PayloadTooLarge(_))))
+        {
+            self.access
+                .authorize(Evidence::Direct(&self.captures), context, subject, scopes)
+                .await?;
+        }
+        admission
     }
 
     pub fn cancellation(&self) -> TimelineCancellation {

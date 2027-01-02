@@ -66,6 +66,7 @@ struct SettledHandoff {
 
 #[derive(Clone)]
 struct RetiredHotSource {
+    dataset: Uuid,
     custody: Option<HistoryArchiveMigratedCustody>,
     publication: Uuid,
     source: HistoryArchiveRetiredSource,
@@ -232,6 +233,7 @@ impl MemoryHistoryArchive {
 
     fn retired_primary(
         &self,
+        dataset: Uuid,
         request: &HistoryArchiveCaptureRequest,
         catalog: &HistoryArchiveCatalog,
         permit: &HistoryArchiveExecutionPermit,
@@ -246,11 +248,15 @@ impl MemoryHistoryArchive {
         else {
             return Ok(None);
         };
+        if retired.dataset != dataset {
+            return Ok(None);
+        }
         let receipt = self.handoff_records[&retired.publication]
             .record
             .publication()
             .source_receipt()?
-            .with_migrated_custody(retired.custody.clone());
+            .with_migrated_custody(retired.custody.clone())
+            .bind_dataset(retired.dataset, dataset, permit.application())?;
         retired
             .source
             .observe(&receipt, catalog, request.selection(), permit.application())
@@ -459,10 +465,12 @@ pub(super) fn capture_on_admission(
         .cloned()
         .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
     let input = if matches!(primary, SelectedPrimary::Unavailable)
-        && let Some(retired) = state
-            .history_archive
-            .retired_primary(&request, &catalog, permit)?
-    {
+        && let Some(retired) = state.history_archive.retired_primary(
+            state.archive_dataset,
+            &request,
+            &catalog,
+            permit,
+        )? {
         HistoryArchiveInput::RetiredPrimary(retired)
     } else {
         materialize_primary(primary)?
@@ -514,6 +522,17 @@ fn entry(state: &MemoryState, permit: &HistoryArchiveExecutionPermit) -> Result<
         return Err(StorageError::unavailable(
             "Archive runtime ownership or history protocol is unavailable",
         ));
+    }
+    // A lost handoff response can re-enter the original producer without a
+    // write. Check the durable stop request before it can reopen provider bytes.
+    if let Some(lease) = permit.execution_scope().task_lease()
+        && state
+            .history_archive
+            .claims
+            .get(&permit.producer().parent().id())
+            .is_some_and(|claim| claim.manifest().movement_task().is_some())
+    {
+        state.require_archive_task_lease(Some(lease))?;
     }
     Ok(())
 }
@@ -1551,7 +1570,7 @@ impl HistoryArchiveStorage for MemoryStorage {
                 match state.history_archive.catalogs.get(&resource) {
                     Some(catalog) => state
                         .history_archive
-                        .retired_primary(&request, catalog, permit)?
+                        .retired_primary(state.archive_dataset, &request, catalog, permit)?
                         .map(|source| source.authorization().clone()),
                     None => None,
                 }
@@ -1639,9 +1658,11 @@ impl HistoryArchiveStorage for MemoryStorage {
         )?;
         state.record_archive_movement(readback.movement_retired()?, now)?;
         state.history.remove(index);
+        let dataset = state.archive_dataset;
         state.history_archive.retired_sources.insert(
             key,
             RetiredHotSource {
+                dataset,
                 custody: None,
                 publication: manifest.publication_id(),
                 source,
@@ -2265,8 +2286,8 @@ impl HistoryArchiveStorage for MemoryStorage {
             .cloned()
             .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
         let next = handoff.catalog_after(&current, recorded)?;
+        state.require_archive_task_lease(permit.execution_scope().task_lease())?;
         if recorded.is_none() {
-            state.require_archive_task_lease(permit.execution_scope().task_lease())?;
             if let Some(transition) = handoff.movement_published() {
                 state.record_archive_movement(transition, Utc::now())?;
             }

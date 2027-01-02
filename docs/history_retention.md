@@ -177,6 +177,28 @@ A timeout rolls back the whole project migration.
 Downgrade requires that no version 3 task, capture or settled handoff
 remains and that no source retirement has been confirmed.
 
+### Interrupted warm transfers
+
+The durable publication and removal records determine what a replacement
+worker may do. The original execution deadline still applies.
+
+| Last committed step | Recovery action |
+| --- | --- |
+| File claimed or verified without a catalog entry | Keep the hot version. Reconcile the original filesystem attempt under exclusive recovery before releasing the reservation. |
+| Catalog entry published with an unsettled claim | Keep both copies. Recovery verifies the exact published member and records the handoff. |
+| Publication checkpoint saved | Reuse the same artifact. Wait for earlier readers and check the current policy, holds and dependencies again before removing the hot row. |
+| Hot row removed | Confirm the existing removal receipt and finish the task once. |
+
+A denied archive read releases its reader when admission returns without
+starting provider or output work. An interrupted request retains its reader
+until the runtime can prove that the work has stopped.
+
+Cancellation stops further work under the original lease. An already
+published archive remains readable under the collection's current access
+rules. The [interruption tests](testing.md#rust-suite) exercise signed control
+recovery on the original database. Production source retirement remains
+disabled.
+
 ## Scope and original clocks
 
 Policy keys select a history family and deployment, collection or class scope.

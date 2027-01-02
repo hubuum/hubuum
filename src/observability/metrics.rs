@@ -38,9 +38,12 @@ use self::cache::ScrapeCache;
 use self::process::ProcessMetrics;
 
 pub(crate) use self::checkpoint::{
-    CheckpointLockOutcome, CheckpointMeasurement, CheckpointOperation, CheckpointTimer,
-    checkpoint_admission_timeouts, checkpoint_gc_removed, checkpoint_lock_finished,
-    checkpoint_measurement, checkpoint_read_bytes, checkpoint_write_bytes,
+    CheckpointLockOutcome, CheckpointMeasurement, CheckpointOperation, CheckpointOwner,
+    CheckpointPhase, CheckpointStatus, CheckpointTimer, CheckpointWaitOutcome,
+    checkpoint_admission_timeouts, checkpoint_gc_removed, checkpoint_hold,
+    checkpoint_lock_finished, checkpoint_measurement, checkpoint_metrics_enabled,
+    checkpoint_operation_nanos, checkpoint_phase, checkpoint_read_bytes, checkpoint_status,
+    checkpoint_timing_enabled, checkpoint_wait, checkpoint_write_bytes,
 };
 pub(crate) use self::computed_field::computed_evaluation_summary;
 pub use self::computed_field::{
@@ -264,6 +267,9 @@ struct Metrics {
     checkpoint_duration: CheckedHistogram,
     checkpoint_lock_attempts: CheckedCounter,
     checkpoint_lock_duration: CheckedHistogram,
+    checkpoint_wait_duration: CheckedHistogram,
+    checkpoint_hold_duration: CheckedHistogram,
+    checkpoint_phase_duration: CheckedHistogram,
     checkpoint_gc_files: CheckedCounter,
     checkpoint_gc_bytes: CheckedCounter,
     token_hash_key_info: CheckedU64Gauge,

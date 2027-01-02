@@ -85,6 +85,11 @@ Each batch admits at most three points and ends at the first hot lookup.
 PostgreSQL shares the catalog lock within a batch. The window still spans
 multiple observations of primary history.
 
+If admission returns an error before any provider or output work is issued,
+the service settles that reader even when it has already captured some
+versions. Other readers still delay source retirement. An interrupted
+admission retains its recovery obligation.
+
 | Observation | Outcome |
 | --- | --- |
 | Every interval verified and no names match | Complete, empty and no continuation. |
