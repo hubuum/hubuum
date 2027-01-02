@@ -116,6 +116,7 @@ pub(super) async fn stage(
         };
         additions.push((id, bytes, member));
     }
+    state.require_archive_task_lease(check.permit().execution_scope().task_lease())?;
     check.validate_time(Utc::now())?;
     let archive = &mut state.history_archive;
     for (id, bytes, member) in additions {

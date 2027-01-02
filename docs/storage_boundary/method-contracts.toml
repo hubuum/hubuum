@@ -72,7 +72,8 @@
 # Point read HistoryArchiveStorage::validate_history_archive_refusal checks
 # the original reader, principal, groups, local grant, collection identity
 # and live name, availability and catalog generation in one snapshot.
-# Check the refused point even when the committed prefix is empty.
+# Check the refused point even when the committed prefix is empty. Policy
+# must cover the live name, refused name and entire prefix in one decision.
 # Point read HistoryArchiveStorage::validate_history_archive_timeline checks
 # one original owner, principal, groups, applicable grant, live name and
 # identity, catalog and every independent capture in a single snapshot.
@@ -80,6 +81,7 @@
 # expired, withdrawn or enrolled source. No new charge or source transfer.
 # Workflow mutation HistoryArchiveStorage::stage_history_archive_timeline
 # atomically enrolls the validated ordered set under the original producer.
+# Recheck any durable worker lease before committing membership and charges.
 # Include per-member charges in existing capture inventory and reclamation.
 # Point read HistoryArchiveStorage::load_history_archive_timeline restores
 # only that principal's complete, unexpired result. A fresh execution can

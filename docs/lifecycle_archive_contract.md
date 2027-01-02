@@ -85,10 +85,10 @@ Each batch admits at most three points and ends at the first hot lookup.
 PostgreSQL shares the catalog lock within a batch. The window still spans
 multiple observations of primary history.
 
-If admission returns an error before any provider or output work is issued,
-the service settles that reader even when it has already captured some
-versions. Other readers still delay source retirement. An interrupted
-admission retains its recovery obligation.
+If admission or execution authorization fails before any provider or output
+work is issued, the service settles that reader even when it has already
+captured some versions. Other readers still delay source retirement.
+Interrupted work retains its recovery obligation.
 
 | Observation | Outcome |
 | --- | --- |
@@ -110,16 +110,19 @@ names at capture, execution and every page, including names excluded by the
 predicate. After each policy decision the adapter checks the same principal,
 groups, current collection, applicable grants, catalog and every original
 capture in [one snapshot](storage_boundary/contract.md#collection-timeline-access).
-A staging refusal requires historical permission before the service can
-report a size limit. Each continuation is a random token for one boundary
-in that immutable result. A cursor alone grants no access.
+Before reporting a staging limit, one policy decision must cover the live
+name, every captured name and the name of the refused point.
+When Treetop needs multiple batches, all responses must report the same
+policy version. Each continuation is a random token for one boundary in
+that immutable result. A cursor alone grants no access.
 
 The original producer can save the prepared result once. Each source keeps
 its own charge and deadline. A versioned header binds the ordered captures,
 read debits, catalog, selector, coverage, cursor table and selected output.
 Hot rows reuse captured input. Only matching archived rows need new payload
 storage. The header fits 256 KiB and shares a 16 MiB limit with the selected
-rows. If any member fails admission, the whole write rolls back.
+rows. A worker must still hold its task lease at commit. If the task was
+cancelled or any member fails admission, the whole write rolls back.
 
 A new runtime can reopen the result by request ID after the same principal
 signs in. The service verifies the saved inputs and output, reapplies current

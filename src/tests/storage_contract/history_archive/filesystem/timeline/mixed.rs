@@ -260,11 +260,30 @@ async fn mixed_timeline_rechecks_local_grant(#[case] after_prepare: bool) {
                 Err(ApiError::Forbidden(_))
             ));
         } else {
+            use crate::observability::tracing::test_support::TraceCapture;
+            use tracing::instrument::WithSubscriber;
+
             revoke().await;
+            let trace = TraceCapture::new("debug");
             assert!(matches!(
-                query.execute(&ctx.context, &ctx.subject, None).await,
+                query
+                    .execute(&ctx.context, &ctx.subject, None)
+                    .with_subscriber(trace.dispatch())
+                    .await,
                 Err(ApiError::Forbidden(_))
             ));
+            assert_eq!(
+                snapshot::operation_count(&trace, "reserve_history_archive_read"),
+                0
+            );
+            assert_eq!(
+                snapshot::operation_count(&trace, "settle_history_producer"),
+                1
+            );
+            assert_eq!(
+                snapshot::operation_count(&trace, "settle_history_publication"),
+                1
+            );
         }
     })
     .await;

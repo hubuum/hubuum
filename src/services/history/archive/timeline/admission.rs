@@ -109,12 +109,7 @@ impl<'a> PlannedPoint<'a> {
 }
 
 impl HistoryArchiveTimeline {
-    pub(super) async fn pin_window<S: AuthzSubject + ?Sized>(
-        &mut self,
-        context: &AppContext,
-        subject: &S,
-        scopes: Option<&TokenScope>,
-    ) -> Result<(), ApiError> {
+    pub(super) async fn pin_window(&mut self) -> Result<Option<RefusedPoint>, ApiError> {
         let plan = self.access.window.plan(&self.captures.catalog)?;
         let interval = self.access.window.interval();
         let mut next = interval.start;
@@ -160,19 +155,12 @@ impl HistoryArchiveTimeline {
                 self.captures.pins.push(pin);
             }
             if let Some(evidence) = refusal {
-                authorize_capture_refusal(
-                    context,
-                    subject,
-                    scopes,
-                    self.access.collection,
-                    requests.get(accepted).ok_or_else(stale)?,
-                    permit,
-                    &evidence,
-                )
-                .await?;
-                return Err(over_budget());
+                return Ok(Some(RefusedPoint {
+                    request: requests.into_iter().nth(accepted).ok_or_else(stale)?,
+                    evidence,
+                }));
             }
         }
-        Ok(())
+        Ok(None)
     }
 }

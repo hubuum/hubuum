@@ -2567,7 +2567,7 @@ async fn staging_exhaustion_requires_original_historical_authority(#[case] scena
             let storage = ctx.storage.clone();
             let registration = ctx.registration.take().unwrap();
             let observed = hook_ran.clone();
-            policy.set_authorization_hook_after_calls(2, move || async move {
+            policy.set_authorization_hook_after_calls(1, move || async move {
                 storage.unregister_runtime(registration).await.unwrap();
                 observed.store(true, std::sync::atomic::Ordering::SeqCst);
             });
@@ -2577,7 +2577,7 @@ async fn staging_exhaustion_requires_original_historical_authority(#[case] scena
             let principal = ctx.user.principal_id;
             let collection = ctx.fixture.collection.id();
             let observed = hook_ran.clone();
-            policy.set_authorization_hook_after_calls(2, move || async move {
+            policy.set_authorization_hook_after_calls(1, move || async move {
                 if scenario == 6 {
                     storage
                         .remove_group_member(principal, group, &EventContext::system())

@@ -548,9 +548,12 @@ complete empty point distinct from coverage of an entire interval.
 
 Return the ordered committed pins. On a capacity refusal, return the
 committed prefix and separate authorization evidence for the refused point.
-Check both before disclosing a limit. A refusal never yields a page or a
-cursor. Other failures abort the window. Batches may observe different
-primary snapshots, so the final decision below still checks every pin.
+Evaluate the live name, all names in the prefix and the refused name in
+one policy request. Validate both sets of evidence against those same
+principal, group and collection facts before disclosing a limit.
+A refusal never yields a page or a cursor. Other failures abort the
+window. Batches may observe different primary snapshots, so the final
+decision below still checks every pin.
 
 `validate_history_archive_refusal` verifies current authority after policy
 evaluation for the live name and any historical name of the refused point.
@@ -584,8 +587,10 @@ execution and saves a private result once. Enroll all ordered pins, including
 omitted rows, or leave every pin and capacity counter unchanged. Charge
 32 bytes per member, the bounded header on member zero and each selected
 archived row to its source capture. Reuse hot input. Apply the per-capture
-and aggregate staging limits before committing. Reclaim each charge with
-its capture. Withdrawing or losing one member invalidates the whole result.
+and aggregate staging limits before committing. Recheck any durable task
+lease at commit, even if the worker has yet to observe cancellation.
+Reclaim each charge with its capture. Withdrawing or losing one member
+invalidates the whole result.
 
 `load_history_archive_timeline` requires the original principal and a live
 reader in the same application, deletion and history epoch. An unknown

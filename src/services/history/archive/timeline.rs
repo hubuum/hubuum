@@ -15,7 +15,6 @@ use hubuum_storage_core::{
 use projection::Projection;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
     num::NonZeroUsize,
     ops::Range,
     sync::atomic::{AtomicBool, Ordering},
@@ -67,9 +66,26 @@ struct Access {
     cancel: TimelineCancellation,
 }
 
-struct Captures {
+pub(super) struct Captures {
     catalog: HistoryArchiveCatalog,
     pins: Vec<Pin>,
+}
+
+impl Captures {
+    pub(super) fn prefix_check<'a>(
+        &'a self,
+        refused: &'a HistoryArchiveRefusalCheck<'_>,
+    ) -> Result<HistoryArchiveTimelineCheck<'a>, StorageError> {
+        HistoryArchiveTimelineCheck::new(
+            self.pins.iter().map(|pin| &pin.capture).collect(),
+            &self.catalog,
+            refused.principal().clone(),
+            refused.local_admin().cloned(),
+            refused.collection(),
+            refused.current_name().to_owned(),
+            refused.permit(),
+        )
+    }
 }
 
 pub struct HistoryArchiveTimeline {
@@ -207,17 +223,32 @@ impl HistoryArchiveTimeline {
         subject: &S,
         scopes: Option<&TokenScope>,
     ) -> Result<(), ApiError> {
-        let admission = self.pin_window(context, subject, scopes).await;
-        // A size refusal also describes the window. Authorize its
-        // already-captured prefix before disclosing that outcome.
-        if admission.is_ok()
-            || (!self.captures.pins.is_empty()
-                && matches!(admission, Err(ApiError::PayloadTooLarge(_))))
-        {
-            self.access
-                .authorize(Evidence::Direct(&self.captures), context, subject, scopes)
+        let admission = match self.pin_window().await {
+            Ok(Some(refused)) => {
+                self.access.check_live()?;
+                authorize_capture_refusal(
+                    context,
+                    subject,
+                    scopes,
+                    self.access.collection,
+                    self.access.owner.permit(),
+                    &refused,
+                    (!self.captures.pins.is_empty()).then_some(&self.captures),
+                )
                 .await?;
-        }
+                self.access.check_live()?;
+                return Err(over_budget());
+            }
+            Ok(None) => Ok(()),
+            // A local planning limit also describes the observed prefix.
+            Err(error @ ApiError::PayloadTooLarge(_)) if !self.captures.pins.is_empty() => {
+                Err(error)
+            }
+            Err(error) => return Err(error),
+        };
+        self.access
+            .authorize(Evidence::Direct(&self.captures), context, subject, scopes)
+            .await?;
         admission
     }
 
@@ -232,27 +263,43 @@ impl HistoryArchiveTimeline {
         scopes: Option<&TokenScope>,
     ) -> Result<PreparedTimeline, ApiError> {
         let storage = self.access.storage.clone();
-        let scope = self
-            .access
-            .owner
-            .permit()
-            .reenter_scope(&storage.current_execution_scope())?;
+        let entry = subject.validated_principal_id().and_then(|id| {
+            let scope = self
+                .access
+                .owner
+                .permit()
+                .reenter_scope(&storage.current_execution_scope())?;
+            Ok((scope, id))
+        });
+        let (scope, subject) = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                settle_unused_execution(&storage, self.access.owner).await?;
+                return Err(error);
+            }
+        };
         let context = context.clone();
-        let subject = subject.validated_principal_id()?;
         let scopes = scopes.cloned();
         // The spawned operation retains its original owner through an issued
         // provider await even if the requesting future is dropped.
         let work = async move {
             storage
                 .run_in_scope_send(scope, async move {
-                    self.access
+                    if let Err(error) = self
+                        .access
                         .authorize(
                             Evidence::Direct(&self.captures),
                             &context,
                             &subject,
                             scopes.as_ref(),
                         )
-                        .await?;
+                        .await
+                    {
+                        // The spawned producer has returned from policy I/O
+                        // and has yet to dispatch any provider work.
+                        settle_unused_execution(&self.access.storage, self.access.owner).await?;
+                        return Err(error);
+                    }
                     self.prepare().await
                 })
                 .await
@@ -371,26 +418,12 @@ impl Access {
         let reader = PrincipalRef::new(id.id(), actor.group_ids().iter().map(|id| id.id()));
         let current =
             live_collection_name(&self.storage, self.collection, self.window.resource()).await?;
-        let mut names = BTreeSet::from([current.as_str()]);
         let pins: Vec<_> = match sources {
             Evidence::Direct(captures) => captures.pins.iter().map(|pin| &pin.capture).collect(),
             Evidence::Saved(saved) => saved.pins().iter().collect(),
         };
-        for pin in &pins {
-            if let Some(facts) = pin.authorization() {
-                if facts.collection() != self.collection {
-                    return Err(archive_unavailable());
-                }
-                names.insert(facts.name());
-            }
-        }
-        let resources = names
-            .into_iter()
-            .map(|name| {
-                HistoryAuthorizationSnapshot::collection(self.collection.id(), name.into())
-                    .into_resource()
-            })
-            .collect();
+        let historical = pins.iter().filter_map(|pin| pin.authorization());
+        let resources = collection_read_resources(self.collection, &current, historical)?;
         let policy = context.permission_snapshot();
         path::authorize_collections(policy.as_ref(), &reader, scopes, resources).await?;
         self.check_live()?;

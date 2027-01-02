@@ -36,7 +36,7 @@ pub use publication::{ClaimedFilesystemHistory, SealedFilesystemHistory};
 
 use chrono::{DateTime, Utc};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ops::Bound,
     sync::{Arc, Mutex},
 };
@@ -605,11 +605,37 @@ async fn capture_read_point<S: AuthzSubject + ?Sized>(
     let Some(evidence) = error.history_archive_budget_evidence() else {
         return Err(capture_error(error));
     };
-    authorize_capture_refusal(
-        context, subject, scopes, collection, &request, permit, evidence,
-    )
-    .await?;
+    let refused = RefusedPoint {
+        request,
+        evidence: evidence.clone(),
+    };
+    authorize_capture_refusal(context, subject, scopes, collection, permit, &refused, None).await?;
     Ok(None)
+}
+
+struct RefusedPoint {
+    request: HistoryArchiveCaptureRequest,
+    evidence: HistoryArchiveBudgetEvidence,
+}
+
+fn collection_read_resources<'a>(
+    collection: CollectionId,
+    current: &'a str,
+    historical: impl Iterator<Item = &'a HistoryArchiveAuthorization>,
+) -> Result<Vec<ResourceRef>, ApiError> {
+    let mut names = BTreeSet::from([current]);
+    for facts in historical {
+        if facts.collection() != collection {
+            return Err(archive_unavailable());
+        }
+        names.insert(facts.name());
+    }
+    Ok(names
+        .into_iter()
+        .map(|name| {
+            HistoryAuthorizationSnapshot::collection(collection.id(), name.into()).into_resource()
+        })
+        .collect())
 }
 
 async fn authorize_capture_refusal<S: AuthzSubject + ?Sized>(
@@ -617,10 +643,11 @@ async fn authorize_capture_refusal<S: AuthzSubject + ?Sized>(
     subject: &S,
     scopes: Option<&TokenScope>,
     collection: CollectionId,
-    request: &HistoryArchiveCaptureRequest,
     permit: &HistoryArchiveExecutionPermit,
-    evidence: &HistoryArchiveBudgetEvidence,
+    refused: &RefusedPoint,
+    prefix: Option<&timeline::Captures>,
 ) -> Result<(), ApiError> {
+    let RefusedPoint { request, evidence } = refused;
     let storage = storage_handle(context);
     let id = subject.validated_principal_id()?;
     let actor = storage.get_authorization_principal(id).await?;
@@ -638,19 +665,21 @@ async fn authorize_capture_refusal<S: AuthzSubject + ?Sized>(
         current,
     )?;
     check.validate_time(Utc::now())?;
-    // Use exactly the groups and name that storage will compare after
-    // policy I/O, even when the very first admission was refused.
-    let names = std::iter::once(check.current_name()).chain(
-        evidence
-            .authorization()
-            .map(HistoryArchiveAuthorization::name),
-    );
-    for name in names {
-        let resource =
-            HistoryAuthorizationSnapshot::collection(collection.id(), name.into()).into_resource();
-        path::authorize_collections(policy.as_ref(), &reader, scopes, vec![resource]).await?;
-    }
+    // A refusal describes every point seen so far. Separate authorization
+    // calls could succeed under mutually exclusive policy revisions.
+    let prefix = prefix.map(|pins| pins.prefix_check(&check)).transpose()?;
+    let historical = prefix
+        .iter()
+        .flat_map(|prefix| prefix.pins())
+        .filter_map(|pin| pin.authorization())
+        .chain(evidence.authorization());
+    let resources = collection_read_resources(collection, check.current_name(), historical)?;
+    path::authorize_collections(policy.as_ref(), &reader, scopes, resources).await?;
     storage.validate_history_archive_refusal(&check).await?;
+    if let Some(prefix) = &prefix {
+        storage.validate_history_archive_timeline(prefix).await?;
+        prefix.validate_time(Utc::now())?;
+    }
     check.validate_time(Utc::now())?;
     Ok(())
 }

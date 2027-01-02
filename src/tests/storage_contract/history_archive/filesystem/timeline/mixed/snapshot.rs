@@ -5,6 +5,20 @@ use opentelemetry::KeyValue;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
+fn allow_name(ctx: &TestContext, name: &str) -> MockAllowRule {
+    MockAllowRule {
+        group_id: ctx.fixture.owned_group.as_ref().unwrap().id().id(),
+        action: crate::models::Permissions::ReadCollection,
+        resource_kind: ResourceKind::Collection,
+        resource_id: None,
+        attrs: ResourceFields {
+            collection_id: Some(ctx.fixture.collection.id().id()),
+            name: Some(name.to_owned()),
+            ..Default::default()
+        },
+    }
+}
+
 #[rstest]
 #[case::before_pinning(false)]
 #[case::after_pinning(true)]
@@ -15,17 +29,7 @@ async fn denied_timeline_settles_its_reader(#[case] after_pinning: bool) {
         let policy = Arc::new(MockTreetopBackend::new());
         if after_pinning {
             // Allow the current name but deny the older name in the window.
-            policy.add_rule(MockAllowRule {
-                group_id: ctx.fixture.owned_group.as_ref().unwrap().id().id(),
-                action: crate::models::Permissions::ReadCollection,
-                resource_kind: ResourceKind::Collection,
-                resource_id: None,
-                attrs: ResourceFields {
-                    collection_id: Some(ctx.fixture.collection.id().id()),
-                    name: Some(rows[2].collection().name().to_owned()),
-                    ..Default::default()
-                },
-            });
+            policy.add_rule(allow_name(ctx, rows[2].collection().name()));
         }
         let context = AppContext::new(storage_handle(&ctx.context), policy);
         let trace = TraceCapture::new("debug");
@@ -51,6 +55,93 @@ async fn denied_timeline_settles_its_reader(#[case] after_pinning: bool) {
         );
         assert_eq!(operation_count(&trace, "settle_history_producer"), 1);
         assert_eq!(operation_count(&trace, "settle_history_publication"), 1);
+    })
+    .await;
+}
+
+#[rstest]
+#[case::incompatible_policies(false)]
+#[case::all_names_allowed(true)]
+#[actix_web::test]
+async fn staging_refusal_needs_one_decision_for_the_prefix_and_refused_name(
+    #[case] all_allowed: bool,
+) {
+    with_overflow_backend(async |ctx| {
+        let start = Utc::now();
+        let middle = prefix("refused");
+        let current = prefix("live");
+        for name in [&middle, &current] {
+            ctx.storage
+                .collection_store()
+                .update_collection(
+                    ctx.fixture.collection.id(),
+                    StorageCollectionUpdate::new(Some(name.clone()), None),
+                    &EventContext::system(),
+                )
+                .await
+                .unwrap()
+                .into_value();
+        }
+        let window = HistoryArchiveCatalogWindow::new(ctx.resource, start, Utc::now()).unwrap();
+        // Admit the original name as the only pin. The next lookup sees
+        // the middle name, which differs from both the prefix and live name.
+        let until = Utc::now() + TimeDelta::hours(1);
+        let request = HistoryArchiveCaptureRequest::new(
+            ctx.principal,
+            HistoryArchiveSelection::new(
+                StorageBackupHistorySection::CollectionHistory,
+                ctx.resource,
+                HistoryArchivePoint::Exact {
+                    version: VersionIdentity::generate(),
+                },
+            ),
+            HistoryArchiveCatalogGeneration::default(),
+            until,
+        );
+        for _ in 1..HISTORY_ARCHIVE_MAX_CAPTURES {
+            ctx.with_archive(
+                ctx.storage
+                    .capture_history_archive(request.clone(), &ctx.archive_permit),
+            )
+            .await
+            .unwrap();
+        }
+
+        let policy = Arc::new(MockTreetopBackend::new());
+        let live = allow_name(ctx, &current);
+        let original = allow_name(ctx, ctx.fixture.collection.name());
+        policy.add_rule(live.clone());
+        policy.add_rule(allow_name(ctx, &middle));
+        if all_allowed {
+            policy.add_rule(original);
+        } else {
+            // If the service splits the decision, switch permissions before
+            // it checks the prefix. Neither policy permits both versions.
+            let changed = Arc::downgrade(&policy);
+            policy.set_authorization_hook_after_calls(3, move || async move {
+                let changed = changed.upgrade().unwrap();
+                changed.revoke_all_rules();
+                changed.add_rule(live);
+                changed.add_rule(original);
+            });
+        }
+        let context = AppContext::new(storage_handle(&ctx.context), policy.clone());
+        let result = HistoryArchiveTimeline::capture(
+            &context,
+            &ctx.subject,
+            None,
+            ctx.fixture.collection.id(),
+            window,
+            TimelinePredicate::All,
+            until,
+        )
+        .await;
+        if all_allowed {
+            assert!(matches!(result, Err(ApiError::PayloadTooLarge(_))));
+        } else {
+            assert!(matches!(result, Err(ApiError::Forbidden(_))));
+        }
+        assert_eq!(policy.authorization_batch_sizes(), [1, 3]);
     })
     .await;
 }
@@ -238,7 +329,7 @@ async fn admission_batches_through_the_first_unresolved_hot_boundary(
     .await;
 }
 
-fn operation_count(trace: &TraceCapture, operation: &'static str) -> usize {
+pub(super) fn operation_count(trace: &TraceCapture, operation: &'static str) -> usize {
     let attribute = KeyValue::new("operation", operation);
     trace
         .spans()

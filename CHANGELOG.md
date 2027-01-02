@@ -1566,6 +1566,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- Treetop checks spanning multiple batches now fail closed when the server
+  reports different policy versions. Retry the request after the policy
+  rollout stabilizes. This prevents combining permissions that never applied
+  together, including access to historical collection names.
+
 - Server and administrator help hide secret environment values, including
   database credentials, telemetry headers, TLS passphrases and recovery paths.
 

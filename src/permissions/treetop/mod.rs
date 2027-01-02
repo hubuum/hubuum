@@ -188,6 +188,7 @@ impl TreetopPermissionBackend {
         expected_count: usize,
     ) -> Result<Vec<bool>, ApiError> {
         let mut decisions = Vec::with_capacity(expected_count);
+        let mut policy_version = None;
         loop {
             let chunk = requests
                 .by_ref()
@@ -204,7 +205,15 @@ impl TreetopPermissionBackend {
                 .authorize(&batch)
                 .await
                 .map_err(treetop_to_api_error)?;
+            // The client checks version consistency within each response.
+            // Never combine allows from different policies across chunks.
+            if policy_version.is_some_and(|version| version != response.version) {
+                return Err(ApiError::PermissionBackendUnavailable(
+                    "Treetop policy changed during authorization".into(),
+                ));
+            }
             decisions.extend(extract_decisions(&response, chunk_len)?);
+            policy_version = Some(response.version);
         }
         if decisions.len() != expected_count {
             return Err(ApiError::InternalServerError(format!(
@@ -850,6 +859,76 @@ mod tests {
             "failed": failed
         }))
         .unwrap()
+    }
+
+    #[rstest]
+    #[case::same_policy("generation", json!(1), true)]
+    #[case::new_generation("generation", json!(2), false)]
+    #[case::replaced_engine("hash", json!("replacement"), false)]
+    #[case::reloaded_policy("loaded_at", json!("2025-01-02T00:00:00Z"), false)]
+    #[case::changed_labels("label_set", json!("new-labels"), false)]
+    #[actix_web::test]
+    async fn collection_names_across_batches_require_one_policy_version(
+        #[case] field: &'static str,
+        #[case] value: Value,
+        #[case] allowed: bool,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = HttpServer::new(move || {
+            let value = value.clone();
+            App::new()
+                .route("/readyz", web::get().to(|| async { HttpResponse::Ok().body("ready") }))
+                .route("/api/v1/authorize", web::post().to(move |batch: web::Json<AuthorizeRequest>| {
+                    let mut version = json!({
+                        "hash": "original", "loaded_at": "2025-01-01T00:00:00Z",
+                        "generation": 1, "label_set": null
+                    });
+                    // A valid allow for each half is insufficient when the
+                    // last name was authorized under a different policy.
+                    if batch.len() == 1 {
+                        version[field] = value.clone();
+                    }
+                    async move {
+                        let results = (0..batch.len()).map(|index| json!({
+                            "index": index, "status": "success",
+                            "result": {"decision": "Allow", "policy_id": "allow", "version": version}
+                        })).collect::<Vec<_>>();
+                        HttpResponse::Ok().json(json!({
+                            "results": results, "version": version, "successful": batch.len(), "failed": 0
+                        }))
+                    }
+                }))
+        }).workers(1).listen(listener).unwrap().run();
+        let handle = server.handle();
+        let task = actix_web::rt::spawn(server);
+        let config = AppConfig::parse_from(["hubuum"]);
+        let policy = TreetopPermissionBackend::connect(&url, &config, StorageHandle::memory())
+            .await
+            .unwrap();
+        let requests = (0..=MAX_CEDAR_REQUESTS_PER_BATCH)
+            .map(|index| PermissionRequest {
+                resource: ResourceRef::named_collection(1, Some(format!("n{index:03}"))),
+                permissions: vec![Permissions::ReadCollection],
+            })
+            .collect();
+        let result = policy
+            .authorize_many(&PrincipalRef::new(7, [1]), requests)
+            .await;
+        drop(policy);
+        handle.stop(true).await;
+        task.await.unwrap().unwrap();
+        if allowed {
+            assert_eq!(
+                result.unwrap(),
+                vec![PermissionDecision::Allow; MAX_CEDAR_REQUESTS_PER_BATCH + 1]
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(ApiError::PermissionBackendUnavailable(_))
+            ));
+        }
     }
 
     #[rstest]

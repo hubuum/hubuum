@@ -1096,6 +1096,101 @@ async fn archive_capture_rechecks_the_original_worker_lease() {
     .await;
 }
 
+#[actix_web::test]
+async fn cancelled_archive_worker_cannot_checkpoint_a_prepared_timeline() {
+    use crate::services::archive::{HistoryArchiveTimeline, TimelinePredicate};
+    use hubuum_task_core::{TaskExecutionContext, TaskExecutionLimit, TaskStopReason};
+    use std::num::NonZeroUsize;
+
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let task = reviewed_result_task(ctx, row.identity().version()).await;
+        let claimed = claim_archive_task(ctx, &task).await;
+        let admitted = ctx
+            .storage
+            .admit_task_execution(StorageTaskExecutionAdmission::new(
+                claimed.lease().clone(),
+                TaskExecutionLimit::from_milliseconds(60_000).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let (execution, _stop) = TaskExecutionContext::new(admitted.remaining().unwrap()).unwrap();
+        let scope = StorageExecutionScope::default()
+            .with_application_access(ctx.permit.clone())
+            .with_task_execution(Some(execution.clone()))
+            .with_task_lease(claimed.lease().clone());
+        let window = HistoryArchiveCatalogWindow::new(
+            ctx.resource,
+            row.valid_from(),
+            row.valid_to().unwrap(),
+        )
+        .unwrap();
+        let query = ctx
+            .storage
+            .run_in_scope(
+                scope,
+                HistoryArchiveTimeline::capture(
+                    &ctx.context,
+                    &ctx.subject,
+                    None,
+                    ctx.fixture.collection.id(),
+                    window,
+                    TimelinePredicate::All,
+                    Utc::now() + TimeDelta::hours(1),
+                ),
+            )
+            .await
+            .unwrap();
+        let prepared = query
+            .execute(&ctx.context, &ctx.subject, None)
+            .await
+            .unwrap();
+        let page = prepared
+            .page(&ctx.context, &ctx.subject, None, None, NonZeroUsize::MIN)
+            .await
+            .unwrap();
+        assert_eq!(page.rows(), &[row]);
+        let id = page.request_id();
+
+        // The cancellation is committed before the worker's monitor signals it.
+        let cancelled = ctx
+            .storage
+            .request_task_cancellation(StorageTaskCancellationRequest::new(
+                &task,
+                EventContext::system(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(cancelled.change(), StorageTaskCancellationChange::Requested);
+        execution.check().unwrap();
+        let result = prepared
+            .checkpoint(&ctx.context, &ctx.subject, None)
+            .await
+            .map(|_| ());
+        assert!(
+            matches!(
+                result,
+                Err(ApiError::TaskStopped(TaskStopReason::Cancelled))
+            ),
+            "checkpoint after durable cancellation returned {result:?}"
+        );
+        let saved = ctx
+            .with_archive(ctx.storage.load_history_archive_timeline(
+                id,
+                ctx.principal,
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap();
+        assert!(saved.is_none());
+        ctx.storage
+            .acknowledge_task_stop(claimed.lease().clone())
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
 #[rstest]
 #[case::retained(false)]
 #[case::withdrawn(true)]
