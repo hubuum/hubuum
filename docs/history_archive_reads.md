@@ -4,8 +4,8 @@ The archive query API retrieves a single collection version by UUID or as of a
 timestamp. The standard worker reads the captured primary row or a verified
 [archive segment](performance/history_segment_prototype.md). Production AWS
 retrieval is disabled. The [internal timeline reader](lifecycle_archive_contract.md#internal-collection-timelines)
-is limited to in-process collection windows. Timeline and predicate search
-remain unavailable over HTTP.
+can reopen a prepared window under a new login for the same principal.
+Timeline and predicate search remain unavailable over HTTP.
 
 ## Submit and download a query
 

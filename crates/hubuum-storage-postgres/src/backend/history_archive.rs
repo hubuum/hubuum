@@ -1133,6 +1133,36 @@ impl HistoryArchiveStorage for PostgresStorage {
             .map_err(StorageError::from)
     }
 
+    async fn stage_history_archive_timeline(
+        &self,
+        stage: &HistoryArchiveTimelineStage<'_>,
+    ) -> Result<(), StorageError> {
+        let permit = stage.check().permit();
+        self.require_archive_owner(permit)?;
+        let expected = timeline::Evidence::new(stage.check())?;
+        self.runtime()
+            .with_history_archive_checkpoint_transaction(permit, async |connection| {
+                expected.stage_on(connection, stage).await
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn load_history_archive_timeline(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveTimelineSnapshot>, StorageError> {
+        self.require_archive_owner(permit)?;
+        self.runtime()
+            .with_history_archive_snapshot(permit, async |connection| {
+                timeline::load_on(connection, id, principal, permit).await
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn resume_history_archive_retrieval(
         &self,
         id: Uuid,

@@ -23,6 +23,7 @@ const PRINCIPAL_SETTINGS_OBJECT_CONSTRAINT: &str = "principals_settings_object";
 #[derive(Debug)]
 pub struct PostgresStorageError {
     kind: StorageErrorKind,
+    serialization_failure: bool,
     message: String,
     current_revision: Option<ResourceRevision>,
     task_capacity: Option<TaskCapacityRejection>,
@@ -55,6 +56,7 @@ impl PostgresStorageError {
     ) -> Self {
         Self {
             kind,
+            serialization_failure: false,
             message: message.into(),
             current_revision,
             task_capacity: None,
@@ -63,6 +65,11 @@ impl PostgresStorageError {
             history_population_gap: None,
             history_archive_budget: None,
         }
+    }
+
+    #[must_use]
+    pub(crate) const fn is_serialization_failure(&self) -> bool {
+        self.serialization_failure
     }
 
     #[must_use]
@@ -372,6 +379,13 @@ impl From<DieselError> for PostgresStorageError {
                 );
                 Self::not_found("Entity not found")
             }
+            DieselError::DatabaseError(DatabaseErrorKind::SerializationFailure, _) => {
+                // Keep the exact rollback signal internal to the adapter. No
+                // other backend error is evidence that a write can be retried.
+                let mut failure = Self::database("PostgreSQL query failed");
+                failure.serialization_failure = true;
+                failure
+            }
             DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
                 Self::conflict("Unique constraint not met")
             }
@@ -423,12 +437,17 @@ impl From<DieselError> for PostgresStorageError {
                     message,
                     "Archive shared read budget unavailable"
                         | "Archive path reader is unavailable"
+                        | "Archive timeline reader is unavailable"
                         | "Archive source unavailable"
                         | "Archive retrieval subscription changed"
                 ) {
                     return Self::unavailable(message);
                 }
-                if message == "Archive cumulative read work exhausted" {
+                if matches!(
+                    message,
+                    "Archive cumulative read work exhausted"
+                        | "Archive timeline staging capacity exhausted"
+                ) {
                     return Self::input_too_large(message);
                 }
                 if message == "hubuum_archive_movement_pending" {

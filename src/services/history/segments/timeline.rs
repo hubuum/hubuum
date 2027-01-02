@@ -10,8 +10,9 @@ use hubuum_storage_core::HistoryArchiveDescriptor;
 use std::num::NonZeroUsize;
 
 use super::{
-    ArtifactError, ArtifactResult, ArtifactStore, ByteBudget, ByteLimit, RetainedHistorySegment,
-    SegmentBlockReader, SegmentRecord, SegmentScope, StorageBackupHistorySection,
+    ArtifactError, ArtifactResult, ArtifactStore, BlockCache, ByteBudget, ByteLimit,
+    RetainedHistorySegment, SegmentBlockReader, SegmentRecord, SegmentScope,
+    StorageBackupHistorySection,
 };
 use crate::services::history::archive::HistoryArchiveReaders;
 use chrono::{DateTime, Utc};
@@ -147,6 +148,19 @@ impl HistoryArchiveReaders {
         &self,
         plan: &HistoryArchiveWindowPlan<'_>,
         budget: &mut SegmentTimelineBudget,
+        include: impl FnMut(&SegmentRecord) -> ArtifactResult<bool>,
+    ) -> ArtifactResult<VerifiedCatalogWindow> {
+        self.read_catalog_window_checked(plan, budget, || Ok(()), include)
+            .await
+    }
+
+    /// Join each issued read before checking liveness for the next provider
+    /// call. Check cached frames too, even when no further I/O is needed.
+    pub(in crate::services::history) async fn read_catalog_window_checked(
+        &self,
+        plan: &HistoryArchiveWindowPlan<'_>,
+        budget: &mut SegmentTimelineBudget,
+        check: impl Fn() -> ArtifactResult<()> + Send + Sync,
         mut include: impl FnMut(&SegmentRecord) -> ArtifactResult<bool>,
     ) -> ArtifactResult<VerifiedCatalogWindow> {
         let members = plan.members();
@@ -168,8 +182,14 @@ impl HistoryArchiveReaders {
         let mut rows = Vec::new();
         for (location, members) in locations {
             let store = self.for_reference(location);
-            let segment =
-                RetainedHistorySegment::open(store.as_ref(), location, budget.reads()).await?;
+            let opened = RetainedHistorySegment::open_checked(
+                store.as_ref(),
+                location,
+                &mut budget.reads,
+                &check,
+            )
+            .await?;
+            let segment = &opened.segment;
             let mut positions = Vec::with_capacity(members.len());
             for member in members {
                 segment.require_format_and_scope(member.format_version(), &scope)?;
@@ -188,15 +208,20 @@ impl HistoryArchiveReaders {
                 positions.push((entry, member));
             }
             positions.sort_unstable_by_key(|(entry, _)| entry.offset);
-            let mut blocks = SegmentBlockReader::sequential(
-                store.as_ref(),
-                &segment.manifest,
-                &mut budget.reads,
-            );
+            let mut blocks = SegmentBlockReader {
+                store: opened.store,
+                manifest: &segment.manifest,
+                budget: opened.budget,
+                cached: opened.boundaries,
+                policy: BlockCache::OrderedWindow,
+                check: &check,
+            };
             for (entry, member) in positions {
+                check()?;
                 let bytes = blocks
                     .range(u64::from(entry.offset), entry.length as usize)
                     .await?;
+                check()?;
                 let record = segment.decode_frame(entry, &bytes)?;
                 if !member
                     .matches_frame(&record.archive_frame())

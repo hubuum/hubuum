@@ -21,7 +21,10 @@ use hubuum_storage_core::{HistoryArchiveDestinationReview, HistoryArchiveDispatc
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
 };
-use hubuum_storage_core::{HistoryArchivePathCheck, HistoryArchiveTimelineCheck};
+use hubuum_storage_core::{
+    HistoryArchivePathCheck, HistoryArchiveTimelineCheck, HistoryArchiveTimelineSnapshot,
+    HistoryArchiveTimelineStage,
+};
 use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot};
 use hubuum_storage_core::{HistoryExpiryTaskAdmission, HistoryWarmMigrationSubmission};
 use hubuum_storage_core::{HistoryWarmMigrationAttempt, HistoryWarmMigrationAttemptRequest};
@@ -601,6 +604,40 @@ impl HistoryArchiveStorage for StorageHandle {
             async {
                 dispatch_backend!(self, |backend| backend
                     .validate_history_archive_timeline(check)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn stage_history_archive_timeline(
+        &self,
+        stage: &HistoryArchiveTimelineStage<'_>,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "stage_history_archive_timeline",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .stage_history_archive_timeline(stage)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn load_history_archive_timeline(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveTimelineSnapshot>, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "load_history_archive_timeline",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .load_history_archive_timeline(id, principal, permit)
                     .await)
             },
         )

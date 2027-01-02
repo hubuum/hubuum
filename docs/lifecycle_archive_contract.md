@@ -64,7 +64,7 @@ A hold on stored bytes does not extend public download access.
 
 ## Internal collection timelines
 
-The server can prepare a single collection window in process. HTTP discovery
+The server can save and reopen a private collection window. HTTP discovery
 continues to report timeline and predicate modes as unsupported. The point
 task examples above do not accept a window or a cursor.
 
@@ -105,9 +105,22 @@ predicate. After each policy decision the adapter checks the same principal,
 groups, current collection, applicable grants, catalog and every original
 capture in [one snapshot](storage_boundary/contract.md#collection-timeline-access).
 A staging refusal requires historical permission before the service can
-report a size limit. An in-process cursor names one immutable result and its
-next offset. A fresh principal lookup cannot extend the earliest deadline.
-The service limits it to 48 hours after capture.
+report a size limit. Each continuation is a random token for one boundary
+in that immutable result. A cursor alone grants no access.
+
+The original producer can save the prepared result once. Each source keeps
+its own charge and deadline. A versioned header binds the ordered captures,
+read debits, catalog, selector, coverage, cursor table and selected output.
+Hot rows reuse captured input. Only matching archived rows need new payload
+storage. The header fits 256 KiB and shares a 16 MiB limit with the selected
+rows. If any member fails admission, the whole write rolls back.
+
+A new runtime can reopen the result by request ID after the same principal
+signs in. The service verifies the saved inputs and output, reapplies current
+policy and checks all members before serving a page. It does no new provider
+reads. Expiry or withdrawal of any pin invalidates all continuations.
+The earliest source deadline still applies, at most 48 hours after capture.
+A late save or fresh login cannot start a new retention period.
 
 The current implementation admits at most 1,000 point captures and 10,000
 candidates including dependency references. The canonical catalog, captured
@@ -117,10 +130,14 @@ across all locations. Retained frames and the encoded result array each have
 a 16 MiB ceiling. The existing capture store enforces its own staging limits.
 Database protocol traffic for capture and access checks is measured separately.
 
-Public activation still requires durable task discovery across sign-ins,
-restartable retrieval, durable cursor binding and result expiry, transport
-settlement and an independently verified output envelope.
-Those requirements also apply to revocation, erasure and shared consumers.
+A scan reuses verified boundary blocks within each open segment. It checks
+local cancellation before each physical read and waits for any issued read
+to return. Local cancellation cannot withdraw a committed checkpoint.
+
+Public activation still requires durable task submission and discovery,
+restartable and delayed retrieval, durable cancellation, a guaranteed
+post-ready review period, erasure and transport settlement. Reopening a
+completed private result does not resume an interrupted scan.
 
 ## Consumer review on 31 December 2026
 

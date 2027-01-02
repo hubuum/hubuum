@@ -19,7 +19,10 @@ use hubuum_storage_core::{
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
 };
-use hubuum_storage_core::{HistoryArchivePathCheck, HistoryArchiveTimelineCheck};
+use hubuum_storage_core::{
+    HistoryArchivePathCheck, HistoryArchiveTimelineCheck, HistoryArchiveTimelineSnapshot,
+    HistoryArchiveTimelineStage,
+};
 use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot};
 use hubuum_storage_core::{
     HistoryExpiryTaskAdmission, HistoryExpiryTaskSubmission, HistoryPolicyReference,
@@ -3322,6 +3325,20 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
         &self,
         check: &HistoryArchiveTimelineCheck<'_>,
     ) -> Result<(), StorageError> {
+        fixture_result()
+    }
+    async fn stage_history_archive_timeline(
+        &self,
+        stage: &HistoryArchiveTimelineStage<'_>,
+    ) -> Result<(), StorageError> {
+        fixture_result()
+    }
+    async fn load_history_archive_timeline(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveTimelineSnapshot>, StorageError> {
         fixture_result()
     }
     async fn reserve_history_archive_read(

@@ -559,6 +559,24 @@ deletion authority. Recheck the earliest cutoff with the adapter clock.
 The check returns no payloads, consumes no read allowance and makes no
 claim about coverage. See the [snapshot rules](transactions-and-events.md#history-archive-catalog-and-captured-query-control).
 
+`stage_history_archive_timeline` performs the same check under the original
+execution and saves a private result once. Enroll all ordered pins, including
+omitted rows, or leave every pin and capacity counter unchanged. Charge
+32 bytes per member, the bounded header on member zero and each selected
+archived row to its source capture. Reuse hot input. Apply the per-capture
+and aggregate staging limits before committing. Reclaim each charge with
+its capture. Withdrawing or losing one member invalidates the whole result.
+
+`load_history_archive_timeline` requires the original principal and a live
+reader in the same application, deletion and history epoch. An unknown
+request or another principal yields no snapshot. Check the complete ordinal
+sequence and restore via `HistoryArchiveTimelineFragments::restore` with the
+current catalog. Reject changes to the request, original bindings, input,
+debits, selection or result. Preserve the earliest source expiry. This read
+grants no access to the caller. Before disclosure, apply current policy and
+validate the exact enrolled set via `HistoryArchiveTimelineSources::check`.
+A new reader can neither issue work on the original permit nor replace a pin.
+
 ## Task identity
 
 With a known UUID, compare the authorized task generation and numeric ID in

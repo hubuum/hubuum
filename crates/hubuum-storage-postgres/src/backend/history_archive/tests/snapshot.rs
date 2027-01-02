@@ -113,6 +113,10 @@ impl SnapshotReader {
             .await?;
             Ok::<_, PostgresStorageError>(())
         }).await.unwrap();
+        self.retire().await;
+    }
+
+    pub(super) async fn retire(self) {
         let completed = self
             .owner
             .after_drained(std::future::ready(Ok(())), std::future::ready(Ok(())))

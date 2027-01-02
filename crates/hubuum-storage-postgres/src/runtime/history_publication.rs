@@ -354,6 +354,54 @@ impl PostgresRuntime {
         self.with_transaction_context(operation, context).await
     }
 
+    /// Publish under the same snapshot as the principal, catalog and pin checks.
+    /// Retain the productive transaction's task checkpoint and commit hook.
+    pub(crate) async fn with_history_archive_checkpoint_transaction<F, R, E>(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+        operation: F,
+    ) -> Result<R, PostgresStorageError>
+    where
+        F: for<'connection> AsyncFnOnce(&'connection mut PostgresConnection) -> Result<R, E>
+            + for<'connection> SendAsyncFn<
+                &'connection mut PostgresConnection,
+                Result<R, E>,
+                Fut: Send,
+            > + Send
+            + Copy,
+        R: Send,
+        E: Send,
+        PostgresStorageError: From<E>,
+    {
+        // Every capture changes the same capacity row. A concurrent charge
+        // can invalidate this snapshot even when all its pins are unchanged.
+        // Retry only rolled-back transactions (SQLSTATE 40001). Re-enter the
+        // original owner and repeat every check, without holding a connection
+        // during backoff or repeating provider work.
+        const MAX_RETRIES: u32 = 6;
+        ensure_no_storage_callback()?;
+        let mut retries = 0;
+        loop {
+            permit.validate_scope(&current_execution_scope())?;
+            let mut context = TransactionLocalContext::ambient();
+            context.history_mode = HistoryEntryMode::Archive;
+            context.archive_producer = Some(permit.producer().clone());
+            context.repeatable_read = true;
+            match self.with_transaction_context(operation, context).await {
+                Err(error) if error.is_serialization_failure() => {
+                    if retries == MAX_RETRIES {
+                        return Err(PostgresStorageError::unavailable(
+                            "Archive timeline staging is busy",
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(1 << retries)).await;
+                    retries += 1;
+                }
+                result => return result,
+            }
+        }
+    }
+
     pub(crate) async fn with_history_archive_snapshot<F, R, E>(
         &self,
         permit: &HistoryArchiveExecutionPermit,

@@ -5,10 +5,13 @@ use chrono::DateTime;
 use hubuum_storage_core::artifacts::TaskArtifactCleanup;
 use hubuum_storage_core::artifacts::*;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use tokio::sync::Notify;
 use tokio::time::{Duration, timeout};
+
+#[cfg(feature = "integration-test-support")]
+mod timeline;
 
 fn allowed_policy(ctx: &TestContext) -> Arc<MockTreetopBackend> {
     let policy = Arc::new(MockTreetopBackend::new());
@@ -73,19 +76,29 @@ async fn archive_supervised_read_preserves_candidate_and_query_observations() {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadGate {
+    Manifest,
+    Block,
+}
+
 struct GatedReadStore {
     store: Arc<dyn TaskArtifactStore>,
+    gate: ReadGate,
+    issued_blocks: AtomicUsize,
     receiver: Mutex<Option<Receiver<()>>>,
     started: Arc<Notify>,
     block_read: Notify,
     blocking_joined: AtomicBool,
 }
 impl GatedReadStore {
-    fn new(store: Arc<dyn TaskArtifactStore>) -> (Arc<Self>, SyncSender<()>) {
+    fn new(store: Arc<dyn TaskArtifactStore>, gate: ReadGate) -> (Arc<Self>, SyncSender<()>) {
         let (sender, receiver) = sync_channel(1);
         (
             Arc::new(Self {
                 store,
+                gate,
+                issued_blocks: AtomicUsize::new(0),
                 receiver: Mutex::new(Some(receiver)),
                 started: Arc::new(Notify::new()),
                 block_read: Notify::new(),
@@ -93,6 +106,25 @@ impl GatedReadStore {
             }),
             sender,
         )
+    }
+
+    async fn pause_once(&self, gate: ReadGate) -> ArtifactResult<()> {
+        if self.gate != gate {
+            return Ok(());
+        }
+        let receiver = self.receiver.lock().unwrap().take();
+        if let Some(receiver) = receiver {
+            let started = self.started.clone();
+            tokio::task::spawn_blocking(move || {
+                started.notify_one();
+                // Sender Drop also releases the worker on a failing assertion.
+                let _ = receiver.recv();
+            })
+            .await
+            .map_err(|_| ArtifactError::Backend("Read fixture worker failed".into()))?;
+            self.blocking_joined.store(true, Ordering::SeqCst);
+        }
+        Ok(())
     }
 }
 #[async_trait]
@@ -118,21 +150,12 @@ impl ArtifactStore for GatedReadStore {
         self.store.manifest(id).await
     }
     async fn published_manifest(&self, value: &ArtifactReference) -> ArtifactResult<Vec<u8>> {
-        let receiver = self.receiver.lock().unwrap().take();
-        if let Some(receiver) = receiver {
-            let started = self.started.clone();
-            tokio::task::spawn_blocking(move || {
-                started.notify_one();
-                // Sender Drop also releases the worker on a failing assertion.
-                let _ = receiver.recv();
-            })
-            .await
-            .map_err(|_| ArtifactError::Backend("Read fixture worker failed".into()))?;
-            self.blocking_joined.store(true, Ordering::SeqCst);
-        }
+        self.pause_once(ReadGate::Manifest).await?;
         self.store.published_manifest(value).await
     }
     async fn block(&self, id: &ArtifactIdentity, ordinal: u32) -> ArtifactResult<Option<Vec<u8>>> {
+        self.issued_blocks.fetch_add(1, Ordering::SeqCst);
+        self.pause_once(ReadGate::Block).await?;
         let value = self.store.block(id, ordinal).await?;
         self.block_read.notify_one();
         Ok(value)
@@ -171,7 +194,7 @@ async fn archive_supervised_read_keeps_issued_work_after_caller_drop() {
         TestContext::run(backend,async |ctx| {
             let row=ctx.closed().await;
             ctx.publish(ctx.descriptor(&row,false,vec![]).await).await;
-            let (store,release)=GatedReadStore::new(ctx.storage.artifact_store());
+            let (store,release)=GatedReadStore::new(ctx.storage.artifact_store(),ReadGate::Manifest);
             let storage=storage_handle(&ctx.context).with_artifact_test_store(store.clone());
             let context=AppContext::new(storage,allowed_policy(ctx));
             let admitted=HistoryArchiveQuery::capture(&context,&ctx.subject,None,HistoryArchiveRequest::collection(ctx.fixture.collection.id(),HistoryArchivePoint::Exact{version:row.identity().version()},Utc::now()+TimeDelta::hours(1))).await.unwrap();

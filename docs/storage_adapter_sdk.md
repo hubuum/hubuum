@@ -8,11 +8,21 @@ Status: accepted; current experimental release train is `0.20`.
 Implement the async method `HistoryArchiveStorage::validate_history_archive_timeline`
 taking `&HistoryArchiveTimelineCheck<'_>` and returning `Result<(), StorageError>`.
 The application dispatcher, PostgreSQL and memory adapters and downstream
-compile fixture require the new method. External adapters must implement
+compile fixture require all three timeline methods. External adapters must implement
 the [single snapshot contract](storage_boundary/contract.md#collection-timeline-access)
 before upgrading. Point-by-point reloads can miss concurrent revocation.
 The check borrows the original inputs and permit for the duration of the
 call. Finish with `validate_time` using a fresh adapter clock.
+
+Add `stage_history_archive_timeline` taking a borrowed
+`HistoryArchiveTimelineStage` and `load_history_archive_timeline` taking
+the request UUID, principal identity and a borrowed live execution permit.
+Stage once under the original producer and return a validated optional
+`HistoryArchiveTimelineSnapshot` on load. Persist each member and charge
+with its source. Restore in ordinal order with
+`HistoryArchiveTimelineFragments::restore`. For a check with a checkpoint
+ID, validate membership against that exact saved result. Direct checks
+still require the original execution. No existing point task is converted.
 
 Stop old processes and apply the [Project 3 migration](deployment.md#project-3-workload-lifecycle)
 and matching runtime grants from a supported baseline. Recreate disposable

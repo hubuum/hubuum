@@ -566,6 +566,124 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum CheckpointChange {
+        None,
+        Expired,
+        Reorder,
+        Truncate,
+        ChangedCharge,
+        WrongActor,
+        WrongRequest,
+        OtherCatalog,
+        ChangedHeader,
+        MissingRow,
+        ChangedRow,
+    }
+
+    #[rstest::rstest]
+    #[case::next_day(CheckpointChange::None)]
+    #[case::at_earliest_deadline(CheckpointChange::Expired)]
+    #[case::transposed_pins(CheckpointChange::Reorder)]
+    #[case::missing_last_pin(CheckpointChange::Truncate)]
+    #[case::later_debit(CheckpointChange::ChangedCharge)]
+    #[case::wrong_actor(CheckpointChange::WrongActor)]
+    #[case::wrong_request(CheckpointChange::WrongRequest)]
+    #[case::changed_catalog(CheckpointChange::OtherCatalog)]
+    #[case::altered_header(CheckpointChange::ChangedHeader)]
+    #[case::omitted_archived_row(CheckpointChange::MissingRow)]
+    #[case::altered_archived_row(CheckpointChange::ChangedRow)]
+    fn timeline_checkpoint_binds_ordered_sources_and_output(#[case] change: CheckpointChange) {
+        use crate::{
+            HistoryArchiveCatalog, HistoryArchiveTimelineCheck, HistoryArchiveTimelineFragments,
+            HistoryArchiveTimelineStage, StorageAuthorizationPrincipal,
+        };
+        use chrono::{DateTime, Duration};
+        use hubuum_domain::{PrincipalId, PrincipalIdentity};
+
+        let (_registry, owner) = fixture();
+        let permit = owner.permit();
+        let (row, mut catalog, mut request) = super::super::tests::retained_fixture();
+        let captured = DateTime::from_timestamp(50, 0).unwrap();
+        let until = captured + Duration::hours(47);
+        let mut capture = |deadline| {
+            request.available_until = Some(deadline);
+            let mut pin = HistoryArchiveCapture::capture_for_execution(
+                request.clone().for_retained_read(),
+                &catalog,
+                permit,
+                HistoryArchiveInput::Available(row.clone()),
+                captured,
+                None,
+            )
+            .unwrap();
+            pin.reserve(pin.read_attempt_bytes() as u64, captured)
+                .unwrap();
+            pin
+        };
+        let mut pins = vec![capture(captured + Duration::hours(48)), capture(until)];
+        let mut principal = pins[0].principal();
+        let mut id = Uuid::new_v4();
+        let check = HistoryArchiveTimelineCheck::new(
+            pins.iter().collect(),
+            &catalog,
+            StorageAuthorizationPrincipal::new(PrincipalId::new(1).unwrap(), []),
+            None,
+            row.collection().id(),
+            row.collection().name().to_string(),
+            permit,
+        )
+        .unwrap();
+        let stage =
+            HistoryArchiveTimelineStage::new(check, id, b"saved".to_vec(), vec![None, Some(&row)])
+                .unwrap();
+        let mut header = stage.header().to_vec();
+        let mut rows = stage.rows().to_vec();
+        let mut now = captured + Duration::hours(25);
+        match change {
+            CheckpointChange::None => {}
+            CheckpointChange::Expired => now = until,
+            CheckpointChange::Reorder => pins.swap(0, 1),
+            CheckpointChange::Truncate => {
+                pins.pop();
+                rows.pop();
+            }
+            CheckpointChange::ChangedCharge => pins[1].reserve(1, now).unwrap(),
+            CheckpointChange::WrongActor => principal = PrincipalIdentity::generate(),
+            CheckpointChange::WrongRequest => id = Uuid::new_v4(),
+            CheckpointChange::OtherCatalog => {
+                catalog = HistoryArchiveCatalog::empty(catalog.resource())
+            }
+            CheckpointChange::ChangedHeader => {
+                let index = header
+                    .windows(5)
+                    .position(|chunk| chunk == b"saved")
+                    .unwrap();
+                header[index] = b'p';
+            }
+            CheckpointChange::MissingRow => rows[1] = None,
+            CheckpointChange::ChangedRow => {
+                let bytes = rows[1].as_mut().unwrap();
+                let index = bytes
+                    .windows(5)
+                    .position(|chunk| chunk == b"xxxxx")
+                    .unwrap();
+                bytes[index] = b'y';
+            }
+        }
+        let result = HistoryArchiveTimelineFragments::new(header, rows)
+            .unwrap()
+            .restore(id, principal, catalog, pins, permit, now);
+        if matches!(change, CheckpointChange::None) {
+            let (sources, metadata, output) = result.unwrap().into_parts();
+            assert_eq!(sources.available_until(), until);
+            assert_eq!(metadata, b"saved");
+            assert_eq!(output, [row]);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+
     #[rstest::rstest]
     #[case::same_request(false)]
     #[case::foreign_request(true)]

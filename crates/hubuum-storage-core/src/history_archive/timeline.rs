@@ -1,7 +1,12 @@
 //! Final authorization evidence for a collection timeline. The caller still
 //! owns the immutable inputs and proves coverage separately.
+mod checkpoint;
 use super::*;
 use crate::{StorageAuthorizationGroupMembershipQuery, StorageAuthorizationPrincipal};
+pub use checkpoint::{
+    HistoryArchiveTimelineFragments, HistoryArchiveTimelineSnapshot, HistoryArchiveTimelineSources,
+    HistoryArchiveTimelineStage,
+};
 
 /// One bounded set of independent captures under one original reader. Borrow
 /// the catalog and rows so a page check never duplicates a window of payloads.
@@ -14,6 +19,7 @@ pub struct HistoryArchiveTimelineCheck<'a> {
     current_name: String,
     permit: &'a HistoryArchiveExecutionPermit,
     until: DateTime<Utc>,
+    checkpoint: Option<Uuid>,
 }
 
 impl<'a> HistoryArchiveTimelineCheck<'a> {
@@ -75,7 +81,13 @@ impl<'a> HistoryArchiveTimelineCheck<'a> {
             current_name,
             permit,
             until,
+            checkpoint: None,
         })
+    }
+
+    /// A resumed reader must still prove every member's registered ordinal.
+    pub const fn checkpoint(&self) -> Option<Uuid> {
+        self.checkpoint
     }
 
     pub fn pins(&self) -> &[&HistoryArchiveCapture] {

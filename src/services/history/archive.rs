@@ -10,7 +10,7 @@ pub use path::{HistoryArchiveDependencies, HistoryArchivePath};
 pub use submission::{ArchiveTaskReference, ArchiveTaskSubmission};
 pub use timeline::{
     HistoryArchiveTimeline, PreparedTimeline, TimelineCancellation, TimelineCursor,
-    TimelineOmission, TimelinePage, TimelinePredicate,
+    TimelineOmission, TimelinePage, TimelinePredicate, TimelineReceipt,
 };
 pub(crate) use worker::{execute_task, poll_provider};
 

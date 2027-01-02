@@ -618,6 +618,21 @@ Observe the clock after checking all sources. A committed change after the
 snapshot becomes visible on the next check. Keep authorization callbacks,
 provider reads and response handling outside the snapshot.
 
+`HistoryArchiveStorage::stage_history_archive_timeline` validates the direct pins and attaches
+the private header and fragments in a single write transaction. PostgreSQL
+uses repeatable read, locks capture capacity before the ordered member rows,
+and checks subscription state against the retrieval counter. A conflict or
+refusal rolls back every charge. Retry a serialization failure at most six
+times. Each retry opens a fresh snapshot and repeats authorization and pin
+checks under the same permit. Memory checks all limits before changing
+the inventory under one write guard. These writes emit no resource events.
+
+`HistoryArchiveStorage::load_history_archive_timeline` reads the whole set and catalog under one
+consistent snapshot. A fresh reader must match the original authority epoch.
+Only a restored checkpoint can validate under a different runtime. Loading
+never renews a deadline or reserves another provider attempt. A page repeats
+the joint authorization check even after a successful load.
+
 `HistoryArchiveStorage::reserve_history_archive_read` reserves cumulative work
 against the principal-owned capture before external segment reads. These are
 control/workflow mutations, without ordinary resource events or source deletion.

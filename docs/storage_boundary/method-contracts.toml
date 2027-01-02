@@ -59,6 +59,12 @@
 # identity, catalog and every independent capture in a single snapshot.
 # Compare the complete pins including reservations. Reject a missing,
 # expired, withdrawn or enrolled source. No new charge or source transfer.
+# Workflow mutation HistoryArchiveStorage::stage_history_archive_timeline
+# atomically enrolls the validated ordered set under the original producer.
+# Include per-member charges in existing capture inventory and reclamation.
+# Point read HistoryArchiveStorage::load_history_archive_timeline restores
+# only that principal's complete, unexpired result. A fresh execution can
+# validate the exact enrolled set without acquiring the original permits.
 # See contract.md and transactions-and-events.md for lifetime and fencing.
 
 [query_profiles.group]

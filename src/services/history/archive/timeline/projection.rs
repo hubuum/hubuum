@@ -53,8 +53,8 @@ impl Projection {
         frames: Vec<SegmentRecord>,
     ) -> Result<(), ApiError> {
         let mut frames = frames.into_iter();
-        for pin in &query.pins {
-            query.check_live()?;
+        for pin in &query.captures.pins {
+            query.access.check_live()?;
             let row = if pin.capture.archive().is_some() {
                 let frame = frames.next().ok_or_else(stale)?;
                 let (interval, dependencies, payload) = frame.into_parts();
@@ -73,9 +73,7 @@ impl Projection {
             } else {
                 Cow::Borrowed(pin.capture.hot().ok_or_else(stale)?)
             };
-            if let TimelinePredicate::NameEquals(name) = &query.predicate
-                && row.collection().name() != name
-            {
+            if !query.access.predicate.matches(row.collection().name()) {
                 continue;
             }
             let bytes = history_archive_encoded_size(row.as_ref(), HISTORY_ARCHIVE_ROW_BYTES)?;
@@ -84,7 +82,7 @@ impl Projection {
                 .consume(bytes + usize::from(!self.rows.is_empty()))
                 .is_err()
             {
-                self.omit(query.window.interval(), Coverage::BudgetLimited);
+                self.omit(query.access.window.interval(), Coverage::BudgetLimited);
                 return Ok(());
             }
             self.rows.push(row.into_owned());

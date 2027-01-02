@@ -30,6 +30,7 @@ use hubuum_storage_core::{
     HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalRequest, HistoryArchiveTaskOutcome,
 };
+use hubuum_storage_core::{HistoryArchiveTimelineSnapshot, HistoryArchiveTimelineStage};
 use hubuum_storage_core::{
     HistoryExpiryTaskAdmission, HistoryWarmMigrationSubmission, HistoryWarmMigrationTask,
 };
@@ -37,6 +38,7 @@ use serde_json::json;
 use std::num::NonZeroU64;
 mod migration;
 mod retrieval;
+mod timeline;
 use hubuum_storage_core::{
     ArchiveDestinationReference, HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview,
     HistoryArchiveDestinationReview,
@@ -84,6 +86,7 @@ pub(super) struct MemoryHistoryArchive {
     task_handoffs: BTreeMap<TaskIdentity, BTreeSet<Uuid>>,
     latest_handoff: BTreeMap<(ResourceIdentity, VersionIdentity), (i64, Uuid)>,
     captures: BTreeMap<Uuid, HistoryArchiveCapture>,
+    timeline_members: BTreeMap<Uuid, timeline::Member>,
     preparing_tasks: BTreeSet<Uuid>,
     historical: BTreeMap<(ResourceIdentity, VersionIdentity), BTreeSet<ArtifactReference>>,
     staging_bytes: usize,
@@ -402,6 +405,7 @@ impl MemoryHistoryArchive {
         let count = expired.len();
         for id in expired {
             if let Some(old) = self.captures.remove(&id) {
+                self.timeline_members.remove(&id);
                 self.retrievals.reclaim(id);
                 self.preparing_tasks.remove(&id);
                 if let Some(descriptor) = old.archive() {
@@ -1881,43 +1885,24 @@ impl HistoryArchiveStorage for MemoryStorage {
         check: &HistoryArchiveTimelineCheck<'_>,
     ) -> Result<(), StorageError> {
         let state = self.state.read_history_archive(check.permit()).await?;
-        entry(&state, check.permit())?;
-        state.check_archive_access(
-            check.principal(),
-            check.actor(),
-            check.local_admin(),
-            [(check.collection(), check.resource(), check.current_name())],
-        )?;
-        let archive = &state.history_archive;
-        let missing = || StorageError::not_found("History request unavailable");
-        let changed = || StorageError::conflict("Archive timeline changed. Request a new window");
-        if expiry_pending(&state, check.resource()) {
-            return Err(missing());
-        }
-        let now = Utc::now();
-        for &pin in check.pins() {
-            let current = archive
-                .captures
-                .get(&pin.id())
-                .filter(|capture| {
-                    capture.principal() == check.actor()
-                        && capture.coverage(now) != HistoryArchiveCoverageState::Expired
-                        && archive.retrievals.is_direct(capture.id())
-                })
-                .ok_or_else(missing)?;
-            if current != pin {
-                return Err(changed());
-            }
-        }
-        let empty = HistoryArchiveCatalog::empty(check.resource());
-        if archive
-            .protected_catalog(check.resource())
-            .unwrap_or(&empty)
-            != check.catalog()
-        {
-            return Err(changed());
-        }
-        check.validate_time(Utc::now())
+        timeline::validate(&state, check)
+    }
+
+    async fn stage_history_archive_timeline(
+        &self,
+        stage: &HistoryArchiveTimelineStage<'_>,
+    ) -> Result<(), StorageError> {
+        timeline::stage(self, stage).await
+    }
+
+    async fn load_history_archive_timeline(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveTimelineSnapshot>, StorageError> {
+        let state = self.state.read_history_archive(permit).await?;
+        timeline::load(&state, id, principal, permit)
     }
 
     async fn resume_history_archive_retrieval(

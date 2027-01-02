@@ -19,7 +19,10 @@ semantic coverage inventory, and contract documentation must change together.
 SDK 0.20 requires `HistoryArchiveStorage::validate_history_archive_timeline`
 for one [collection timeline decision](../storage_boundary/contract.md#collection-timeline-access).
 `HistoryArchiveTimelineCheck` borrows a bounded set of independent captures
-and their shared catalog and original permit. See the
+and their shared catalog and permit. Implement
+`stage_history_archive_timeline` and `load_history_archive_timeline` for
+single-assignment checkpoints. Only a validated, restored set of sources can
+create a check under a new runtime. See the
 [adapter upgrade](../storage_adapter_sdk.md#upgrading-from-019-to-020).
 
 SDK 0.20 adds `HistoryArchiveReadGroup` to select shared accounting for

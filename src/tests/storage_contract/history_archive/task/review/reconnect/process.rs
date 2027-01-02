@@ -1,6 +1,7 @@
 //! Start each runtime against the same isolated PostgreSQL and optional simulated provider.
 //! The only provider state carried between processes is the set of dispatched blocks.
 mod resources;
+mod timeline;
 
 use super::*;
 use crate::permissions::LocalPermissionBackend;
@@ -26,6 +27,7 @@ pub(super) enum RuntimePhase {
     PrepareWarm(TaskId),
     FailWaiting(TaskId),
     Read,
+    ReadTimeline,
     MeasureWorker,
     MeasureDownloads,
 }
@@ -166,6 +168,7 @@ async fn archive_runtime() {
     if !matches!(
         phase,
         RuntimePhase::Read
+            | RuntimePhase::ReadTimeline
             | RuntimePhase::PrepareWarm(_)
             | RuntimePhase::MeasureWorker
             | RuntimePhase::MeasureDownloads
@@ -196,6 +199,10 @@ async fn archive_runtime() {
     let work = match phase {
         RuntimePhase::Submit | RuntimePhase::Read | RuntimePhase::MeasureDownloads => {
             serve(context.clone(), &root).await;
+            None
+        }
+        RuntimePhase::ReadTimeline => {
+            timeline::resume(&context, &root).await;
             None
         }
         RuntimePhase::MeasureWorker => {

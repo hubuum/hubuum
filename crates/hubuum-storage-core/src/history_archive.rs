@@ -2003,6 +2003,20 @@ pub trait HistoryArchiveStorage: Send + Sync {
         &self,
         check: &HistoryArchiveTimelineCheck<'_>,
     ) -> Result<(), StorageError>;
+    /// Enroll the entire prepared projection exactly once under its original
+    /// reader. Reclaim each charged fragment with its corresponding source.
+    async fn stage_history_archive_timeline(
+        &self,
+        stage: &HistoryArchiveTimelineStage<'_>,
+    ) -> Result<(), StorageError>;
+    /// Recover private inputs for an original principal under a new reader.
+    /// No disclosure is authorized until the caller rechecks every name and pin.
+    async fn load_history_archive_timeline(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveTimelineSnapshot>, StorageError>;
     async fn reserve_history_archive_read(
         &self,
         id: Uuid,
@@ -2025,7 +2039,10 @@ pub use execution::{
     HistoryArchiveExecutionOwner, HistoryArchiveExecutionPermit, HistoryArchiveExecutionSettlement,
 };
 pub use path::{HistoryArchivePathCheck, HistoryArchivePathPin};
-pub use timeline::HistoryArchiveTimelineCheck;
+pub use timeline::{
+    HistoryArchiveTimelineCheck, HistoryArchiveTimelineFragments, HistoryArchiveTimelineSnapshot,
+    HistoryArchiveTimelineSources, HistoryArchiveTimelineStage,
+};
 
 mod publication;
 pub use publication::{

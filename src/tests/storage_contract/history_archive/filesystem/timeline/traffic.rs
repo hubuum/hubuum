@@ -5,8 +5,12 @@ use super::super::super::{
 };
 use super::*;
 use crate::models::search::parse_query_parameter;
-use crate::services::archive::{HistoryArchiveTimeline, TimelinePredicate};
+use crate::permissions::{AppContext, LocalPermissionBackend};
+use crate::services::archive::{
+    HistoryArchiveTimeline, PreparedTimeline, TimelineCursor, TimelinePredicate,
+};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 use std::time::Instant;
 
 const DESCRIPTION_BYTES: usize = 8 * 1024;
@@ -226,6 +230,92 @@ async fn measure(ctx: &mut TestContext, size: usize, traffic: &WireTraffic) {
                 "page_us": (finished - executed).as_micros(), "total_us": (finished - start).as_micros(),
             })
         );
+        if std::env::var_os("TIMELINE_TRAFFIC_CHECKPOINT").is_some() {
+            measure_checkpoint(ctx, traffic, prepared, expected, label, size).await;
+        }
     }
     assert_eq!(reads[0], reads[1]);
+}
+
+// Keep this separate from the capture-to-first-page comparison. A new
+// runtime knows only the request ID, serialized cursor and reader identity.
+async fn measure_checkpoint(
+    ctx: &TestContext,
+    traffic: &WireTraffic,
+    prepared: PreparedTimeline,
+    expected: &[HistoryArchiveRow],
+    label: &str,
+    size: usize,
+) {
+    let limit = NonZeroUsize::new(size / 2).unwrap();
+    let first = prepared
+        .page(&ctx.context, &ctx.subject, None, None, limit)
+        .await
+        .unwrap();
+    let offset = limit.get().min(expected.len());
+    assert_eq!(first.rows(), &expected[..offset]);
+    let id = first.request_id();
+    let deadline = first.available_until();
+    let cursor = serde_json::to_vec(&first.next_cursor()).unwrap();
+
+    let initial = traffic.observed();
+    let start = Instant::now();
+    let receipt = prepared
+        .checkpoint(&ctx.context, &ctx.subject, None)
+        .await
+        .unwrap();
+    let save_us = start.elapsed().as_micros();
+    let saved = traffic.observed();
+    assert_eq!(receipt.request_id(), id);
+    assert_eq!(receipt.available_until(), deadline);
+
+    let runtime = ctx.storage.register_runtime().await.unwrap();
+    let storage = ctx.storage.clone().with_runtime_owner(runtime.owner());
+    let fresh = AppContext::new(
+        storage.clone(),
+        Arc::new(LocalPermissionBackend::new(storage, "admin".into())),
+    );
+    let subject = ctx
+        .storage
+        .get_authentication_identity(ctx.user.principal_id)
+        .await
+        .unwrap()
+        .into_parts()
+        .0;
+    let cursor: Option<TimelineCursor> = serde_json::from_slice(&cursor).unwrap();
+    assert_eq!(cursor.is_some(), offset < expected.len());
+
+    let before = traffic.observed();
+    let start = Instant::now();
+    let restored = PreparedTimeline::reopen(&fresh, &subject, None, id)
+        .await
+        .unwrap();
+    let loaded = Instant::now();
+    let after_load = traffic.observed();
+    let page = restored
+        .page(&fresh, &subject, None, cursor.as_ref(), limit)
+        .await
+        .unwrap();
+    let finished = Instant::now();
+    let end = traffic.observed();
+    assert_eq!(page.rows(), &expected[offset..]);
+    assert_eq!(page.coverage(), HistoryArchiveCoverageState::Complete);
+    assert_eq!(page.examined(), size);
+    assert!(page.next_cursor().is_none());
+    assert_eq!(page.available_until(), deadline);
+    assert_eq!(page.request_id(), id);
+    println!(
+        "TIMELINE_CHECKPOINT {}",
+        json!({
+            "predicate": label, "members": size, "returned": page.rows().len(),
+            "staged_bytes": receipt.staged_bytes(), "save_us": save_us,
+            "save_request_bytes": saved[0] - initial[0], "save_reply_bytes": saved[1] - initial[1],
+            "load_request_bytes": after_load[0] - before[0], "load_reply_bytes": after_load[1] - before[1],
+            "page_request_bytes": end[0] - after_load[0], "page_reply_bytes": end[1] - after_load[1],
+            "load_us": (loaded - start).as_micros(), "page_us": (finished - loaded).as_micros(),
+            "resume_us": (finished - start).as_micros(),
+        })
+    );
+    restored.finish_in_process().await.unwrap();
+    ctx.storage.unregister_runtime(runtime).await.unwrap();
 }

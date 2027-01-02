@@ -1,3 +1,4 @@
+mod checkpoint;
 mod snapshot;
 
 use super::super::super::read_traffic::{authorize_reader, local_grant};

@@ -1,5 +1,8 @@
-//! One read-only snapshot for all direct timeline pins and live grants.
+//! One snapshot for registration and each later access to an ordered timeline.
 use super::*;
+use crate::operations::database_now;
+use diesel::sql_types::Array;
+use hubuum_storage_core::HistoryArchiveTimelineFragments;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 
@@ -59,8 +62,8 @@ impl<'a> Evidence<'a> {
         })
     }
 
-    pub(super) async fn validate_on(
-        self,
+    async fn validate_scope_on(
+        &self,
         connection: &mut PostgresConnection,
     ) -> Result<(), PostgresStorageError> {
         let check = self.check;
@@ -82,11 +85,18 @@ impl<'a> Evidence<'a> {
             check.permit().application(),
         )
         .await?;
-        self.validate_pins_on(connection).await?;
         if &catalog != check.catalog() {
             return Err(changed());
         }
         Ok(())
+    }
+
+    pub(super) async fn validate_on(
+        self,
+        connection: &mut PostgresConnection,
+    ) -> Result<(), PostgresStorageError> {
+        self.validate_scope_on(connection).await?;
+        self.validate_pins_on(connection).await
     }
 
     pub(super) async fn validate_pins_on(
@@ -96,7 +106,7 @@ impl<'a> Evidence<'a> {
         let decision = archive_execution!(
             sql_query(
                 "SELECT * FROM public.hubuum_history_archive_validate_timeline(
-                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12,$13,$14,$15)"
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12,$13,$14,$15,$16)"
             ),
             self.check.permit()
         )
@@ -104,14 +114,116 @@ impl<'a> Evidence<'a> {
         .bind::<SqlUuid, _>(Uuid::from_bytes(*self.check.actor().as_bytes()))
         .bind::<Jsonb, _>(&self.shared)
         .bind::<Jsonb, _>(&self.pins)
+        .bind::<Nullable<SqlUuid>, _>(self.check.checkpoint())
         .get_result::<Decision>(connection)
         .await
-        .optional()?
-        .ok_or_else(|| PostgresStorageError::not_found("History request unavailable"))?;
+        .optional()?;
+        self.enforce(decision)
+    }
+
+    pub(super) async fn stage_on(
+        &self,
+        connection: &mut PostgresConnection,
+        stage: &HistoryArchiveTimelineStage<'_>,
+    ) -> Result<(), PostgresStorageError> {
+        self.validate_scope_on(connection).await?;
+        self.stage_pins_on(connection, stage).await?;
+        require_archive_task_lease(
+            connection,
+            self.check.permit().execution_scope().task_lease(),
+        )
+        .await?;
+        self.check
+            .validate_time(database_now(connection).await?.and_utc())?;
+        Ok(())
+    }
+
+    pub(super) async fn stage_pins_on(
+        &self,
+        connection: &mut PostgresConnection,
+        stage: &HistoryArchiveTimelineStage<'_>,
+    ) -> Result<(), PostgresStorageError> {
+        let decision = archive_execution!(
+            sql_query(
+                "SELECT * FROM public.hubuum_history_archive_stage_timeline(
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),
+                    $12,$13,$14,$15,$16,$17,$18)"
+            ),
+            self.check.permit()
+        )
+        .bind::<SqlUuid, _>(Uuid::from_bytes(*self.check.resource().as_bytes()))
+        .bind::<SqlUuid, _>(Uuid::from_bytes(*self.check.actor().as_bytes()))
+        .bind::<Jsonb, _>(&self.shared)
+        .bind::<Jsonb, _>(&self.pins)
+        .bind::<SqlUuid, _>(stage.id())
+        .bind::<Binary, _>(stage.header())
+        .bind::<Array<Nullable<Binary>>, _>(stage.rows())
+        .get_result::<Decision>(connection)
+        .await
+        .optional()?;
+        self.enforce(decision)
+    }
+
+    fn enforce(&self, decision: Option<Decision>) -> Result<(), PostgresStorageError> {
+        let decision = decision
+            .ok_or_else(|| PostgresStorageError::not_found("History request unavailable"))?;
         self.check.validate_time(decision.observed_at)?;
         if !decision.unchanged {
             return Err(changed());
         }
         Ok(())
     }
+}
+
+#[derive(QueryableByName)]
+struct StoredMember {
+    #[diesel(sql_type = Text)]
+    material: String,
+    #[diesel(sql_type = Nullable<Binary>)]
+    header: Option<Vec<u8>>,
+    #[diesel(sql_type = Nullable<Binary>)]
+    body: Option<Vec<u8>>,
+}
+
+/// Load only an enrolled checkpoint. The original producer and runtime are
+/// part of the captured evidence and must never be replaced by this reader.
+pub(super) async fn load_on(
+    connection: &mut PostgresConnection,
+    id: Uuid,
+    principal: PrincipalIdentity,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<Option<HistoryArchiveTimelineSnapshot>, PostgresStorageError> {
+    let mut members = archive_execution!(
+        sql_query(
+            "SELECT material, header, body FROM public.hubuum_history_archive_load_timeline(
+                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12,$13)
+             ORDER BY ordinal"
+        ),
+        permit
+    )
+    .bind::<SqlUuid, _>(id)
+    .bind::<SqlUuid, _>(Uuid::from_bytes(*principal.as_bytes()))
+    .load::<StoredMember>(connection)
+    .await?;
+    let Some(first) = members.first_mut() else {
+        return Ok(None);
+    };
+    let header = first.header.take().ok_or_else(changed)?;
+    let mut pins = Vec::with_capacity(members.len());
+    let mut rows = Vec::with_capacity(members.len());
+    for member in members {
+        pins.push(decode::<HistoryArchiveCapture>(&member.material)?);
+        rows.push(member.body);
+    }
+    let catalog = catalog::load(
+        connection,
+        pins[0].selection().resource(),
+        false,
+        permit.application(),
+    )
+    .await?;
+    let now = database_now(connection).await?.and_utc();
+    let snapshot = HistoryArchiveTimelineFragments::new(header, rows)?
+        .restore(id, principal, catalog, pins, permit, now)?;
+    Ok(Some(snapshot))
 }
