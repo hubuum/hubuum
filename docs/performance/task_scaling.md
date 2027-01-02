@@ -7,6 +7,8 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Scheduler plans after refill](task_scheduler_refill.md) follows plans
+  cached on a nearly empty queue through the next wave of submissions.
 - [Capacity at the start of a claim](task_claim_capacity.md) separates
   the first capacity call from the scheduler's later counter. It compares
   shorter claim transactions at one to eight Hubuum worker processes.

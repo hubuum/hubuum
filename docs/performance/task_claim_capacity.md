@@ -133,10 +133,10 @@ and 9.4% on the control at four workers. This counts concurrent waiters
 separately. These observations cannot identify the query plan. Pair D
 also shows that refill can slow down without a large selection.
 
-**Next measurement.** Capture entries per task index and the plans for
-the oldest-task lookup and the per-principal search during a slow wave.
-Compare those plans with the [queue selection tests](task_queue_selection.md)
-before changing the scheduler or adding indexes.
+The [follow-up](task_scheduler_refill.md) captures plans for the oldest
+task lookup, the per-principal search and the nested visibility check.
+It extends the [queue selection tests](task_queue_selection.md) by
+warming the scheduler on a nearly empty queue before refill.
 
 ## Preloaded queue
 

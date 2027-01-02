@@ -1,5 +1,8 @@
 # Selecting tasks during refill
 
+The [cached plan comparison](task_scheduler_refill.md) tests a further
+case where a worker keeps the same plan as the queue grows.
+
 For [issue #785](https://github.com/hubuum/hubuum/issues/785), we measured
 the work that PostgreSQL does to select the next eligible task while clients
 refill a queue. The control is the combined worker and capacity build from

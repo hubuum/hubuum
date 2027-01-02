@@ -422,33 +422,34 @@ across the deployment. A single slot is shared. Check `scheduling` in
 mode](task_scheduling.md#worker-availability-and-reservations).
 
 For small imports, start with **four processes at two slots each**.
-The [claim capacity comparison](performance/task_claim_capacity.md)
-used four PostgreSQL 18.7 CPUs throughout. The preloaded queue held
+The [scheduler comparison](performance/task_scheduler_refill.md)
+used four PostgreSQL 18.7 CPUs throughout. Each preloaded queue held
 5,000 dry-run imports of one collection each. During live refill,
-32 clients submitted replacements as old receipts expired. Each
-entry averages two runs, or four for live refill with four processes.
+32 clients submitted replacements as old receipts expired. Each entry
+averages two runs, or four for preloaded queues at four and eight
+processes.
 
 | Hubuum processes | Ordinary slots | Backlog tasks/s | Whole drain tasks/s | Backlog completion p95, ms | Live refill tasks/s |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1 | 48.44 | 48.19 | 3.19 | 32.69 |
-| 2 | 3 | 110.69 | 110.23 | 5.35 | 60.03 |
-| 4 | 7 | 181.24 | 176.90 | 8.93 | 61.72 |
-| 8 | 15 | 187.96 | 178.28 | 51.07 | 54.05 |
+| 1 | 1 | 48.38 | 48.31 | 3.20 | 32.40 |
+| 2 | 3 | 111.13 | 109.68 | 5.64 | 61.25 |
+| 4 | 7 | 178.37 | 171.81 | 9.15 | 66.14 |
+| 8 | 15 | 185.88 | 174.55 | 50.61 | 53.56 |
 
 Try eight processes if the queue consistently has a
-[backlog](performance/task_claim_capacity.md#preloaded-queue)
-and you can accept a longer wait for completion. Going from four to
-eight processes raised throughput by 3.7% with a full queue and 0.8%
-over the whole drain. Completion p95 rose from 8.93 to 51.07 ms.
-That interval covers the first completion lock request through commit.
-Workers waiting to write a terminal receipt still occupy leases.
+[backlog](performance/task_scheduler_refill.md#preloaded-queue)
+and the time to complete each task can increase. Doubling the
+processes from four to eight raised throughput by 4.2% with a full
+queue and 1.6% over the whole drain. Completion p95 rose from 9.15 to
+50.61 ms. That interval covers the first completion lock request through
+commit. Workers waiting to write a terminal receipt still occupy leases.
 
-During [live refill](performance/task_claim_capacity.md#live-refill),
-eight processes found the queue empty 58.5% of the time. Throughput
-fell 12.4% compared with four. Check how quickly new tasks become
-ready before adding workers. Although two and four processes had
-similar throughput, the time a ready task waited for a lease fell
-from 44.02 to 1.02 seconds at p95.
+During [live refill](performance/task_scheduler_refill.md#live-refill),
+eight processes found the queue empty 59.4% of the time. Throughput
+fell 19.0% compared with four. Check how quickly new tasks become
+ready before adding workers. Two processes finished 61.25 tasks/s,
+but the p95 wait from readiness to lease was 31.38 seconds. At four
+it fell to 0.31 seconds.
 
 Workers [space out repeated wakeups](task_system.md#notification-on-submit)
 after an empty attempt. This reduces unnecessary claims but can delay

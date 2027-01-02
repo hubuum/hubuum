@@ -9294,11 +9294,14 @@ CREATE TRIGGER check_migration_owner BEFORE INSERT OR UPDATE OF status,kind,requ
     EXECUTE FUNCTION hubuum_control.check_migration_owner();
 
 -- Older polls leave the migration source unset and retain their original eligibility.
--- A bitmap scan loses queue order. Sorting its results can check every
--- queued task before LIMIT 1, especially just after a refill. Discourage
--- that plan only during scheduling, including its eligibility checks.
+-- A plan cached on a nearly empty queue can rescan the heap per principal
+-- and again per visibility check after refill. Bitmap scans lose queue order.
+-- Prefer ordered index probes during selection and its nested checks only.
+-- On older PostgreSQL versions the cost penalty for an unavoidable scan
+-- can trigger JIT compilation on every poll while capacity is locked.
 CREATE OR REPLACE FUNCTION hubuum_schedule_task(worker UUID, supported TEXT[], lease_ms BIGINT) RETURNS INTEGER
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog SET enable_bitmapscan = off AS $function$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+SET enable_bitmapscan = off SET enable_seqscan = off SET jit = off AS $function$
 DECLARE started TIMESTAMPTZ := clock_timestamp(); lock_wait BIGINT; p hubuum_control.task_policy; s hubuum_control.task_scheduler;
     settings JSONB; snapshot JSONB; selected RECORD; rotation TEXT[]; pos INTEGER; promote BOOLEAN; overdue_before TIMESTAMP;
     oldest_queued TIMESTAMP; oldest_kind TEXT;

@@ -360,7 +360,9 @@ async fn privileged_functions_have_non_login_owners_and_fixed_search_paths() {
             row.function_name
         );
         let expected = match row.function_name.as_str() {
-            "hubuum_schedule_task" => "search_path=pg_catalog,enable_bitmapscan=off",
+            "hubuum_schedule_task" => {
+                "search_path=pg_catalog,enable_bitmapscan=off,enable_seqscan=off,jit=off"
+            }
             _ => "search_path=pg_catalog",
         };
         assert_eq!(

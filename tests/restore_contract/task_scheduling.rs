@@ -544,8 +544,8 @@ struct TaskRowsVisited {
     heap_rows: i64,
     #[diesel(sql_type = BigInt)]
     candidate_entries: i64,
-    #[diesel(sql_type = Bool)]
-    bitmap_scans: bool,
+    #[diesel(sql_type = Text)]
+    plan_settings: String,
 }
 
 #[derive(QueryableByName)]
@@ -572,7 +572,8 @@ async fn select_queue_head_within_budget(
     connection: &mut PostgresConnection,
     maximum_rows: i64,
 ) -> Result<i32, PostgresStorageError> {
-    let counters = "SELECT current_setting('enable_bitmapscan')::boolean AS bitmap_scans, \
+    let counters = "SELECT concat_ws(',',current_setting('enable_bitmapscan'), \
+        current_setting('enable_seqscan'),current_setting('jit')) AS plan_settings, \
         seq_tup_read+idx_tup_fetch AS heap_rows, \
         seq_tup_read+(SELECT sum(pg_stat_get_xact_tuples_returned(indexrelid))::bigint \
             FROM pg_index WHERE indrelid='public.tasks'::regclass) AS candidate_entries \
@@ -590,7 +591,7 @@ async fn select_queue_head_within_budget(
         .get_result::<TaskRowsVisited>(connection)
         .await?;
     assert_eq!(
-        before.bitmap_scans, after.bitmap_scans,
+        before.plan_settings, after.plan_settings,
         "scheduler changed the caller's plan settings"
     );
     let heap_rows = after.heap_rows - before.heap_rows;
@@ -707,6 +708,46 @@ async fn selecting_queue_heads_with_stale_statistics_skips_an_unavailable_head(
             let selected = select_queue_head_within_budget(connection, 1024).await?;
             assert_eq!(selected, expected.id);
             diesel::sql_query("ROLLBACK TO SAVEPOINT stale_queue").execute(connection).await?;
+            Ok::<_, PostgresStorageError>(())
+        }).await.unwrap();
+    }).await;
+}
+
+#[tokio::test]
+async fn a_plan_cached_before_refill_keeps_queue_head_lookups_bounded() {
+    with_fixture(StorageBackendKind::Postgres, async |_fixture| {
+        let pool = postgres_test_pool_with_timeout(
+            &database_url(),
+            1,
+            DEFAULT_DB_STATEMENT_TIMEOUT_MS,
+        );
+        with_transaction(&pool, async |connection| {
+            diesel::sql_query("SAVEPOINT refill").execute(connection).await?;
+            // Reclaim pages left by earlier fixtures before planning on a tiny queue.
+            diesel::sql_query("CLUSTER public.tasks USING tasks_pkey").execute(connection).await?;
+            prepare_queue_principals(connection).await?;
+            diesel::sql_query("INSERT INTO tasks(kind,status,submitted_by,created_at,recovery_unavailable) \
+                SELECT 'import','queued',p.id,now()-interval '10 seconds'+n*interval '1 millisecond',n=1 \
+                FROM generate_series(1,2) n CROSS JOIN scheduler_plan_principals p WHERE p.ordinal=1")
+                .execute(connection).await?;
+            diesel::sql_query("SET LOCAL plan_cache_mode='force_generic_plan'").execute(connection).await?;
+            diesel::sql_query("ANALYZE public.tasks").execute(connection).await?;
+            // Warm the actual worker statement, including nested eligibility checks.
+            // Undo the service turn without invalidating that connection's plan.
+            diesel::sql_query("SAVEPOINT before_turn").execute(connection).await?;
+            let head = select_queue_head_within_budget(connection, 1024).await?;
+            diesel::sql_query("ROLLBACK TO SAVEPOINT before_turn").execute(connection).await?;
+            diesel::sql_query("INSERT INTO tasks(kind,status,submitted_by,created_at,finished_at) \
+                SELECT 'import','succeeded',p.id,now()-interval '1 minute',now()-interval '30 seconds' \
+                FROM generate_series(1,2000) n JOIN scheduler_plan_principals p ON p.ordinal=1+n%32")
+                .execute(connection).await?;
+            diesel::sql_query("INSERT INTO tasks(kind,status,submitted_by,created_at) \
+                SELECT 'import','queued',p.id,now()+n*interval '1 millisecond' \
+                FROM generate_series(3,180) n JOIN scheduler_plan_principals p ON p.ordinal=1+n%32")
+                .execute(connection).await?;
+            let selected = select_queue_head_within_budget(connection, 1024).await?;
+            assert_eq!(selected, head);
+            diesel::sql_query("ROLLBACK TO SAVEPOINT refill").execute(connection).await?;
             Ok::<_, PostgresStorageError>(())
         }).await.unwrap();
     }).await;

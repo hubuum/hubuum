@@ -201,6 +201,7 @@ nav = [
       { "Coordinating worker sweeps" = "performance/task_sweep_coordination.md" },
       { "Worker wakeups during refill" = "performance/task_poll_wakeups.md" },
       { "Capacity at the start of a claim" = "performance/task_claim_capacity.md" },
+      { "Scheduler plans after refill" = "performance/task_scheduler_refill.md" },
       { "Decoding task checkpoints" = "performance/task_checkpoint_decode.md" },
       { "API admission measurements" = "performance/api_admission.md" },
       { "Release profiles" = "performance/release_profiles.md" },

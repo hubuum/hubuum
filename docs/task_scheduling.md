@@ -43,9 +43,13 @@ Both paths retain
 
 The [refill measurements](performance/task_queue_selection.md) cover PostgreSQL
 16 and 18 with stale and refreshed statistics. The queue index orders tasks by
-status, kind, principal identity, creation time and ID. Only the scheduler
-function discourages bitmap scans so a worker can stop at the first eligible
-row in each group. Other queries keep the caller's planner settings.
+status, kind, principal identity, creation time and ID. During selection and
+its nested checks, PostgreSQL discourages bitmap and sequential scans. This
+helps workers find the first eligible task even when a [cached plan](performance/task_scheduler_refill.md)
+assumes the queue is almost empty. The scheduler also disables JIT compilation
+to keep the planner's scan penalty from triggering compilation under the
+capacity lock on PostgreSQL 16. PostgreSQL restores all three settings when
+the function returns.
 
 ## Worker availability and reservations
 

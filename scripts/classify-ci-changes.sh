@@ -208,7 +208,8 @@ for path in "$@"; do
       docs/performance/task_import_completion.json | docs/performance/task_receipt_writers.json | \
       docs/performance/task_admission_contention.json | docs/performance/task_checkpoint_decode.json | \
       docs/performance/task_sweep_coordination.json | \
-      docs/performance/task_poll_wakeups.json | docs/performance/task_claim_capacity.json)
+      docs/performance/task_poll_wakeups.json | docs/performance/task_claim_capacity.json | \
+      docs/performance/task_scheduler_refill.json)
       # Retained measurement evidence; no build or test consumes this report.
       ;;
     docs/generated/project_inventory.json | docs/querying.md | docs/webhook_notifications.md)
