@@ -1,8 +1,12 @@
 //! Final authorization evidence for a collection timeline. The caller still
 //! owns the immutable inputs and proves coverage separately.
+mod admission;
 mod checkpoint;
 use super::*;
 use crate::{StorageAuthorizationGroupMembershipQuery, StorageAuthorizationPrincipal};
+pub use admission::{
+    HistoryArchiveRefusalCheck, HistoryArchiveTimelineAdmissions, HistoryArchiveTimelineBatch,
+};
 pub use checkpoint::{
     HistoryArchiveTimelineFragments, HistoryArchiveTimelineSnapshot, HistoryArchiveTimelineSources,
     HistoryArchiveTimelineStage,

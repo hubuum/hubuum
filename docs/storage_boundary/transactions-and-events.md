@@ -607,6 +607,21 @@ selected-location pins under the same catalog scope lock. Both use short
 transactions after original application/deletion and registered Legacy-owner
 validation. Catalogs and captures remain outside logical application replacement.
 
+`HistoryArchiveStorage::capture_history_archive_timeline_batch` saves up to
+three direct collection pins for one principal, generation, deadline and
+execution. Only the last point may be an as-of lookup. The default implementation
+uses ordered point captures. PostgreSQL locks and reads the catalog once per
+batch, prepares the bounded inputs before locking capacity and checks the
+original task lease before commit. A capacity refusal commits the saved
+prefix and expired-pin cleanup. It returns separate evidence for the first
+refused point. No later point is saved. These short transactions emit no
+resource events and do not span authorization or provider I/O.
+
+`HistoryArchiveStorage::validate_history_archive_refusal` runs after
+policy evaluation even if no capture was saved. PostgreSQL checks the
+authority, resource and generation in one repeatable-read snapshot.
+Memory holds one read guard. Neither path writes or charges the caller.
+
 `HistoryArchiveStorage::validate_history_archive_timeline` checks every
 [independent pin](contract.md#collection-timeline-access) after policy
 evaluation. PostgreSQL uses one repeatable-read transaction under the

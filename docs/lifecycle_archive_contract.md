@@ -81,8 +81,9 @@ intervals before filtering. It consults hot history at each uncovered boundary
 and advances only as far as that version proves coverage. A point with no row
 cannot prove an entire empty interval. A later closure leaves the captured
 open version unchanged. The captures share a generation and execution owner.
-They are separate storage operations and do not provide a database-wide
-snapshot.
+Each batch admits at most three points and ends at the first hot lookup.
+PostgreSQL shares the catalog lock within a batch. The window still spans
+multiple observations of primary history.
 
 | Observation | Outcome |
 | --- | --- |

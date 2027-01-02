@@ -1,11 +1,11 @@
 use super::*;
-use hubuum_storage_core::HistoryArchiveDispatchReceipt;
 use hubuum_storage_core::artifacts::{ArtifactReference, DestinationId};
 use hubuum_storage_core::history_archive_encoded_size;
 use hubuum_storage_core::{
     HistoryArchiveCopyCatalog, HistoryArchiveRetiredSource, HistoryArchiveSourceRetirement,
     HistoryWarmArchiveReadback,
 };
+use hubuum_storage_core::{HistoryArchiveDispatchReceipt, HistoryArchiveRefusalCheck};
 use hubuum_storage_core::{
     HistoryArchiveHandoffRecord, HistoryArchiveHandoffSettlement, HistoryArchiveHandoffStatus,
     HistoryArchiveLiveHandoff, HistoryArchiveRecoveryAttempt, HistoryArchiveRetainedHandoff,
@@ -1878,6 +1878,29 @@ impl HistoryArchiveStorage for MemoryStorage {
             }
         }
         check.validate_time(Utc::now())
+    }
+
+    async fn validate_history_archive_refusal(
+        &self,
+        check: &HistoryArchiveRefusalCheck<'_>,
+    ) -> Result<(), StorageError> {
+        let state = self.state.read_history_archive(check.permit()).await?;
+        entry(&state, check.permit())?;
+        state.check_archive_access(
+            check.principal(),
+            check.actor(),
+            check.local_admin(),
+            [(check.collection(), check.resource(), check.current_name())],
+        )?;
+        if expiry_pending(&state, check.resource()) {
+            return Err(StorageError::not_found("History request unavailable"));
+        }
+        let empty = HistoryArchiveCatalog::empty(check.resource());
+        let catalog = state
+            .history_archive
+            .protected_catalog(check.resource())
+            .unwrap_or(&empty);
+        check.validate_catalog(catalog, Utc::now())
     }
 
     async fn validate_history_archive_timeline(

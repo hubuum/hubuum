@@ -51,9 +51,14 @@
 # A verified grouped DependencyIncomplete frame may be prepared. Validate
 # member and root before enrollment. Never upgrade stored coverage or
 # substitute an independently captured version for a dependency.
-# Collection windows compose capture_history_archive at a single catalog
-# generation. Preserve complete-empty point evidence separately from hot
-# intervals. A later closure must not update an already captured payload.
+# Workflow mutation HistoryArchiveStorage::capture_history_archive_timeline_batch
+# admits up to three ordered points under one permit and catalog generation.
+# Stop at the first as-of lookup. Preserve the saved prefix and evidence for
+# the first capacity refusal. A later closure cannot update captured input.
+# Point read HistoryArchiveStorage::validate_history_archive_refusal checks
+# the original reader, principal, groups, local grant, collection identity
+# and live name, availability and catalog generation in one snapshot.
+# Check the refused point even when the committed prefix is empty.
 # Point read HistoryArchiveStorage::validate_history_archive_timeline checks
 # one original owner, principal, groups, applicable grant, live name and
 # identity, catalog and every independent capture in a single snapshot.

@@ -1,18 +1,16 @@
 //! Private collection windows. Only a freshly authorized page can expose
 //! a projection. No window or cursor can be submitted as a point task.
+mod admission;
 mod checkpoint;
 mod projection;
 use super::*;
-use crate::permissions::PrincipalRef;
 use crate::services::history::segments::SegmentTimelineBudget;
 pub use checkpoint::TimelineReceipt;
 use hubuum_budget::ByteBudget;
-use hubuum_storage_core::HistoryArchiveTimelineSources;
 use hubuum_storage_core::{
-    HISTORY_ARCHIVE_BATCH_BYTES, HISTORY_ARCHIVE_BATCH_ROWS, HISTORY_ARCHIVE_CAPTURE_BYTES,
-    HISTORY_ARCHIVE_CATALOG_BYTES, HISTORY_ARCHIVE_MAX_VERSIONS, HISTORY_ARCHIVE_READ_BYTES,
+    HISTORY_ARCHIVE_BATCH_BYTES, HISTORY_ARCHIVE_CATALOG_BYTES, HISTORY_ARCHIVE_READ_BYTES,
     HistoryArchiveCatalog, HistoryArchiveCatalogWindow, HistoryArchiveCoverageState as Coverage,
-    HistoryArchiveTimelineCheck, history_archive_encoded_size,
+    HistoryArchiveTimelineCheck, HistoryArchiveTimelineSources, history_archive_encoded_size,
 };
 use projection::Projection;
 use serde::{Deserialize, Serialize};
@@ -204,104 +202,6 @@ impl HistoryArchiveTimeline {
 
     pub fn cancellation(&self) -> TimelineCancellation {
         self.access.cancel.clone()
-    }
-
-    // Each as-of capture either advances to a proven boundary or leaves
-    // the rest of that gap uncovered. A point with no row cannot establish
-    // the absence of history over an interval, even before creation.
-    async fn pin_window<S: AuthzSubject + ?Sized>(
-        &mut self,
-        context: &AppContext,
-        subject: &S,
-        scopes: Option<&TokenScope>,
-    ) -> Result<(), ApiError> {
-        let plan = self.access.window.plan(&self.captures.catalog)?;
-        let interval = self.access.window.interval();
-        let mut next = interval.start;
-        let mut members = plan.members().iter().copied().peekable();
-        let mut candidates = 0;
-        while next < interval.end {
-            self.access.check_live()?;
-            if self.captures.pins.len() == HISTORY_ARCHIVE_BATCH_ROWS
-                || self.access.inputs.remaining() < HISTORY_ARCHIVE_CAPTURE_BYTES
-            {
-                return Err(over_budget());
-            }
-            let assigned = members.next_if(|member| member.valid_from() <= next);
-            let (point, mut end) = if let Some(member) = assigned {
-                candidates += member.dependencies().len();
-                (
-                    HistoryArchivePoint::Exact {
-                        version: member.identity().version(),
-                    },
-                    member.valid_to().min(interval.end),
-                )
-            } else {
-                (
-                    HistoryArchivePoint::AsOf { at: next },
-                    members
-                        .peek()
-                        .map_or(interval.end, |member| member.valid_from()),
-                )
-            };
-            candidates += 1;
-            if candidates > HISTORY_ARCHIVE_MAX_VERSIONS {
-                return Err(over_budget());
-            }
-            let selection = HistoryArchiveSelection::new(
-                StorageBackupHistorySection::CollectionHistory,
-                self.access.window.resource(),
-                point,
-            );
-            let request = HistoryArchiveCaptureRequest::new(
-                self.access.principal,
-                selection,
-                plan.generation(),
-                self.access.available_until,
-            )
-            .for_retained_read();
-            let capture = capture_read_point(
-                context,
-                subject,
-                scopes,
-                self.access.collection,
-                request,
-                self.access.owner.permit(),
-            )
-            .await?
-            .ok_or_else(over_budget)?;
-            let bytes = history_archive_encoded_size(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)?;
-            self.access
-                .inputs
-                .consume(bytes)
-                .map_err(|_| over_budget())?;
-            if capture.coverage(Utc::now()) == Coverage::Complete {
-                if capture.archive() != assigned {
-                    return Err(stale());
-                }
-                if assigned.is_none()
-                    && let Some(hot) = capture.hot()
-                {
-                    let from = hot.valid_from().max(interval.start);
-                    let until = hot.valid_to().unwrap_or(interval.end).min(interval.end);
-                    if from != next || until > end {
-                        return Err(stale());
-                    }
-                    end = until;
-                }
-            }
-            if end <= next {
-                return Err(stale());
-            }
-            self.access.available_until =
-                self.access.available_until.min(capture.available_until());
-            self.captures.pins.push(Pin {
-                capture,
-                interval: next..end,
-            });
-            next = end;
-        }
-        Ok(())
     }
 
     pub async fn execute<S: AuthzSubject + ?Sized>(

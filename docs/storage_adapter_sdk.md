@@ -14,6 +14,19 @@ before upgrading. Point-by-point reloads can miss concurrent revocation.
 The check borrows the original inputs and permit for the duration of the
 call. Finish with `validate_time` using a fresh adapter clock.
 
+`capture_history_archive_timeline_batch` has a default implementation
+using ordered point captures. The memory adapter and external compile
+fixture inherit it. The application dispatcher forwards the operation
+and PostgreSQL shares one catalog lock per batch. Existing adapters need
+no change for this addition. Overrides must use `HistoryArchiveTimelineBatch`
+to return the full ordered set or the saved prefix and refusal evidence.
+
+Implement `validate_history_archive_refusal` to disclose a staging limit.
+Both built-in adapters check authority and the original generation in one
+snapshot, including when no point was saved. The default keeps a refusal
+private and reports the request as unavailable. Existing adapters still
+compile but must opt in to preserve the specific capacity response.
+
 Add `stage_history_archive_timeline` taking a borrowed
 `HistoryArchiveTimelineStage` and `load_history_archive_timeline` taking
 the request UUID, principal identity and a borrowed live execution permit.

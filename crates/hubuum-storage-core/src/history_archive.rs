@@ -1983,6 +1983,25 @@ pub trait HistoryArchiveStorage: Send + Sync {
         request: HistoryArchiveCaptureRequest,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<HistoryArchiveCapture, StorageError>;
+    /// Capture the known part of a window in order. Stop at the first
+    /// refusal and preserve its evidence separately from the saved prefix.
+    /// Adapters may share a catalog lock within this bounded operation.
+    async fn capture_history_archive_timeline_batch(
+        &self,
+        batch: HistoryArchiveTimelineBatch<'_>,
+    ) -> Result<HistoryArchiveTimelineAdmissions, StorageError> {
+        let mut pins = Vec::with_capacity(batch.requests().len());
+        for request in batch.requests() {
+            match self
+                .capture_history_archive(request.clone(), batch.permit())
+                .await
+            {
+                Ok(pin) => pins.push(pin),
+                Err(error) => return batch.refused(pins, error),
+            }
+        }
+        batch.complete(pins)
+    }
     async fn history_archive_capture(
         &self,
         id: Uuid,
@@ -1996,6 +2015,15 @@ pub trait HistoryArchiveStorage: Send + Sync {
         &self,
         check: &HistoryArchivePathCheck,
     ) -> Result<(), StorageError>;
+    /// Recheck the principal, collection, grants and catalog generation in
+    /// one snapshot before disclosing a refusal, even without a saved pin.
+    /// Adapters without this check must keep capacity private.
+    async fn validate_history_archive_refusal(
+        &self,
+        _check: &HistoryArchiveRefusalCheck<'_>,
+    ) -> Result<(), StorageError> {
+        Err(StorageError::unavailable("History request unavailable"))
+    }
     /// Recheck the principal, collection, applicable grants, entire catalog
     /// and all direct captures together. This decision never debits a reader
     /// or returns history. No policy or provider call may hold the snapshot.
@@ -2040,6 +2068,7 @@ pub use execution::{
 };
 pub use path::{HistoryArchivePathCheck, HistoryArchivePathPin};
 pub use timeline::{
+    HistoryArchiveRefusalCheck, HistoryArchiveTimelineAdmissions, HistoryArchiveTimelineBatch,
     HistoryArchiveTimelineCheck, HistoryArchiveTimelineFragments, HistoryArchiveTimelineSnapshot,
     HistoryArchiveTimelineSources, HistoryArchiveTimelineStage,
 };

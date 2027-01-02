@@ -10,6 +10,62 @@ fn changed() -> PostgresStorageError {
     PostgresStorageError::conflict("Archive timeline changed. Request a new window")
 }
 
+/// Read the catalog once under its ordinary publication lock. Observe every
+/// source before taking the shared capacity lock. A refused save commits the
+/// earlier pins and expired-pin cleanup, just like ordered point admissions.
+pub(super) async fn capture_batch_on(
+    connection: &mut PostgresConnection,
+    batch: HistoryArchiveTimelineBatch<'_>,
+) -> Result<HistoryArchiveTimelineAdmissions, PostgresStorageError> {
+    let permit = batch.permit();
+    let first = &batch.requests()[0];
+    let catalog = catalog::load(
+        connection,
+        first.selection().resource(),
+        true,
+        permit.application(),
+    )
+    .await?;
+    if catalog.generation() != first.generation() {
+        return Err(changed());
+    }
+    let mut prepared = Vec::with_capacity(batch.requests().len());
+    for request in batch.requests() {
+        // Keep preparation failures in order. A later invalid projection
+        // must not mask an earlier refusal or discard its saved prefix.
+        let capture = capture_input_on(connection, request, &catalog, permit)
+            .await
+            .map_err(StorageError::from)
+            .and_then(|(input, now)| {
+                HistoryArchiveCapture::capture_for_execution(
+                    request.clone(),
+                    &catalog,
+                    permit,
+                    input,
+                    now,
+                    None,
+                )
+            });
+        let stop = capture.is_err();
+        prepared.push(capture);
+        if stop {
+            break;
+        }
+    }
+    let mut pins = Vec::with_capacity(prepared.len());
+    for result in prepared {
+        let capture = match result {
+            Ok(pin) => pin,
+            Err(error) => return Ok(batch.refused(pins, error)?),
+        };
+        if !save_on(connection, &capture, None, permit.application()).await? {
+            return Ok(batch.refused(pins, capture.staging_budget_error())?);
+        }
+        pins.push(capture);
+    }
+    Ok(batch.complete(pins)?)
+}
+
 #[derive(QueryableByName)]
 struct Decision {
     #[diesel(sql_type = Bool)]

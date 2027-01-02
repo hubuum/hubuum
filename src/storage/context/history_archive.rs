@@ -25,6 +25,9 @@ use hubuum_storage_core::{
     HistoryArchivePathCheck, HistoryArchiveTimelineCheck, HistoryArchiveTimelineSnapshot,
     HistoryArchiveTimelineStage,
 };
+use hubuum_storage_core::{
+    HistoryArchiveRefusalCheck, HistoryArchiveTimelineAdmissions, HistoryArchiveTimelineBatch,
+};
 use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot};
 use hubuum_storage_core::{HistoryExpiryTaskAdmission, HistoryWarmMigrationSubmission};
 use hubuum_storage_core::{HistoryWarmMigrationAttempt, HistoryWarmMigrationAttemptRequest};
@@ -559,6 +562,22 @@ impl HistoryArchiveStorage for StorageHandle {
         )
         .await
     }
+    async fn capture_history_archive_timeline_batch(
+        &self,
+        batch: HistoryArchiveTimelineBatch<'_>,
+    ) -> Result<HistoryArchiveTimelineAdmissions, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "capture_history_archive_timeline_batch",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .capture_history_archive_timeline_batch(batch)
+                    .await)
+            },
+        )
+        .await
+    }
     async fn history_archive_capture(
         &self,
         id: Uuid,
@@ -588,6 +607,22 @@ impl HistoryArchiveStorage for StorageHandle {
             async {
                 dispatch_backend!(self, |backend| backend
                     .validate_history_archive_path(check)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn validate_history_archive_refusal(
+        &self,
+        check: &HistoryArchiveRefusalCheck<'_>,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "validate_history_archive_refusal",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .validate_history_archive_refusal(check)
                     .await)
             },
         )

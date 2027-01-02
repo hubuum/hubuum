@@ -2472,6 +2472,8 @@ async fn published_malformed_indexes_have_corrupt_coverage(#[case] overlap: bool
 #[case::retired_owner(3)]
 #[case::timeline_authorized(4)]
 #[case::timeline_historical_denied(5)]
+#[case::timeline_lost_membership(6)]
+#[case::timeline_renamed(7)]
 #[actix_web::test]
 async fn staging_exhaustion_requires_original_historical_authority(#[case] scenario: u8) {
     with_overflow_backend(async |ctx| {
@@ -2569,9 +2571,39 @@ async fn staging_exhaustion_requires_original_historical_authority(#[case] scena
                 storage.unregister_runtime(registration).await.unwrap();
                 observed.store(true, std::sync::atomic::Ordering::SeqCst);
             });
+        } else if matches!(scenario, 6 | 7) {
+            let storage = ctx.storage.clone();
+            let group = ctx.fixture.owned_group.as_ref().unwrap().id();
+            let principal = ctx.user.principal_id;
+            let collection = ctx.fixture.collection.id();
+            let observed = hook_ran.clone();
+            policy.set_authorization_hook_after_calls(2, move || async move {
+                if scenario == 6 {
+                    storage
+                        .remove_group_member(principal, group, &EventContext::system())
+                        .await
+                        .unwrap()
+                        .into_value();
+                } else {
+                    storage
+                        .collection_store()
+                        .update_collection(
+                            collection,
+                            StorageCollectionUpdate::new(
+                                Some(prefix("changed_during_refusal")),
+                                None,
+                            ),
+                            &EventContext::system(),
+                        )
+                        .await
+                        .unwrap()
+                        .into_value();
+                }
+                observed.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
         }
         let context = AppContext::new(storage_handle(&ctx.context), policy);
-        if matches!(scenario, 4 | 5) {
+        if matches!(scenario, 4..=7) {
             use crate::services::archive::{HistoryArchiveTimeline, TimelinePredicate};
             let outcome = HistoryArchiveTimeline::capture(
                 &context,
@@ -2583,10 +2615,13 @@ async fn staging_exhaustion_requires_original_historical_authority(#[case] scena
                 available_until,
             )
             .await;
-            if scenario == 4 {
-                assert!(matches!(outcome, Err(ApiError::PayloadTooLarge(_))));
-            } else {
-                assert!(matches!(outcome, Err(ApiError::Forbidden(_))));
+            match scenario {
+                4 => assert!(matches!(outcome, Err(ApiError::PayloadTooLarge(_)))),
+                5 => assert!(matches!(outcome, Err(ApiError::Forbidden(_)))),
+                _ => {
+                    assert!(hook_ran.load(std::sync::atomic::Ordering::SeqCst));
+                    assert!(matches!(outcome, Err(ApiError::NotFound(_))));
+                }
             }
             return;
         }

@@ -492,6 +492,105 @@ mod tests {
     }
 
     #[rstest::rstest]
+    #[case::full("unchanged", true)]
+    #[case::empty("empty", false)]
+    #[case::over_width("count", false)]
+    #[case::unresolved_gap("gap", false)]
+    #[case::ordinary_read("ordinary", false)]
+    #[case::grouped_read("group", false)]
+    #[case::different_principal("principal", false)]
+    #[case::different_resource("resource", false)]
+    #[case::different_catalog("generation", false)]
+    #[case::different_deadline("deadline", false)]
+    #[case::implicit_deadline("implicit", false)]
+    fn timeline_batch_requires_compatible_retained_points(
+        #[case] change: &str,
+        #[case] valid: bool,
+    ) {
+        use crate::{HistoryArchivePoint, HistoryArchiveTimelineBatch};
+        use hubuum_domain::{PrincipalIdentity, ResourceIdentity};
+
+        let (_registry, owner) = fixture();
+        let (_, _, request) = super::super::tests::retained_fixture();
+        let mut exact = request.clone().for_retained_read();
+        exact.selection.point = HistoryArchivePoint::Exact {
+            version: VersionIdentity::generate(),
+        };
+        let mut points = vec![exact; HistoryArchiveTimelineBatch::MAX_POINTS - 1];
+        points.push(request.clone().for_retained_read());
+        match change {
+            "unchanged" => {}
+            "empty" => points.clear(),
+            "count" => points.insert(0, points[0].clone()),
+            "gap" => points.reverse(),
+            "ordinary" => *points.last_mut().unwrap() = request,
+            "group" => {
+                *points.last_mut().unwrap() =
+                    request.with_read_group(HistoryArchiveReadGroup::start())
+            }
+            "principal" => points[0].principal = PrincipalIdentity::generate(),
+            "resource" => points[0].selection.resource = ResourceIdentity::generate(),
+            "generation" => points[0].generation = Default::default(),
+            "deadline" => points[0].available_until = chrono::DateTime::from_timestamp(99, 0),
+            "implicit" => points
+                .iter_mut()
+                .for_each(|point| point.available_until = None),
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            HistoryArchiveTimelineBatch::new(&points, owner.permit()).is_ok(),
+            valid
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::complete("complete", true)]
+    #[case::partial("short", false)]
+    #[case::reordered("reordered", false)]
+    #[case::correct_refusal("refused", true)]
+    #[case::wrong_refusal("wrong", false)]
+    #[case::extra_refusal("extra", false)]
+    #[case::bare_limit("bare", false)]
+    fn timeline_batch_preserves_the_ordered_prefix_and_next_refusal(
+        #[case] change: &str,
+        #[case] valid: bool,
+    ) {
+        use crate::{HistoryArchivePoint, HistoryArchiveTimelineBatch};
+
+        let (_registry, owner) = fixture();
+        let permit = owner.permit();
+        let (row, catalog, request) = super::super::tests::retained_fixture();
+        let mut exact = request.clone().for_retained_read();
+        exact.selection.point = HistoryArchivePoint::Exact {
+            version: row.identity().version(),
+        };
+        let points = [exact, request.for_retained_read()];
+        let [first, last] = points.clone().map(|request| {
+            HistoryArchiveCapture::capture_for_execution(
+                request,
+                &catalog,
+                permit,
+                HistoryArchiveInput::Available(row.clone()),
+                chrono::DateTime::from_timestamp(50, 0).unwrap(),
+                None,
+            )
+            .unwrap()
+        });
+        let batch = HistoryArchiveTimelineBatch::new(&points, permit).unwrap();
+        let result = match change {
+            "complete" => batch.complete(vec![first, last]),
+            "short" => batch.complete(vec![first]),
+            "reordered" => batch.complete(vec![last, first]),
+            "refused" => batch.refused(vec![first], last.staging_budget_error()),
+            "wrong" => batch.refused(Vec::new(), last.staging_budget_error()),
+            "extra" => batch.refused(vec![first, last.clone()], last.staging_budget_error()),
+            "bare" => batch.refused(vec![first], StorageError::input_too_large("no evidence")),
+            _ => unreachable!(),
+        };
+        assert_eq!(result.is_ok(), valid);
+    }
+
+    #[rstest::rstest]
     #[case::before_shortest_cutoff("unchanged", 89, true)]
     #[case::at_shortest_cutoff("unchanged", 90, false)]
     #[case::duplicate_pin("duplicate", 60, false)]

@@ -539,6 +539,26 @@ invalidate a path. Return one decision without charging or fetching data.
 
 ## Collection timeline access
 
+`capture_history_archive_timeline_batch` accepts at most three retained
+collection selections. Budget each at the maximum capture size of 5 MiB
+before dispatch, then charge actual encoded input for the next batch.
+Only an exact selection has a known interval end. Stop planning at the first
+as-of selection and use its observed end to continue the window. Keep a
+complete empty point distinct from coverage of an entire interval.
+
+Return the ordered committed pins. On a capacity refusal, return the
+committed prefix and separate authorization evidence for the refused point.
+Check both before disclosing a limit. A refusal never yields a page or a
+cursor. Other failures abort the window. Batches may observe different
+primary snapshots, so the final decision below still checks every pin.
+
+`validate_history_archive_refusal` verifies current authority after policy
+evaluation for the live name and any historical name of the refused point.
+Compare the exact principal, groups, applicable grants, collection identity,
+live name, availability and catalog generation in one snapshot under the
+original execution. Check the original deadline again at disclosure. This
+also applies to a point read and to a refusal without a saved prefix.
+
 `HistoryArchiveStorage::validate_history_archive_timeline` returns one
 decision for a [collection window](../lifecycle_archive_contract.md#internal-collection-timelines).
 The caller checks token scope and asks the configured policy provider about

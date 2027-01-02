@@ -1,8 +1,195 @@
 use super::*;
 use crate::observability::tracing::test_support::TraceCapture;
+use hubuum_storage_postgres::capture_queries;
 use opentelemetry::KeyValue;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
+
+#[actix_web::test]
+async fn archive_refusal_requires_the_original_local_grant() {
+    with_overflow_backend(async |ctx| {
+        authorize_reader(ctx).await;
+        let permit = &ctx.archive_permit;
+        let principal = ctx.user.principal_id;
+        let capture = ctx
+            .capture(HistoryArchivePoint::AsOf { at: Utc::now() })
+            .await;
+        let request = HistoryArchiveCaptureRequest::new(
+            ctx.principal,
+            capture.selection().clone(),
+            capture.generation(),
+            capture.available_until(),
+        );
+        let error = capture.staging_budget_error();
+        let check = HistoryArchiveRefusalCheck::new(
+            error.history_archive_budget_evidence().unwrap(),
+            &request,
+            permit,
+            ctx.storage
+                .get_authorization_principal(principal)
+                .await
+                .unwrap(),
+            ctx.context
+                .permission_snapshot()
+                .local_admin_membership(principal)
+                .unwrap(),
+            ctx.fixture.collection.id(),
+            ctx.fixture.collection.name().to_owned(),
+        )
+        .unwrap();
+        let validate = || ctx.with_archive(ctx.storage.validate_history_archive_refusal(&check));
+        validate().await.unwrap();
+        ctx.storage
+            .revoke_local_collection_grant(local_grant(ctx))
+            .await
+            .unwrap()
+            .into_value();
+        assert_eq!(
+            validate().await.unwrap_err().kind(),
+            StorageErrorKind::PermissionDenied
+        );
+    })
+    .await;
+}
+
+#[actix_web::test]
+async fn timeline_batch_keeps_only_the_prefix_before_a_staging_refusal() {
+    with_overflow_backend(async |ctx| {
+        // The last hot row exceeds the payload limit and even its fallback
+        // authorization facts exceed 4 KiB. Preparation of this later row
+        // must not mask a capacity refusal on the preceding point.
+        ctx.storage
+            .collection_store()
+            .update_collection(
+                ctx.fixture.collection.id(),
+                StorageCollectionUpdate::new(
+                    Some("x".repeat(4096)),
+                    Some("\n".repeat(HISTORY_ARCHIVE_ROW_BYTES / 2)),
+                ),
+                &EventContext::system(),
+            )
+            .await
+            .unwrap()
+            .into_value();
+        let now = Utc::now();
+        let request = |point| {
+            HistoryArchiveCaptureRequest::new(
+                ctx.principal,
+                HistoryArchiveSelection::new(
+                    StorageBackupHistorySection::CollectionHistory,
+                    ctx.resource,
+                    point,
+                ),
+                HistoryArchiveCatalogGeneration::default(),
+                now + TimeDelta::hours(1),
+            )
+            .for_retained_read()
+        };
+        let exact = || {
+            request(HistoryArchivePoint::Exact {
+                version: VersionIdentity::generate(),
+            })
+        };
+        let permit = &ctx.archive_permit;
+        let oversized = request(HistoryArchivePoint::AsOf { at: now });
+        let error = ctx
+            .with_archive(
+                ctx.storage
+                    .capture_history_archive(oversized.clone(), permit),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.history_archive_budget_evidence().is_none());
+        for _ in 1..HISTORY_ARCHIVE_MAX_CAPTURES {
+            ctx.with_archive(ctx.storage.capture_history_archive(exact(), permit))
+                .await
+                .unwrap();
+        }
+        // Make the refused middle point distinct from both its neighbors.
+        let points = [exact(), exact(), oversized];
+        let batch = HistoryArchiveTimelineBatch::new(&points, permit).unwrap();
+        let (pins, refused) = ctx
+            .with_archive(ctx.storage.capture_history_archive_timeline_batch(batch))
+            .await
+            .unwrap()
+            .into_parts();
+        let [first] = pins.as_slice() else {
+            panic!("expected exactly one persisted point")
+        };
+        assert_eq!(first.selection(), points[0].selection());
+        let saved = ctx
+            .with_archive(
+                ctx.storage
+                    .history_archive_capture(first.id(), ctx.principal, permit),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first, &saved);
+        let refusal = refused.expect("second point must be refused");
+        refusal
+            .validate_request(&points[1], permit.application(), Utc::now())
+            .unwrap();
+        refusal.validate_execution(permit).unwrap();
+    })
+    .await;
+}
+
+#[rstest]
+#[case::single_gap(3, &[0, 2], 2)]
+#[case::two_hot_rows_in_a_gap(7, &[0, 1, 2, 3, 6], 4)]
+#[case::all_archived(7, &[0, 1, 2, 3, 4, 5, 6], 3)]
+#[actix_web::test]
+async fn admission_batches_through_the_first_unresolved_hot_boundary(
+    #[case] count: usize,
+    #[case] archived: &[usize],
+    #[case] batches: usize,
+) {
+    with_overflow_backend(async |ctx| {
+        let mut rows = Vec::with_capacity(count);
+        for _ in 0..count {
+            rows.push(ctx.closed().await);
+        }
+        for &index in archived {
+            ctx.publish(ctx.descriptor(&rows[index], false, vec![]).await)
+                .await;
+        }
+        let window = HistoryArchiveCatalogWindow::new(
+            ctx.resource,
+            rows[0].valid_from(),
+            rows[count - 1].valid_to().unwrap(),
+        )
+        .unwrap();
+        let trace = TraceCapture::new("debug");
+        let (query, queries) = capture_queries(
+            capture(ctx, window, TimelinePredicate::All).with_subscriber(trace.dispatch()),
+        )
+        .await;
+        // An exact run may include the start of a gap. Each subsequent
+        // hot boundary depends on the preceding captured interval.
+        let batch = KeyValue::new("operation", "capture_history_archive_timeline_batch");
+        let calls = trace
+            .spans()
+            .into_iter()
+            .filter(|span| span.name == "storage_operation" && span.attributes.contains(&batch))
+            .count();
+        assert_eq!(calls, batches);
+        if ctx.storage.descriptor().kind() == StorageBackendKind::Postgres {
+            // The initial plan and final joint validation each read the
+            // catalog once in addition to the reads during admission.
+            assert_eq!(
+                queries.queries_matching("hubuum_history_archive_catalog_fetch"),
+                batches + 2
+            );
+        }
+        let ready = query
+            .execute(&ctx.context, &ctx.subject, None)
+            .await
+            .unwrap();
+        assert_eq!(page(ctx, &ready, None, count).await.unwrap().rows(), &rows);
+    })
+    .await;
+}
 
 fn assert_joint_check(trace: &TraceCapture, reservations: usize) {
     let spans = trace.spans();

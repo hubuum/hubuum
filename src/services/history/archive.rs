@@ -48,10 +48,11 @@ use hubuum_domain::{
     CollectionId, PrincipalIdentity, ResourceId, ResourceIdentity, TaskId, TaskIdentity,
 };
 use hubuum_storage_core::{
-    AuthorizationDataStorage, ExecutionStorage, HistoryArchiveAuthorization, HistoryArchiveCapture,
-    HistoryArchiveCaptureRequest, HistoryArchiveCatalogGeneration, HistoryArchiveCoverageState,
-    HistoryArchiveDescriptor, HistoryArchiveExecutionOwner, HistoryArchiveExecutionPermit,
-    HistoryArchivePoint, HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock,
+    AuthorizationDataStorage, ExecutionStorage, HistoryArchiveAuthorization,
+    HistoryArchiveBudgetEvidence, HistoryArchiveCapture, HistoryArchiveCaptureRequest,
+    HistoryArchiveCatalogGeneration, HistoryArchiveCoverageState, HistoryArchiveDescriptor,
+    HistoryArchiveExecutionOwner, HistoryArchiveExecutionPermit, HistoryArchivePoint,
+    HistoryArchiveRefusalCheck, HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock,
     HistoryArchiveRetrievalRequest, HistoryArchiveRow, HistoryArchiveSelection,
     HistoryArchiveStorage, HistoryLifecycleStorage, HistoryProducerContext, LogicalIdentityStorage,
     StorageAuthorizationResource, StorageAuthorizationResourceKey,
@@ -73,7 +74,7 @@ use super::segments::{RetainedHistorySegment, SegmentScope};
 use crate::config::artifacts::{HistoryArchiveFilesystem, RegisteredHistoryStore};
 use crate::errors::ApiError;
 use crate::models::{HistoryAuthorizationSnapshot, Permissions, TokenScope};
-use crate::permissions::{AppContext, ResourceRef};
+use crate::permissions::{AppContext, PrincipalRef, ResourceRef};
 use crate::services::tasks::load_authorized_task;
 use crate::storage::{StorageHandle, storage_handle};
 use crate::traits::AuthzSubject;
@@ -547,6 +548,19 @@ async fn admit_archive_read(
         .await?)
 }
 
+// A bare preparation error proves neither historical authorization nor a
+// bounded coverage outcome. Keep independent API and task limits intact.
+fn capture_error(error: StorageError) -> ApiError {
+    if error.kind() == StorageErrorKind::InputTooLarge
+        && error.api_request_rejection().is_none()
+        && error.task_capacity_rejection().is_none()
+    {
+        ApiError::ServiceUnavailable("History request unavailable".into())
+    } else {
+        error.into()
+    }
+}
+
 /// Only an authorized staging refusal returns None. A successful capture
 /// represents missing history explicitly, even for a point in a timeline gap.
 async fn capture_read_point<S: AuthzSubject + ?Sized>(
@@ -563,45 +577,59 @@ async fn capture_read_point<S: AuthzSubject + ?Sized>(
         .await
     {
         Ok(capture) => return Ok(Some(capture)),
-        Err(error)
-            if error.kind() == StorageErrorKind::InputTooLarge
-                && error.api_request_rejection().is_none()
-                && error.task_capacity_rejection().is_none() =>
-        {
-            error
-        }
-        Err(error) => return Err(error.into()),
+        Err(error) => error,
     };
-    // Bare preparation errors prove neither historical authorization nor
-    // a bounded coverage outcome.
-    let evidence = error
-        .history_archive_budget_evidence()
-        .ok_or_else(|| ApiError::ServiceUnavailable("History request unavailable".into()))?;
-    let validate = || {
-        evidence.validate_request(&request, permit.application(), Utc::now())?;
-        evidence.validate_execution(permit)
+    let Some(evidence) = error.history_archive_budget_evidence() else {
+        return Err(capture_error(error));
     };
-    validate()?;
-    let resource = request.selection().resource();
-    authorize(
-        context,
-        subject,
-        scopes,
-        collection,
-        resource,
-        evidence.authorization(),
+    authorize_capture_refusal(
+        context, subject, scopes, collection, &request, permit, evidence,
     )
     .await?;
-    // Policy evaluation may have yielded. Recheck the same live owner,
-    // fence, actor and original generation before revealing the refusal.
-    let current = storage.history_archive_catalog(resource, permit).await?;
-    if current.generation() != request.generation()
-        || principal(context, subject).await? != request.principal()
-    {
-        return Err(archive_unavailable());
-    }
-    validate()?;
     Ok(None)
+}
+
+async fn authorize_capture_refusal<S: AuthzSubject + ?Sized>(
+    context: &AppContext,
+    subject: &S,
+    scopes: Option<&TokenScope>,
+    collection: CollectionId,
+    request: &HistoryArchiveCaptureRequest,
+    permit: &HistoryArchiveExecutionPermit,
+    evidence: &HistoryArchiveBudgetEvidence,
+) -> Result<(), ApiError> {
+    let storage = storage_handle(context);
+    let id = subject.validated_principal_id()?;
+    let actor = storage.get_authorization_principal(id).await?;
+    let reader = PrincipalRef::new(id.id(), actor.group_ids().iter().map(|group| group.id()));
+    let policy = context.permission_snapshot();
+    let current =
+        live_collection_name(&storage, collection, request.selection().resource()).await?;
+    let check = HistoryArchiveRefusalCheck::new(
+        evidence,
+        request,
+        permit,
+        actor,
+        policy.local_admin_membership(id)?,
+        collection,
+        current,
+    )?;
+    check.validate_time(Utc::now())?;
+    // Use exactly the groups and name that storage will compare after
+    // policy I/O, even when the very first admission was refused.
+    let names = std::iter::once(check.current_name()).chain(
+        evidence
+            .authorization()
+            .map(HistoryArchiveAuthorization::name),
+    );
+    for name in names {
+        let resource =
+            HistoryAuthorizationSnapshot::collection(collection.id(), name.into()).into_resource();
+        path::authorize_collections(policy.as_ref(), &reader, scopes, vec![resource]).await?;
+    }
+    storage.validate_history_archive_refusal(&check).await?;
+    check.validate_time(Utc::now())?;
+    Ok(())
 }
 
 impl HistoryArchiveQuery {
