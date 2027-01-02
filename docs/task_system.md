@@ -270,34 +270,32 @@ The HTTP worker count and background task worker count are intentionally separat
 
 ## Queue claiming
 
-Task claiming is DB-backed and implemented in:
+[PostgreSQL workers](../crates/hubuum-storage-postgres/src/operations/task_execution.rs)
+claim a task in one transaction. A successful ordinary claim makes four
+database requests. An idle poll stops after the third.
 
-- [`claim_next_task`](https://github.com/hubuum/hubuum/blob/main/crates/hubuum-storage-postgres/src/operations/task_execution.rs)
+1. Take the lease-only retention lock to fence the claim against recovery.
+2. Check whether execution is allowed, acquire capacity and read the
+   database clock. A worker that sees maintenance already in progress
+   skips capacity.
+3. Recheck maintenance and due archive waits in a fresh statement
+   snapshot after the capacity wait. If the worker can proceed, the
+   [scheduler](task_scheduling.md) registers the slot even on an empty
+   queue. It locks an eligible task with `FOR UPDATE SKIP LOCKED`.
+   The same statement sets `validating`, records the lease and preserves
+   an existing start time on a retry.
+4. Append the `validating` event and record the execution fence in the
+   same statement. If the stored task, event or fence fails validation,
+   the transaction rolls back the scheduler turn and every write.
 
-Claiming uses:
+A due archive wait can change a receipt. The worker ends the lease-only
+transaction without scheduling and starts a new transaction with the
+full coordinator. History workers use that coordinator from the start.
 
-- `FOR UPDATE`
-- `SKIP LOCKED`
-- ordering by oldest `created_at`
-
-That gives these properties:
-
-- only one worker can claim a queued row
-- multiple workers in one process are safe
-- multiple app instances are also safe
-- workers skip rows currently locked by another claimant instead of blocking
-
-Claims also receive a durable lease token. Workers renew the lease while a task
-is active, and persistence updates are fenced by the token. If a process dies,
-another worker fails the expired task and records a recovery event without
-automatically replaying external side effects.
-
-Claiming immediately transitions the task to:
-
-- `status = validating`
-- `started_at = now()`
-
-After claim, the worker appends a `validating` event.
+Workers renew their lease while a task is active. Updates check the
+lease token and execution fence. If a worker dies, lease recovery can
+fail the expired task and record a recovery event without replaying
+external side effects. See [capacity timing and worker scaling](performance/task_claim_capacity.md).
 
 ## Dispatch
 

@@ -12,7 +12,9 @@ CREATE UNLOGGED TABLE task_probe.marks (
     kind text,
     task_entries bigint,
     task_blocks bigint,
-    worker_identity uuid
+    worker_identity uuid,
+    initial_capacity_start_us bigint,
+    initial_capacity_end_us bigint
 );
 
 CREATE FUNCTION task_probe.transition() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -106,19 +108,43 @@ CREATE VIEW task_probe.scheduler_work AS
         UNION ALL SELECT indexrelid FROM pg_index WHERE indrelid='public.tasks'::regclass
     ) inputs;
 
+-- The scheduler takes capacity again. Its own wait counter misses contention
+-- on the first call. Remember that call only in this transaction, without
+-- inserting a second mark under the lock. A reused connection can see ''.
+ALTER FUNCTION public.hubuum_task_capacity_lock() SET SCHEMA task_probe;
+CREATE FUNCTION public.hubuum_task_capacity_lock() RETURNS void LANGUAGE plpgsql AS $$
+DECLARE started timestamptz; finished timestamptz;
+BEGIN
+    IF nullif(current_setting('task_probe.first_capacity', true), '') IS NOT NULL THEN
+        PERFORM task_probe.hubuum_task_capacity_lock();
+        RETURN;
+    END IF;
+    started := clock_timestamp();
+    PERFORM task_probe.hubuum_task_capacity_lock();
+    finished := clock_timestamp();
+    PERFORM set_config('task_probe.first_capacity', ARRAY[
+        (extract(epoch FROM started) * 1000000)::bigint,
+        (extract(epoch FROM finished) * 1000000)::bigint
+    ]::text, true);
+END $$;
+
 ALTER FUNCTION public.hubuum_schedule_task(uuid, text[], bigint) SET SCHEMA task_probe;
 CREATE FUNCTION public.hubuum_schedule_task(worker uuid, supported text[], lease_ms bigint)
 RETURNS integer LANGUAGE plpgsql AS $$
 DECLARE t timestamptz; chosen integer; finished timestamptz; initial task_probe.scheduler_work;
+    -- Sample before entering the scheduler so a nested call cannot fill a missing first call.
+    capacity bigint[] := nullif(current_setting('task_probe.first_capacity', true), '')::bigint[];
 BEGIN
     SELECT * INTO STRICT initial FROM task_probe.scheduler_work;
     t := clock_timestamp();
     chosen := task_probe.hubuum_schedule_task(worker, supported, lease_ms);
     finished := clock_timestamp();
-    INSERT INTO task_probe.marks (phase, task, started, ended, capacity_wait_us, task_entries, task_blocks, worker_identity)
+    INSERT INTO task_probe.marks (phase, task, started, ended, capacity_wait_us,
+        task_entries, task_blocks, worker_identity, initial_capacity_start_us, initial_capacity_end_us)
     SELECT 'selection', chosen, t, finished,
         (SELECT last_lock_wait_us FROM hubuum_control.task_workers WHERE worker_identity = worker),
-        entries-initial.entries, blocks-initial.blocks, worker FROM task_probe.scheduler_work;
+        entries-initial.entries, blocks-initial.blocks, worker, capacity[1], capacity[2]
+        FROM task_probe.scheduler_work;
     RETURN chosen;
 END $$;
 
@@ -133,6 +159,7 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.hubuum_task_retention_lock(),
     public.hubuum_task_admission_lock(),
+    public.hubuum_task_capacity_lock(),
     public.hubuum_schedule_task(uuid, text[], bigint),
     public.hubuum_record_task_execution_claim(integer, uuid) FROM PUBLIC;
 
@@ -141,7 +168,7 @@ CREATE VIEW task_probe.timeline AS
         (extract(epoch FROM started) * 1000000)::bigint AS start_us,
         (extract(epoch FROM ended) * 1000000)::bigint AS end_us,
         (extract(epoch FROM pg_xact_commit_timestamp(xmin)) * 1000000)::bigint AS commit_us,
-        capacity_wait_us, task_entries, task_blocks,
+        capacity_wait_us, initial_capacity_start_us, initial_capacity_end_us, task_entries, task_blocks,
         -- Name slots only within this capture. Keep the actual worker IDs in the probe.
         CASE WHEN worker_identity IS NOT NULL THEN
             dense_rank() OVER (ORDER BY worker_identity NULLS LAST)

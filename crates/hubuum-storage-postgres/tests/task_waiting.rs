@@ -224,7 +224,13 @@ async fn due_archive_stop_restarts_with_the_full_coordinator_before_scheduling()
     assert_eq!(stopped.attempt_count(), 1);
     assert_eq!(queries.queries_matching("hubuum_task_claim_lock("), 1);
     assert_eq!(queries.queries_matching("hubuum_task_retention_lock("), 1);
-    assert_eq!(queries.queries_matching("hubuum_schedule_task("), 1);
+    // Both statements contain the scheduler. The lease-only statement takes
+    // the due branch, leaving the stop decision to the full coordinator.
+    assert_eq!(queries.queries_matching("hubuum_schedule_task("), 2);
+    assert_eq!(
+        queries.queries_matching("hubuum_record_task_execution_claim("),
+        0
+    );
 }
 
 #[rstest]

@@ -7,6 +7,9 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Capacity at the start of a claim](task_claim_capacity.md) separates
+  the first capacity call from the scheduler's later counter. It compares
+  shorter claim transactions at one to eight Hubuum worker processes.
 - [Worker wakeups during refill](task_poll_wakeups.md) counts how many
   worker slots try to claim newly ready tasks and measures the cost of
   empty polls at one to eight Hubuum processes.
@@ -195,6 +198,25 @@ point (`task_insert`), and the interval until the receipt function requests
 the same lock (`pre_receipt`). The surrounding intervals include client
 work and round trips. Older traces group all three under `pre_relock`.
 `relock` and `post_relock` cover the second call and the rest of the hold.
+
+Newer probes record the first capacity call in the transaction before
+the worker enters the scheduler. In `retention_lock.by_operation`, both
+`claim` and `empty_poll` include `initial_capacity` when that group has
+samples. Each distribution counts whole attempts by commit in microseconds.
+
+- `before_call` starts at the return of the retention lock function and
+  ends at entry to the first capacity call.
+- `call` ends when the capacity function returns. It includes time waiting
+  for the policy row and work inside the function.
+- `after_call_to_selection` runs from that return to scheduler entry.
+- `held_through_commit` starts at the same return and ends at the commit
+  timestamp. It includes `after_call_to_selection`. The row can remain
+  locked until PostgreSQL finishes committing.
+
+The first three durations add up to the time before selection.
+The scheduler's `capacity_wait_us` counter times a later call on a lock
+the transaction already holds. Older traces omit `initial_capacity`.
+Compare the same probe revision on both images.
 
 Each `claim` and `empty_poll` group with counter data includes `scheduler_work`.
 It covers complete scheduler calls in transactions that committed in the window.

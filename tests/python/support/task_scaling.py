@@ -255,11 +255,54 @@ def _retention_locks(rows):
 
 
 def retention_lock_summary(marks, start_us, end_us):
-    summary, _ = _retention_lock_window(marks, start_us, end_us)
+    summary, _ = _retention_lock_window(_retention_transactions(marks), start_us, end_us)
     return summary
 
 
-def _retention_lock_window(marks, start_us, end_us):
+def _retention_transactions(marks):
+    """Check the probe shape once across the capture, including polls outside timed windows."""
+    transactions = defaultdict(list)
+    has_capacity = legacy_selection = False
+    for row in marks:
+        require(type(row.get("xid")) in (str, int) and type(row.get("commit_us")) is int,
+                "Missing retention transaction or commit clock")
+        has_start = "initial_capacity_start_us" in row
+        has_end = "initial_capacity_end_us" in row
+        require(has_start == has_end, "Incomplete initial capacity clocks")
+        if has_start:
+            has_capacity = True
+            start, end = row["initial_capacity_start_us"], row["initial_capacity_end_us"]
+            if row["phase"] == "selection":
+                require(type(start) is type(end) is int, "Missing or invalid initial capacity clocks")
+            else:
+                require(start is None and end is None, "Unexpected initial capacity clocks outside selection")
+        elif row["phase"] == "selection":
+            legacy_selection = True
+        transactions[row["xid"]].append(row)
+    require(not (has_capacity and legacy_selection), "Missing initial capacity clocks on some selections")
+    return transactions.values()
+
+
+def _initial_capacity(attempts, start_us, end_us):
+    """Time the first capacity call separately from the scheduler's re-acquisition."""
+    samples = defaultdict(list)
+    for lock, poll in attempts:
+        if "initial_capacity_start_us" not in poll:
+            return None  # Legacy trace.
+        acquired, commit = lock["end_us"], poll["commit_us"]
+        begin, end = poll["initial_capacity_start_us"], poll["initial_capacity_end_us"]
+        if begin > end:
+            raise _ReversedLockClock("Clock moved backwards during initial capacity lock")
+        require(acquired <= begin and end <= poll["start_us"], "Invalid initial capacity timing")
+        if start_us <= commit < end_us:
+            samples["before_call"].append(begin - acquired)
+            samples["call"].append(end - begin)
+            samples["after_call_to_selection"].append(poll["start_us"] - end)
+            samples["held_through_commit"].append(commit - end)
+    return {key: _duration_summary(values) for key, values in samples.items()}
+
+
+def _retention_lock_window(transactions, start_us, end_us):
     """Clip holds to [start, end), but time whole operations by commit.
 
     The headline fraction covers serialized writers. Per-operation time
@@ -268,12 +311,6 @@ def _retention_lock_window(marks, start_us, end_us):
     excluding the capacity wait that can precede selection.
     """
     require(type(start_us) is type(end_us) is int and start_us < end_us, "Invalid retention lock window")
-    transactions = defaultdict(list)
-    for row in marks:
-        require(type(row.get("xid")) in (str, int) and type(row.get("commit_us")) is int,
-                "Missing retention transaction or commit clock")
-        transactions[row["xid"]].append(row)
-
     timings = {op: defaultdict(list) for op in ("claim", "empty_poll", "completion", "admission", "cleanup", "other")}
     polls = {"claim": [], "empty_poll": []}
     holds = defaultdict(list)
@@ -281,7 +318,7 @@ def _retention_lock_window(marks, start_us, end_us):
     compatible_calls = defaultdict(int)
     claim_spans = []
     writer_us = 0
-    for rows in transactions.values():
+    for rows in transactions:
         locks = _retention_locks(rows)
         if not locks:  # activation_lock is shared and can overlap other readers.
             continue
@@ -331,6 +368,8 @@ def _retention_lock_window(marks, start_us, end_us):
                        if k not in ("call", "hold") and len(v) == len(samples["hold"])},
         }
         if op in polls:
+            if capacity := _initial_capacity(polls[op], start_us, end_us):
+                by_operation[op]["initial_capacity"] = capacity
             committed = [poll for _, poll in polls[op] if start_us <= poll["commit_us"] < end_us]
             if (work := _scheduler_work(committed)) is not None:
                 by_operation[op]["scheduler_work"] = work
@@ -944,6 +983,7 @@ def shared_waves(root):
     points = [(base, target)] + [(s["completed_ms"], s["receipts"]) for s in samples]
     points.append((cuts[-1], 0))
     marks = _shared_marks(root, len(lifetimes), cleanup["completed"])
+    transactions = _retention_transactions(marks) if marks is not None else None
     worker_times = _shared_worker_times(marks, len(lifetimes)) if marks and cleanup["completed"] else None
     poll_clocks = _shared_poll_clocks(marks, worker_times)
     windows = {}
@@ -978,9 +1018,9 @@ def shared_waves(root):
             "expiry": _wave_expiry(rows, start, end)}
         if worker_times:
             window["worker_queue"] = _shared_worker_queue(worker_times, start * 1000, end * 1000)
-        if marks is not None:
+        if transactions is not None:
             try:
-                window["retention_lock"], attempts = _retention_lock_window(marks, start * 1000, end * 1000)
+                window["retention_lock"], attempts = _retention_lock_window(transactions, start * 1000, end * 1000)
             except _ReversedLockClock as error:
                 # Refuse the entire affected window. Preserve independent
                 # windows, observer counts and drain verification.

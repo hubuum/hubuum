@@ -1855,6 +1855,15 @@ fn standard_claim_request() -> StorageTaskClaimRequest {
     .with_kinds(TaskWorkerKinds::STANDARD)
 }
 
+// An import must not depend on which other kinds are still registered.
+// Supply the deployment's reserved internal slot in this fixture.
+async fn register_spare_worker(storage: &PostgresStorage) -> StorageTaskClaimRequest {
+    use hubuum_storage_core::TaskExecutionStorage;
+    let spare = standard_claim_request();
+    assert!(storage.claim_next_task(spare).await.unwrap().is_none());
+    spare
+}
+
 async fn before_worker_commit<A: Future, B: Future>(
     held: A,
     other: B,
@@ -2105,10 +2114,8 @@ async fn standard_claim_and_protected_completion_overlap(#[case] claim_first: bo
         };
         task
     };
-    // The scheduler reserves one internal slot. Register a spare so the second
-    // import can start even with the first task's capacity release uncommitted.
-    let [spare, first, second] = std::array::from_fn(|_| standard_claim_request());
-    assert!(storage.claim_next_task(spare).await.unwrap().is_none());
+    let spare = register_spare_worker(&storage).await;
+    let [first, second] = std::array::from_fn(|_| standard_claim_request());
     let request = fixture.request();
     let lookup = request.receipt_binding().unwrap().lookup().clone();
     let original = activate(request).await;
@@ -2173,6 +2180,7 @@ async fn claim_skips_an_uncommitted_activation_until_its_checkpoint_is_visible()
     let _guard = CONTROL_TEST_LOCK.lock().await;
     let fixture = AdmissionFixture::new().await;
     let storage = fixture.runtime();
+    let spare = register_spare_worker(&storage).await;
     let admission = protected_admission(&storage, fixture.request()).await;
     let worker = standard_claim_request();
     let result = before_worker_commit(
@@ -2181,7 +2189,7 @@ async fn claim_skips_an_uncommitted_activation_until_its_checkpoint_is_visible()
     )
     .await;
     let after = storage.claim_next_task(worker).await;
-    fixture.unregister_workers(&[worker]).await;
+    fixture.unregister_workers(&[spare, worker]).await;
     fixture.finish().await;
 
     let (activated, during) = result.expect("poll should skip the uncommitted task");
@@ -2335,13 +2343,16 @@ async fn standard_claim_checks_maintenance_capacity_and_poll_time_together() {
     let _guard = CONTROL_TEST_LOCK.lock().await;
     let fixture = AdmissionFixture::new().await;
     let storage = fixture.runtime();
+    let spare = register_spare_worker(&storage).await;
     let admission = protected_admission(&storage, fixture.request()).await;
     let TaskActivationOutcome::Activated(task) =
         storage.activate_task_submission(admission).await.unwrap()
     else {
         panic!("fixture must activate the task");
     };
-    let (claim, queries) = capture_queries(storage.claim_next_task(standard_claim_request())).await;
+    let request = standard_claim_request();
+    let (claim, queries) = capture_queries(storage.claim_next_task(request)).await;
+    fixture.unregister_workers(&[spare, request]).await;
     fixture.finish().await;
 
     assert_eq!(claim.unwrap().unwrap().task().id(), task.id());
@@ -2350,9 +2361,63 @@ async fn standard_claim_checks_maintenance_capacity_and_poll_time_together() {
         1,
         "{queries:?}"
     );
-    // Retention, maintenance and capacity, due archive wait, scheduler,
-    // lifecycle event and execution fence.
-    assert_eq!(queries.domain_queries(), 6, "{queries:?}");
+    let paired = |first: &str, second: &str| {
+        queries
+            .query_counts()
+            .iter()
+            .filter(|(sql, _)| sql.contains(first) && sql.contains(second))
+            .map(|(_, n)| n)
+            .sum::<usize>()
+    };
+    assert_eq!(
+        paired("archive_wait_started_at", "hubuum_schedule_task("),
+        1,
+        "{queries:?}"
+    );
+    assert_eq!(
+        paired(
+            "INSERT INTO \"events\"",
+            "hubuum_record_task_execution_claim("
+        ),
+        1,
+        "{queries:?}"
+    );
+    // Retention, maintenance and capacity, guarded lease, event with fence.
+    assert_eq!(queries.domain_queries(), 4, "{queries:?}");
+}
+
+#[cfg(feature = "query-capture")]
+#[tokio::test]
+async fn idle_standard_poll_registers_without_a_validation_event_or_fence() {
+    use hubuum_storage_core::TaskExecutionStorage;
+    use hubuum_storage_postgres::capture_queries;
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let request = standard_claim_request();
+    let (claim, queries) = capture_queries(storage.claim_next_task(request)).await;
+    let registered = with_transaction(&fixture.pool, async |connection| {
+        assume_owner(connection).await?;
+        let count = sql_query(
+            "DELETE FROM hubuum_control.task_workers WHERE worker_identity=$1::uuid
+                AND task_identity IS NULL AND lease_token IS NULL",
+        )
+        .bind::<Text, _>(request.worker().as_string())
+        .execute(connection)
+        .await?;
+        Ok::<_, PostgresStorageError>(count)
+    })
+    .await;
+    fixture.finish().await;
+
+    assert!(claim.unwrap().is_none());
+    assert_eq!(registered.unwrap(), 1);
+    assert_eq!(
+        queries.queries_matching("hubuum_record_task_execution_claim("),
+        0
+    );
+    assert_eq!(queries.domain_queries(), 3, "{queries:?}");
 }
 
 #[tokio::test]
@@ -2395,6 +2460,19 @@ async fn invalid_claim_projection_rolls_back_the_lease_and_scheduler_turn() {
     let failed = storage.claim_next_task(request).await;
     let after = storage.task_capacity_snapshot().await.unwrap();
     let persisted = storage.get_task_access(id).await;
+    let leaked = with_transaction(&fixture.pool, async |connection| {
+        assume_owner(connection).await?;
+        let row = sql_query(
+            "SELECT EXISTS (SELECT FROM hubuum_control.task_execution_claims WHERE task_id=$1)
+                OR EXISTS (SELECT FROM public.events WHERE entity_type='task'
+                    AND entity_id=$1 AND action='validating') AS allowed",
+        )
+        .bind::<Integer, _>(id.id())
+        .get_result::<Flag>(connection)
+        .await?;
+        Ok::<_, PostgresStorageError>(row.allowed)
+    })
+    .await;
 
     with_transaction(&fixture.pool, async |connection| {
         assume_owner(connection).await?;
@@ -2407,8 +2485,10 @@ async fn invalid_claim_projection_rolls_back_the_lease_and_scheduler_turn() {
     .await
     .unwrap();
     let retry = storage.claim_next_task(request).await;
+    fixture.unregister_workers(&[request]).await;
     fixture.finish().await;
 
+    assert!(!leaked.unwrap(), "rejected claim left a fence or event");
     let Err(error) = failed else {
         panic!("a claim with inverted timestamps must be rejected");
     };

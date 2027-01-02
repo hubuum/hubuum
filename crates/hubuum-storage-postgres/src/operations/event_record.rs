@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use diesel::dsl::sql;
 use diesel::prelude::{ExpressionMethods, QueryDsl};
-use diesel::sql_types::{Bool, Text};
+use diesel::sql_types::{Bool, Integer, Jsonb, Text, Uuid as SqlUuid};
 use diesel::{Insertable, OptionalExtension, SelectableHelper};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::CollectionId;
@@ -85,6 +85,39 @@ pub async fn append_event(
         .returning(StoredEventProjection::as_returning())
         .get_result::<StoredEventProjection>(connection)
         .await?;
+    recorded_event(row)
+}
+
+diesel::define_sql_function! {
+    #[sql_name = "public.hubuum_record_task_execution_claim"]
+    fn persist_task_claim(task: Integer, token: SqlUuid) -> Jsonb;
+}
+
+/// Record the execution fence only for an inserted validation event. Both
+/// writes roll back if either the stored event or the fence is malformed.
+pub(super) async fn append_task_claim_event(
+    connection: &mut PostgresConnection,
+    event: &NewEvent,
+    token: Uuid,
+) -> Result<serde_json::Value, PostgresStorageError> {
+    let task = event
+        .task_id()
+        .ok_or_else(|| PostgresStorageError::internal("Task claim event has no task provenance"))?;
+    let (row, material) = diesel::insert_into(crate::schema::events::table)
+        .values(NewEventRow::from(event))
+        .returning((
+            StoredEventProjection::as_returning(),
+            persist_task_claim(task.id(), token),
+        ))
+        .get_result::<(StoredEventProjection, serde_json::Value)>(connection)
+        .await?;
+    recorded_event(row)?;
+    Ok(material)
+}
+
+fn recorded_event(
+    row: StoredEventProjection,
+) -> Result<StorageRecordedEvent, PostgresStorageError> {
     log_event_append(&row);
     row.into_audit_event(&HashMap::new())
 }

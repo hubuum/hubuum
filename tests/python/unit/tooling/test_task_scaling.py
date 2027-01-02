@@ -236,6 +236,49 @@ class TaskScalingTests(unittest.TestCase):
                 polls[1].update(task_entries=entries, task_blocks=blocks)
                 retention_lock_summary(self.rows, 0, 400)
 
+    def test_initial_capacity_uses_the_first_lock_and_whole_polls_by_commit(self):
+        polls = [r for r in self.rows if r["phase"] == "selection"]
+        for poll, (start, end) in zip(polls, [(66, 69), (165, 166), (265, 270)], strict=True):
+            poll.update(initial_capacity_start_us=start, initial_capacity_end_us=end)
+        self.rows.extend([
+            dict(phase="lock", xid="100", start_us=69, end_us=70, commit_us=100),
+            dict(phase="claim_lock", xid="empty", start_us=222, end_us=223, commit_us=230),
+            dict(phase="selection", xid="empty", task=None, start_us=228, end_us=229, commit_us=230,
+                 initial_capacity_start_us=224, initial_capacity_end_us=228),
+        ])
+        groups = retention_lock_summary(self.rows[::-1], 100, 300)["by_operation"]
+        claims = groups["claim"]["initial_capacity"]
+        self.assertEqual(claims["call"], {"count": 2, "total_us": 4, "p50_us": 1, "p95_us": 3, "max_us": 3})
+        self.assertEqual({k: v["total_us"] for k, v in claims.items()},
+                         {"before_call": 1, "call": 4, "after_call_to_selection": 5, "held_through_commit": 65})
+        self.assertEqual(groups["claim"]["phases"]["pre_selection"]["total_us"], 10)
+        empty = groups["empty_poll"]["initial_capacity"]
+        self.assertEqual({k: v["total_us"] for k, v in empty.items()},
+                         {"before_call": 1, "call": 4, "after_call_to_selection": 0, "held_through_commit": 2})
+
+    def test_initial_capacity_requires_complete_clocks_on_selections_only(self):
+        legacy = retention_lock_summary(self.rows, 0, 400)["by_operation"]["claim"]
+        self.assertNotIn("initial_capacity", legacy)
+        polls = [r for r in self.rows if r["phase"] == "selection"]
+        for poll in polls:
+            poll.update(initial_capacity_start_us=poll["start_us"] - 4, initial_capacity_end_us=poll["start_us"])
+        for start, end in ((None, 70), (False, 70), (65, 70.0), (64, 69), (66, 71), (68, 67)):
+            with self.subTest(start=start, end=end), self.assertRaisesRegex(ValueError, "initial capacity"):
+                polls[0].update(initial_capacity_start_us=start, initial_capacity_end_us=end)
+                retention_lock_summary(self.rows, 0, 400)
+        polls[0].update(initial_capacity_start_us=65, initial_capacity_end_us=70)
+        misplaced = dict(self.rows[0], initial_capacity_start_us=7, initial_capacity_end_us=8)
+        with self.assertRaisesRegex(ValueError, "outside selection"):
+            retention_lock_summary([misplaced, *self.rows[1:]], 0, 400)
+        partial = dict(self.rows[0], initial_capacity_end_us=None)
+        with self.assertRaisesRegex(ValueError, "Incomplete initial capacity"):
+            retention_lock_summary([partial, *self.rows[1:]], 0, 400)
+        # Require a consistent probe even for selections outside this window.
+        for missing, key in enumerate(("initial_capacity_start_us", "initial_capacity_end_us"), 1):
+            del polls[0][key]
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "initial capacity"):
+                retention_lock_summary(self.rows, 101, 400)
+
     def test_receipt_admission_relock_splits_one_hold_even_if_marks_are_unordered(self):
         rows = [dict(phase="lock", xid="x", start_us=15, end_us=16, commit_us=20),
                 dict(phase="prepared", xid="x", commit_us=20),
@@ -789,6 +832,22 @@ class SharedWaveTests(unittest.TestCase):
         self.assertIn("worker_polls", windows["120-360"])
         claims = windows["120-360"]["retention_lock"]["by_operation"]["claim"]
         self.assertEqual(claims["hold"]["count"], 5)
+
+    def test_reversed_initial_capacity_clock_preserves_independent_windows(self):
+        rows = self.traced_marks()
+        for row in rows:
+            if row["phase"] == "selection":
+                row.update(initial_capacity_start_us=row["start_us"] - 4, initial_capacity_end_us=row["start_us"])
+            else:
+                row.update(initial_capacity_start_us=None, initial_capacity_end_us=None)
+        first = next(row for row in rows if row["phase"] == "selection")
+        first["initial_capacity_end_us"] = first["initial_capacity_start_us"] - 1
+        write_json(self.root / "marks.json", rows)
+        windows = self.report()["windows"]
+        for name in ("0-120", "0-360"):
+            self.assertIn("unavailable", windows[name]["retention_lock"])
+        claim = windows["120-360"]["retention_lock"]["by_operation"]["claim"]
+        self.assertEqual(claim["initial_capacity"]["call"]["count"], 5)
 
     def test_unlocked_poll_and_cleanup_marks_are_rejected(self):
         for phase in ("selection", "purged", "retired"):

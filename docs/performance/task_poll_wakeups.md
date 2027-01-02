@@ -190,14 +190,13 @@ These are overlaps. An ordinary claim can run alongside a settlement.
 The trace cannot establish which transaction blocked another.
 See the [writer lock order](task_receipt_writers.md#how-a-claim-can-pass-a-waiting-writer).
 
-**The next measurement should separate the initial capacity lock
-from the rest of the claim.** Almost all the increase in successful
+The [capacity comparison](task_claim_capacity.md) measures the first
+acquisition separately. Almost all the increase in successful
 claim hold time from four to eight workers came before scheduling.
 That interval includes the [capacity gate, maintenance checks and
 client round trips](../../crates/hubuum-storage-postgres/src/operations/task_execution.rs).
-The existing scheduler counter measures a later acquisition. Time
-the first acquisition on both builds before changing lock order or
-lease handling.
+The scheduler counter measures a later acquisition on a lock the
+worker already holds.
 
 ## Measurement and verification
 

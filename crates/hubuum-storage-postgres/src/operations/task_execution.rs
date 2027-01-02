@@ -1,7 +1,8 @@
 //! PostgreSQL-owned task worker state machine.
 use hubuum_storage_core::artifacts::VerifiedArtifact;
 use hubuum_storage_core::{
-    HistoryArchiveReadyResult, HistoryArchiveRetrievalAccess, HistoryArchiveTaskResultPublication,
+    HistoryArchiveReadyResult, HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalPoll,
+    HistoryArchiveTaskResultPublication,
 };
 use hubuum_storage_core::{StorageBackupTaskContent, TaskOutputMetadata};
 
@@ -33,12 +34,12 @@ use hubuum_storage_core::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::operations::event_record::append_event;
+use crate::operations::event_record::{append_event, append_task_claim_event};
 use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
 
 use super::database_now;
 use super::schema_evolution::mark_schema_work_failed_on;
-use super::task_control::LeasePoll;
+use super::task_control::WAITING_ARCHIVE;
 use super::task_retention::{self, LockedSettlement};
 use super::task_rows::TaskRow;
 
@@ -166,7 +167,14 @@ pub async fn claim_next_task(
                     if request.kinds().contains(StorageTaskKind::ArchiveQuery) {
                         super::task_control::resume_due_archive_wait(connection, poll_at).await?;
                     }
-                    schedule_and_lease(connection, request, lease_milliseconds).await
+                    schedule_and_lease(connection, request, lease_milliseconds, None)
+                        .await?
+                        .break_value()
+                        .ok_or_else(|| {
+                            PostgresStorageError::database(
+                                "Unexpected archive retry under the full coordinator",
+                            )
+                        })
                 })
                 .await?
         }
@@ -205,13 +213,11 @@ async fn try_lease(
             let Some(poll_at) = lock_claim_capacity(connection).await? else {
                 return Ok(ControlFlow::Break(None));
             };
-            match super::task_control::lease_poll(connection, request.kinds(), poll_at).await? {
-                LeasePoll::Draining => Ok(ControlFlow::Break(None)),
-                LeasePoll::ResumeArchive => Ok(ControlFlow::Continue(())),
-                LeasePoll::Ready => schedule_and_lease(connection, request, lease_milliseconds)
-                    .await
-                    .map(ControlFlow::Break),
-            }
+            let archive_cutoff = request
+                .kinds()
+                .contains(StorageTaskKind::ArchiveQuery)
+                .then(|| poll_at - HistoryArchiveRetrievalPoll::RECHECK_INTERVAL);
+            schedule_and_lease(connection, request, lease_milliseconds, archive_cutoff).await
         })
         .await
 }
@@ -220,7 +226,8 @@ async fn schedule_and_lease(
     connection: &mut PostgresConnection,
     request: StorageTaskClaimRequest,
     lease_milliseconds: i64,
-) -> Result<Option<StorageTaskClaim>, PostgresStorageError> {
+    archive_cutoff: Option<NaiveDateTime>,
+) -> Result<ControlFlow<Option<StorageTaskClaim>>, PostgresStorageError> {
     let worker = Uuid::parse_str(&request.worker().as_string()).expect("typed worker identity");
     let supported: Vec<_> = request
         .kinds()
@@ -252,29 +259,77 @@ async fn schedule_and_lease(
         .execute(connection)
         .await?;
     }
+    #[derive(QueryableByName)]
+    struct Selection {
+        #[diesel(sql_type = Bool)]
+        resume_archive: bool,
+        #[diesel(sql_type = Nullable<Integer>)]
+        scheduled_id: Option<i32>,
+        #[diesel(embed)]
+        task: Option<TaskRow>,
+    }
+
     let claim_token = Uuid::new_v4();
-    // The materialized candidate runs once. Its lock, scheduler turn,
-    // task lease and worker binding commit with the lifecycle event.
-    let row = diesel::sql_query(
-        "WITH candidate AS MATERIALIZED (SELECT public.hubuum_schedule_task($1,$2,$3) AS id) \
-         UPDATE public.tasks AS task SET status='validating', \
-         started_at=coalesce(task.started_at,statement_timestamp() AT TIME ZONE 'UTC'), \
-         lease_token=$4, \
-         lease_expires_at=(clock_timestamp() AT TIME ZONE 'UTC')+$3*interval '1 millisecond', \
-         attempt_count=task.attempt_count+1, updated_at=statement_timestamp() AT TIME ZONE 'UTC' \
-         FROM candidate WHERE task.id=candidate.id RETURNING task.*,
-         task.logical_identity #>> '{subject,identity,identity}' AS stable_identity",
-    )
+    // Use a fresh statement after the capacity wait. A due archive might
+    // settle a receipt, so a lease-only transaction must finish without
+    // invoking the scheduler and retry under the full coordinator.
+    // Materialize its decision once, including registration on an idle
+    // queue. A NULL cutoff means there is no archive wait to check.
+    let selection = diesel::sql_query(format!(
+        "WITH poll AS MATERIALIZED (
+             SELECT state='normal' AS normal,
+                    $5::timestamp IS NOT NULL AND EXISTS (
+                        SELECT FROM public.tasks WHERE {WAITING_ARCHIVE}
+                        AND archive_wait_started_at <= $5
+                    ) AS due
+             FROM public.system_maintenance WHERE id=1
+         ), candidate AS MATERIALIZED (
+             SELECT normal AND due AS resume_archive,
+                    CASE WHEN normal AND NOT due THEN public.hubuum_schedule_task($1,$2,$3) END AS scheduled_id
+             FROM poll
+         ), leased AS (
+             UPDATE public.tasks AS task SET status='validating',
+                 started_at=coalesce(task.started_at,statement_timestamp() AT TIME ZONE 'UTC'),
+                 lease_token=$4,
+                 lease_expires_at=(clock_timestamp() AT TIME ZONE 'UTC')+$3*interval '1 millisecond',
+                 attempt_count=task.attempt_count+1, updated_at=statement_timestamp() AT TIME ZONE 'UTC'
+             FROM candidate WHERE task.id=candidate.scheduled_id RETURNING task.*,
+                 task.logical_identity #>> '{{subject,identity,identity}}' AS stable_identity
+         )
+         SELECT candidate.resume_archive, candidate.scheduled_id, leased.*
+         FROM candidate LEFT JOIN leased ON true"
+    ))
     .bind::<SqlUuid, _>(worker)
     .bind::<Array<Text>, _>(supported)
     .bind::<BigInt, _>(lease_milliseconds)
     .bind::<SqlUuid, _>(claim_token)
-    .get_result::<TaskRow>(connection)
-    .await
-    .optional()?;
-    let Some(row) = row else {
-        return Ok(None);
+    .bind::<Nullable<Timestamp>, _>(archive_cutoff)
+    .get_result::<Selection>(connection)
+    .await?;
+    // A failed projection of a scheduled row must not commit as an idle poll.
+    let row = match (
+        selection.resume_archive,
+        selection.scheduled_id,
+        selection.task,
+    ) {
+        (true, None, None) => return Ok(ControlFlow::Continue(())),
+        (false, None, None) => return Ok(ControlFlow::Break(None)),
+        (false, Some(id), Some(task)) if task.id == id => task,
+        _ => {
+            return Err(PostgresStorageError::database(
+                "Inconsistent scheduled task lease",
+            ));
+        }
     };
+    let claim = finish_task_claim(connection, row, claim_token).await?;
+    Ok(ControlFlow::Break(Some(claim)))
+}
+
+async fn finish_task_claim(
+    connection: &mut PostgresConnection,
+    row: TaskRow,
+    claim_token: Uuid,
+) -> Result<StorageTaskClaim, PostgresStorageError> {
     let (row, retired) = if stored_task_kind(&row)? == StorageTaskKind::HistoryExpiry {
         // Reader validation shares the claim transaction. Corrupt or
         // unsupported continuation cannot become a failed task whose
@@ -283,17 +338,16 @@ async fn schedule_and_lease(
     } else {
         (row, None)
     };
-    append_task_lifecycle_event(
-        connection,
+    let event = task_lifecycle_event(
         &row,
         StorageTaskEventInput::new(
             StorageTaskStatus::Validating.as_str(),
             "Task claimed for validation",
         ),
         &worker_provenance(&row)?,
-    )
-    .await?;
-    let fence = record_task_execution_claim(connection, row.id, claim_token).await?;
+    )?;
+    let material = append_task_claim_event(connection, &event, claim_token).await?;
+    let fence = decode_claim_fence(material)?;
     // A malformed projection must roll back the scheduler turn, event,
     // fence and lease together. No worker can renew a rejected claim.
     let token = row.lease_token.ok_or_else(|| {
@@ -306,26 +360,23 @@ async fn schedule_and_lease(
         Some(source) => lease.with_retired_warm_source(source),
         None => lease,
     };
-    crate::validate_persisted("task claim", StorageTaskClaim::try_new(task, lease)).map(Some)
+    crate::validate_persisted("task claim", StorageTaskClaim::try_new(task, lease))
 }
 
-/// Persist the admitted image with the backend token while the claiming
-/// transaction still holds the authority lock. Integration fixtures use the
-/// same protocol even when selecting one exact task instead of queue order.
+/// Integration fixtures can claim one exact task without a scheduler event.
+#[cfg(feature = "integration-test-support")]
 pub(crate) async fn record_task_execution_claim(
     connection: &mut PostgresConnection,
     task_id: i32,
     token: Uuid,
 ) -> Result<ApplicationFence, PostgresStorageError> {
-    let material = diesel::select(
-        sql::<Jsonb>("public.hubuum_record_task_execution_claim(")
-            .bind::<Integer, _>(task_id)
-            .sql(",")
-            .bind::<diesel::sql_types::Uuid, _>(token)
-            .sql(")"),
-    )
-    .get_result::<Value>(connection)
-    .await?;
+    let material = diesel::select(super::event_record::persist_task_claim(task_id, token))
+        .get_result::<Value>(connection)
+        .await?;
+    decode_claim_fence(material)
+}
+
+fn decode_claim_fence(material: Value) -> Result<ApplicationFence, PostgresStorageError> {
     let incarnation = serde_json::from_value(material["incarnation"].clone())
         .map_err(|_| PostgresStorageError::database("Invalid task claim incarnation"))?;
     let revision = material["revision"]
@@ -1182,6 +1233,15 @@ pub(super) async fn append_task_lifecycle_event(
     event: StorageTaskEventInput,
     provenance: &MutationProvenance,
 ) -> Result<hubuum_storage_core::StorageRecordedEvent, PostgresStorageError> {
+    let event = task_lifecycle_event(task, event, provenance)?;
+    append_event(connection, &event).await
+}
+
+fn task_lifecycle_event(
+    task: &TaskRow,
+    event: StorageTaskEventInput,
+    provenance: &MutationProvenance,
+) -> Result<NewEvent, PostgresStorageError> {
     let (event_type, message, data) = event.into_parts();
     let action = Action::parse(&event_type).map_err(|_| {
         PostgresStorageError::internal(format!("Unknown task event type '{event_type}'"))
@@ -1199,7 +1259,7 @@ pub(super) async fn append_task_lifecycle_event(
             .map_err(|error| PostgresStorageError::internal(error.to_string()))?
             .with_entity_id(hubuum_events_core::EventEntityId::new(task.id)?)
             .with_mutation_provenance(provenance);
-    append_event(connection, &event).await
+    Ok(event)
 }
 
 pub(super) fn worker_provenance(
