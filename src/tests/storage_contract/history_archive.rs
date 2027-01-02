@@ -2470,6 +2470,10 @@ async fn published_malformed_indexes_have_corrupt_coverage(#[case] overlap: bool
 #[case::historical_denied(1)]
 #[case::revoked_policy(2)]
 #[case::retired_owner(3)]
+#[case::timeline_authorized(4)]
+#[case::timeline_historical_denied(5)]
+#[case::timeline_lost_membership(6)]
+#[case::timeline_renamed(7)]
 #[actix_web::test]
 async fn staging_exhaustion_requires_original_historical_authority(#[case] scenario: u8) {
     with_overflow_backend(async |ctx| {
@@ -2484,6 +2488,7 @@ async fn staging_exhaustion_requires_original_historical_authority(#[case] scena
             .subject()
             .and_then(StorageIdentitySubject::record_identity)
             .unwrap();
+        let start = Utc::now();
         let current_name = prefix("exhaustion_current");
         ctx.storage
             .collection_store()
@@ -2546,7 +2551,7 @@ async fn staging_exhaustion_requires_original_historical_authority(#[case] scena
             resource_id: None,
             attrs: ResourceFields {
                 collection_id: Some(ctx.fixture.collection.id().id()),
-                name: (scenario == 1).then_some(current_name),
+                name: matches!(scenario, 1 | 5).then_some(current_name),
                 ..Default::default()
             },
         });
@@ -2562,12 +2567,64 @@ async fn staging_exhaustion_requires_original_historical_authority(#[case] scena
             let storage = ctx.storage.clone();
             let registration = ctx.registration.take().unwrap();
             let observed = hook_ran.clone();
-            policy.set_authorization_hook_after_calls(2, move || async move {
+            policy.set_authorization_hook_after_calls(1, move || async move {
                 storage.unregister_runtime(registration).await.unwrap();
+                observed.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+        } else if matches!(scenario, 6 | 7) {
+            let storage = ctx.storage.clone();
+            let group = ctx.fixture.owned_group.as_ref().unwrap().id();
+            let principal = ctx.user.principal_id;
+            let collection = ctx.fixture.collection.id();
+            let observed = hook_ran.clone();
+            policy.set_authorization_hook_after_calls(1, move || async move {
+                if scenario == 6 {
+                    storage
+                        .remove_group_member(principal, group, &EventContext::system())
+                        .await
+                        .unwrap()
+                        .into_value();
+                } else {
+                    storage
+                        .collection_store()
+                        .update_collection(
+                            collection,
+                            StorageCollectionUpdate::new(
+                                Some(prefix("changed_during_refusal")),
+                                None,
+                            ),
+                            &EventContext::system(),
+                        )
+                        .await
+                        .unwrap()
+                        .into_value();
+                }
                 observed.store(true, std::sync::atomic::Ordering::SeqCst);
             });
         }
         let context = AppContext::new(storage_handle(&ctx.context), policy);
+        if matches!(scenario, 4..=7) {
+            use crate::services::archive::{HistoryArchiveTimeline, TimelinePredicate};
+            let outcome = HistoryArchiveTimeline::capture(
+                &context,
+                &ctx.subject,
+                None,
+                ctx.fixture.collection.id(),
+                HistoryArchiveCatalogWindow::new(ctx.resource, start, Utc::now()).unwrap(),
+                TimelinePredicate::All,
+                available_until,
+            )
+            .await;
+            match scenario {
+                4 => assert!(matches!(outcome, Err(ApiError::PayloadTooLarge(_)))),
+                5 => assert!(matches!(outcome, Err(ApiError::Forbidden(_)))),
+                _ => {
+                    assert!(hook_ran.load(std::sync::atomic::Ordering::SeqCst));
+                    assert!(matches!(outcome, Err(ApiError::NotFound(_))));
+                }
+            }
+            return;
+        }
         let outcome = HistoryArchiveQuery::capture(
             &context,
             &ctx.subject,

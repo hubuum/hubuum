@@ -2,6 +2,9 @@ use super::*;
 use crate::services::history::segments::SegmentTimelineBudget;
 use crate::test_support::archive_test_runtime_database_url;
 
+mod mixed;
+mod traffic;
+
 #[rstest]
 #[case::original_assignment(false, false)]
 #[case::across_destinations(true, false)]

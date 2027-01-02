@@ -246,6 +246,17 @@ impl Reservations {
         self.withdrawn.contains(&id)
     }
 
+    /// An unenrolled timeline pin cannot use a subscription's read window.
+    /// Withdrawal detaches every slot but keeps a tombstone until reclaim.
+    pub(super) fn is_direct(&self, id: Uuid) -> bool {
+        !self.is_withdrawn(id)
+            && self
+                .consumers
+                .range((id, 0)..=(id, u32::MAX))
+                .next()
+                .is_none()
+    }
+
     pub(super) fn subscription_state(
         &self,
         capture: &HistoryArchiveCapture,
@@ -438,6 +449,28 @@ mod tests {
             },
         ));
         assert_eq!(attempt.due(now + Duration::seconds(elapsed)).is_some(), due);
+    }
+
+    #[rstest]
+    #[case::direct(false, false, true)]
+    #[case::enrolled(true, false, false)]
+    #[case::withdrawn(true, true, false)]
+    fn timeline_requires_a_direct_pin(
+        #[case] enrolled: bool,
+        #[case] withdrawn: bool,
+        #[case] direct: bool,
+    ) {
+        let mut reservations = Reservations::default();
+        let capture = Uuid::new_v4();
+        let consumer = (PrincipalIdentity::generate(), [5; 32]);
+        reservations.consumers.insert((Uuid::new_v4(), 0), consumer);
+        if enrolled {
+            reservations.consumers.insert((capture, 9), consumer);
+        }
+        if withdrawn {
+            reservations.withdraw(capture);
+        }
+        assert_eq!(reservations.is_direct(capture), direct);
     }
 
     #[rstest]

@@ -8,7 +8,6 @@
 
 use hubuum_domain::PrincipalIdentity;
 use hubuum_domain::ResourceIdentity;
-use hubuum_storage_core::HistoryArchivePathCheck;
 use hubuum_storage_core::StorageTaskReadTarget;
 use hubuum_storage_core::artifacts::{DestinationId, TaskArtifactCleanup};
 use hubuum_storage_core::{
@@ -19,6 +18,10 @@ use hubuum_storage_core::{
 };
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
+};
+use hubuum_storage_core::{
+    HistoryArchivePathCheck, HistoryArchiveTimelineCheck, HistoryArchiveTimelineSnapshot,
+    HistoryArchiveTimelineStage,
 };
 use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot};
 use hubuum_storage_core::{
@@ -3316,6 +3319,26 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
         &self,
         check: &HistoryArchivePathCheck,
     ) -> Result<(), StorageError> {
+        fixture_result()
+    }
+    async fn validate_history_archive_timeline(
+        &self,
+        check: &HistoryArchiveTimelineCheck<'_>,
+    ) -> Result<(), StorageError> {
+        fixture_result()
+    }
+    async fn stage_history_archive_timeline(
+        &self,
+        stage: &HistoryArchiveTimelineStage<'_>,
+    ) -> Result<(), StorageError> {
+        fixture_result()
+    }
+    async fn load_history_archive_timeline(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveTimelineSnapshot>, StorageError> {
         fixture_result()
     }
     async fn reserve_history_archive_read(

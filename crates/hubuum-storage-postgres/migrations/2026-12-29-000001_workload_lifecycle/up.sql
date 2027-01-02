@@ -6970,6 +6970,172 @@ BEGIN
 END $resume$;
 REVOKE ALL ON FUNCTION public.hubuum_history_archive_resume_retrieval(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid,text) FROM PUBLIC;
 
+-- Each output fragment shares its source capture's inventory, staging
+-- reservation and reclamation. A hot row is already in the captured material.
+ALTER TABLE hubuum_control.history_archive_captures
+    ADD COLUMN timeline_id uuid, ADD COLUMN timeline_ordinal smallint,
+    ADD COLUMN timeline_header bytea, ADD COLUMN timeline_row bytea;
+ALTER TABLE hubuum_control.history_archive_captures ADD CONSTRAINT archive_timeline_member CHECK (
+    (timeline_id IS NULL AND timeline_ordinal IS NULL AND timeline_header IS NULL AND timeline_row IS NULL)
+    OR (timeline_id IS NOT NULL AND timeline_id <> '00000000-0000-0000-0000-000000000000'::uuid
+        AND timeline_ordinal IS NOT NULL AND timeline_ordinal BETWEEN 0 AND 999
+        AND (timeline_ordinal=0)=(timeline_header IS NOT NULL)
+        AND (timeline_header IS NULL OR octet_length(timeline_header) BETWEEN 1 AND 262144)
+        AND (timeline_row IS NULL OR (octet_length(timeline_row) BETWEEN 1 AND 4194304
+            AND jsonb_typeof(material #> '{hot,verified_primary_v1}') IS NOT DISTINCT FROM 'object')))
+) NOT VALID;
+ALTER TABLE hubuum_control.history_archive_captures VALIDATE CONSTRAINT archive_timeline_member;
+CREATE UNIQUE INDEX history_archive_timeline_members ON hubuum_control.history_archive_captures
+    (timeline_id,timeline_ordinal) WHERE timeline_id IS NOT NULL; -- hubuum-compat: bounded-transactional-index
+
+-- A new reader can check only the ordered pins already enrolled for its
+-- checkpoint. Direct pins still require the original producer and runtime.
+CREATE FUNCTION public.hubuum_history_archive_validate_timeline(
+    parent uuid, parent_token uuid, child uuid, child_token uuid, runtime uuid, runtime_token uuid,
+    image uuid, deletion bigint, history bigint, generation bigint, deadline timestamptz,
+    subject uuid, actor uuid, common_fields jsonb, pins jsonb, checkpoint uuid)
+RETURNS TABLE(unchanged boolean, observed_at timestamptz)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $timeline$
+DECLARE binding jsonb; direct boolean; cutoff timestamptz;
+BEGIN
+    IF current_setting('transaction_isolation') <> 'repeatable read'
+       OR hubuum_control.archive_retrieval_reader(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation) IS NOT TRUE THEN
+        RAISE EXCEPTION 'Archive timeline reader is unavailable' USING ERRCODE='55000';
+    END IF;
+    IF jsonb_typeof(common_fields) IS DISTINCT FROM 'object' OR jsonb_typeof(pins) IS DISTINCT FROM 'array'
+       OR jsonb_array_length(pins) NOT BETWEEN 1 AND 1000
+       OR public.hubuum_history_archive_resource_available(subject) IS NOT TRUE THEN RETURN; END IF;
+    binding := jsonb_build_object('selection',jsonb_build_object('resource',subject));
+    IF checkpoint IS NULL THEN
+        binding := binding || jsonb_build_object('runtime',runtime, 'execution',jsonb_build_object('parent',parent,'child',child));
+    ELSIF (common_fields #>> '{fence,incarnation}')::uuid IS DISTINCT FROM image
+          OR (common_fields #>> '{fence,revision}')::bigint IS DISTINCT FROM deletion
+          OR (common_fields #>> '{execution,history,authority_revision}')::bigint IS DISTINCT FROM history
+          OR (common_fields #>> '{execution,generation}')::bigint IS DISTINCT FROM generation THEN
+        RETURN;
+    END IF;
+    -- Keep missing rows in the aggregate. Hash only the potentially large
+    -- description, with no serialization or timezone assumptions for metadata.
+    -- Check the binding after the ID join so a hash join need not decompress
+    -- unrelated captures belonging to the same actor.
+    SELECT min(c.expires_at),
+           bool_and(c.id IS NOT NULL AND c.material @> binding AND NOT c.retrieval_withdrawn AND NOT EXISTS (
+               SELECT 1 FROM hubuum_control.archive_retrieval_consumers s WHERE s.capture_id=c.id)),
+           bool_and((checkpoint IS NULL OR (c.timeline_id IS NOT DISTINCT FROM checkpoint
+                     AND c.timeline_ordinal IS NOT DISTINCT FROM p.n-1)) AND
+                    CASE WHEN jsonb_typeof(c.material #> '{hot,payload,description}')='string'
+                    THEN jsonb_set(c.material,'{hot,payload,description}',to_jsonb(encode(
+                        sha256(convert_to(c.material #>> '{hot,payload,description}', 'UTF8')), 'hex')),false)
+                    ELSE c.material END IS NOT DISTINCT FROM (common_fields || p.pin))
+        INTO cutoff, direct, unchanged
+        FROM jsonb_array_elements(pins) WITH ORDINALITY AS p(pin,n)
+        LEFT JOIN hubuum_control.history_archive_captures c
+            ON c.id=(p.pin->>'id')::uuid AND c.principal=actor;
+    observed_at := clock_timestamp();
+    IF direct AND observed_at < cutoff AND observed_at < deadline THEN RETURN NEXT; END IF;
+END $timeline$;
+REVOKE ALL ON FUNCTION public.hubuum_history_archive_validate_timeline(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid,jsonb,jsonb,uuid) FROM PUBLIC;
+
+CREATE FUNCTION public.hubuum_history_archive_stage_timeline(
+    parent uuid, parent_token uuid, child uuid, child_token uuid, runtime uuid, runtime_token uuid,
+    image uuid, deletion bigint, history bigint, generation bigint, deadline timestamptz,
+    subject uuid, actor uuid, common_fields jsonb, pins jsonb, checkpoint uuid, header bytea, bodies bytea[])
+RETURNS TABLE(unchanged boolean, observed_at timestamptz)
+LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $stage$
+DECLARE used bigint; extra bigint; largest integer; inputs bigint; cutoff timestamptz; members integer; updated integer;
+BEGIN
+    SELECT decision.unchanged,decision.observed_at INTO unchanged,observed_at
+        FROM public.hubuum_history_archive_validate_timeline(parent,parent_token,child,child_token,
+            runtime,runtime_token,image,deletion,history,generation,deadline,subject,actor,common_fields,pins,NULL) decision;
+    IF NOT FOUND THEN RETURN; END IF;
+    IF NOT unchanged OR cardinality(bodies)<>jsonb_array_length(pins)
+       OR checkpoint='00000000-0000-0000-0000-000000000000'::uuid OR octet_length(header) NOT BETWEEN 1 AND 262144
+       OR EXISTS (SELECT 1 FROM hubuum_control.history_archive_captures WHERE timeline_id=checkpoint) THEN
+        unchanged := false;
+        RETURN NEXT;
+        RETURN;
+    END IF;
+
+    -- Use the same lock order as capture reclamation. An attachment made
+    -- since this snapshot also changes the retrieval counter, aborting the
+    -- write before publishing an already-subscribed member.
+    SELECT bytes INTO STRICT used FROM hubuum_control.history_archive_capture_capacity WHERE id=1 FOR UPDATE;
+    SELECT count(DISTINCT m.id),sum(m.charge),max(m.bytes+m.charge),sum(m.input_bytes),min(m.expires_at)
+        INTO members,extra,largest,inputs,cutoff FROM (
+            SELECT c.id,c.bytes,c.expires_at,octet_length(c.material::text) AS input_bytes,
+                   32+COALESCE(octet_length(p.body),0)+CASE WHEN p.n=1 THEN octet_length(header) ELSE 0 END AS charge
+            FROM ROWS FROM (jsonb_array_elements(pins),unnest(bodies)) WITH ORDINALITY AS p(pin,body,n)
+            JOIN hubuum_control.history_archive_captures c ON c.id=(p.pin->>'id')::uuid
+            WHERE c.timeline_id IS NULL AND NOT (c.material ?| ARRAY['task_id','movement','receipt_scope','read_budget_root'])
+            ORDER BY c.id FOR UPDATE OF c
+        ) m;
+    IF members<>jsonb_array_length(pins) THEN
+        unchanged := false;
+        RETURN NEXT;
+        RETURN;
+    END IF;
+    PERFORM 1 FROM hubuum_control.archive_retrieval_capacity WHERE id=1 FOR SHARE;
+    IF clock_timestamp()>=LEAST(cutoff,deadline) THEN RETURN; END IF;
+    -- Check the size PostgreSQL will send on reload as well as the shared
+    -- adapter's canonical limit. JSONB text can include extra whitespace.
+    IF inputs>67108864 OR extra-32*members>16777216 OR largest>5242880 OR used+extra>1073741824 THEN
+        RAISE EXCEPTION 'Archive timeline staging capacity exhausted' USING ERRCODE='54000';
+    END IF;
+    UPDATE hubuum_control.history_archive_captures c
+       SET timeline_id=checkpoint, timeline_ordinal=p.n-1,
+           timeline_header=CASE WHEN p.n=1 THEN header END, timeline_row=p.body,
+           bytes=c.bytes+32+COALESCE(octet_length(p.body),0)+CASE WHEN p.n=1 THEN octet_length(header) ELSE 0 END
+      FROM ROWS FROM (jsonb_array_elements(pins),unnest(bodies)) WITH ORDINALITY AS p(pin,body,n)
+      WHERE c.id=(p.pin->>'id')::uuid AND c.timeline_id IS NULL;
+    GET DIAGNOSTICS updated = ROW_COUNT;
+    UPDATE hubuum_control.history_archive_capture_capacity SET bytes=bytes+extra WHERE id=1;
+    observed_at := clock_timestamp();
+    IF updated<>members OR observed_at>=LEAST(cutoff,deadline) THEN
+        RAISE EXCEPTION 'Archive source unavailable' USING ERRCODE='55000';
+    END IF;
+    RETURN NEXT;
+END $stage$;
+REVOKE ALL ON FUNCTION public.hubuum_history_archive_stage_timeline(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid,jsonb,jsonb,uuid,bytea,bytea[]) FROM PUBLIC;
+
+-- Never filter out an unavailable member and return the remainder. Check
+-- aggregate limits before transferring any material to the reader.
+CREATE FUNCTION public.hubuum_history_archive_load_timeline(
+    parent uuid, parent_token uuid, child uuid, child_token uuid, runtime uuid, runtime_token uuid,
+    image uuid, deletion bigint, history bigint, generation bigint, deadline timestamptz,
+    checkpoint uuid, actor uuid)
+RETURNS TABLE(ordinal smallint, material text, header bytea, body bytea)
+LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $load$
+DECLARE subject uuid; cutoff timestamptz; direct boolean; inputs bigint; output_bytes bigint;
+BEGIN
+    IF current_setting('transaction_isolation') <> 'repeatable read'
+       OR hubuum_control.archive_retrieval_reader(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation) IS NOT TRUE THEN
+        RAISE EXCEPTION 'Archive timeline reader is unavailable' USING ERRCODE='55000';
+    END IF;
+    SELECT (c.material #>> '{selection,resource}')::uuid INTO subject
+        FROM hubuum_control.history_archive_captures c
+        WHERE c.timeline_id=checkpoint AND c.timeline_ordinal=0 AND c.principal=actor;
+    IF subject IS NULL OR public.hubuum_history_archive_resource_available(subject) IS NOT TRUE THEN RETURN; END IF;
+    SELECT min(c.expires_at),count(*)=max(c.timeline_ordinal)+1 AND bool_and(
+               c.principal=actor AND NOT c.retrieval_withdrawn
+               AND (c.material #>> '{selection,resource}')::uuid IS NOT DISTINCT FROM subject
+               AND (c.material #>> '{fence,incarnation}')::uuid IS NOT DISTINCT FROM image
+               AND (c.material #>> '{fence,revision}')::bigint IS NOT DISTINCT FROM deletion
+               AND (c.material #>> '{execution,history,authority_revision}')::bigint IS NOT DISTINCT FROM history
+               AND (c.material #>> '{execution,generation}')::bigint IS NOT DISTINCT FROM generation
+               AND NOT EXISTS (SELECT 1 FROM hubuum_control.archive_retrieval_consumers s WHERE s.capture_id=c.id)),
+           sum(octet_length(c.material::text)),
+           sum(COALESCE(octet_length(c.timeline_header),0)+COALESCE(octet_length(c.timeline_row),0))
+        INTO cutoff,direct,inputs,output_bytes FROM hubuum_control.history_archive_captures c
+        WHERE c.timeline_id=checkpoint;
+    IF direct IS NOT TRUE OR clock_timestamp()>=LEAST(cutoff,deadline) THEN RETURN; END IF;
+    IF inputs>67108864 OR output_bytes>16777216 THEN
+        RAISE EXCEPTION 'Archive timeline staging capacity exhausted' USING ERRCODE='54000';
+    END IF;
+    RETURN QUERY SELECT c.timeline_ordinal,c.material::text,c.timeline_header,c.timeline_row
+        FROM hubuum_control.history_archive_captures c WHERE c.timeline_id=checkpoint;
+END $load$;
+REVOKE ALL ON FUNCTION public.hubuum_history_archive_load_timeline(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid) FROM PUBLIC;
+
 -- Archive query task vocabulary.
 
 SELECT singleton FROM hubuum_control.task_policy WHERE singleton FOR UPDATE;

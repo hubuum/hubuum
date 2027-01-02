@@ -2,7 +2,7 @@
 use super::{AppContext, EventContext, StorageHandle, prefix};
 use crate::middlewares::{actor_context, history_publication, reject_during_maintenance};
 use actix_web::{App, HttpServer, dev::Server, middleware::from_fn, web};
-use hubuum_domain::{TaskId, TaskIdentity};
+use hubuum_domain::{PrincipalId, TaskId, TaskIdentity};
 use hubuum_storage_core::{
     HistoryArchiveTaskQuery, LocalIdentityCredentialStorage, StorageLocalPasswordReset,
 };
@@ -46,6 +46,22 @@ pub(super) fn listen(context: AppContext) -> (String, Server) {
 pub(super) struct Login {
     session_id: uuid::Uuid,
     access_token: String,
+}
+
+impl Login {
+    pub(super) async fn principal(&self, context: &AppContext) -> PrincipalId {
+        use crate::models::Token;
+        use crate::services::authentication::authenticate_bearer_token;
+        let credential = Token::try_from(self.access_token.clone()).unwrap();
+        let authenticated = authenticate_bearer_token(context, &credential)
+            .await
+            .unwrap();
+        assert!(!authenticated.is_permission_scoped() && !authenticated.is_resource_scoped());
+        authenticated.principal_id()
+    }
+    pub(super) fn session_id(&self) -> uuid::Uuid {
+        self.session_id
+    }
 }
 
 #[derive(Deserialize)]
@@ -147,6 +163,11 @@ impl Api {
             String::from_utf8_lossy(&body)
         );
         let reference = serde_json::from_slice(&body).unwrap();
+        self.logout(&session).await;
+        (session, reference)
+    }
+
+    pub(super) async fn logout(&self, session: &Login) {
         let logout = self
             .client
             .post(format!("{}/api/v1/auth/logout", self.origin))
@@ -155,7 +176,6 @@ impl Api {
             .await
             .unwrap();
         assert_eq!(logout.status(), StatusCode::OK);
-        (session, reference)
     }
 
     pub(super) async fn discover(

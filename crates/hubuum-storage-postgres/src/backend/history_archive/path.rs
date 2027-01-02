@@ -20,15 +20,21 @@ fn evidence(
         .ok_or_else(absent)
 }
 
-async fn check_resources(
+/// Recheck the live facts presented to policy for a path or one collection
+/// timeline. Only a path additionally requires a root with no parent.
+pub(super) async fn check_access(
     connection: &mut PostgresConnection,
-    check: &HistoryArchivePathCheck,
+    principal: &StorageAuthorizationPrincipal,
+    actor: PrincipalIdentity,
+    local_admin: Option<&StorageAuthorizationGroupMembershipQuery>,
+    readers: &[(CollectionId, ResourceIdentity, &str)],
+    boundary: Option<(CollectionId, ResourceIdentity)>,
 ) -> Result<(), PostgresStorageError> {
-    let ids = check
-        .pins()
+    let expected = readers
         .iter()
-        .map(|pin| pin.collection().id())
-        .chain(std::iter::once(check.boundary().id()));
+        .map(|&(id, resource, name)| (id, resource, Some(name)))
+        .chain(boundary.map(|(id, resource)| (id, resource, None)));
+    let ids = expected.clone().map(|(id, _, _)| id.id());
     let rows = collections::table
         .filter(collections::id.eq_any(ids))
         .select((
@@ -39,15 +45,6 @@ async fn check_resources(
         ))
         .load::<(i32, String, Option<Value>, Option<i32>)>(connection)
         .await?;
-    let expected = check
-        .pins()
-        .iter()
-        .map(|pin| (pin.collection(), pin.resource(), Some(pin.current_name())))
-        .chain(std::iter::once((
-            check.boundary(),
-            check.boundary_resource(),
-            None,
-        )));
     for (id, resource, name) in expected {
         let (_, current, value, parent) = rows
             .iter()
@@ -68,14 +65,7 @@ async fn check_resources(
             return Err(absent());
         }
     }
-    Ok(())
-}
-
-async fn check_principal(
-    connection: &mut PostgresConnection,
-    check: &HistoryArchivePathCheck,
-) -> Result<(), PostgresStorageError> {
-    let id = check.principal().principal_id();
+    let id = principal.principal_id();
     let value = principals::table
         .find(id.id())
         .select(principals::logical_identity)
@@ -84,21 +74,20 @@ async fn check_principal(
         .optional()?
         .flatten();
     let subject = evidence(value, StorageIdentityTarget::Principal(id))?;
-    if !matches!(subject, StorageIdentitySubject::Principal { identity } if identity.known_identity() == Some(check.actor()))
-        || authorization::principal_on(connection, id.id()).await? != *check.principal()
+    if !matches!(subject, StorageIdentitySubject::Principal { identity } if identity.known_identity() == Some(actor))
+        || authorization::principal_on(connection, id.id()).await? != *principal
     {
         return Err(absent());
     }
-    if let Some(admin) = check.local_admin()
+    if let Some(admin) = local_admin
         && !authorization::group_member_on(connection, admin).await?
     {
-        let requests = check
-            .pins()
+        let requests = readers
             .iter()
-            .map(|pin| {
+            .map(|&(collection, _, _)| {
                 StorageAuthorizationCollectionAccessQuery::new(
                     id,
-                    pin.collection(),
+                    collection,
                     [StorageAuthorizationPermission::ReadCollection],
                 )
             })
@@ -134,8 +123,20 @@ pub(super) async fn validate_on(
     connection: &mut PostgresConnection,
     check: &HistoryArchivePathCheck,
 ) -> Result<(), PostgresStorageError> {
-    check_resources(connection, check).await?;
-    check_principal(connection, check).await?;
+    let readers = check
+        .pins()
+        .iter()
+        .map(|pin| (pin.collection(), pin.resource(), pin.current_name()))
+        .collect::<Vec<_>>();
+    check_access(
+        connection,
+        check.principal(),
+        check.actor(),
+        check.local_admin(),
+        &readers,
+        Some((check.boundary(), check.boundary_resource())),
+    )
+    .await?;
     // The leaf owns the group's allowance. Keep only that capture while
     // checking each ancestor's immutable evidence and current charge.
     let (leaf, ancestors) = check.pins().split_first().ok_or_else(absent)?;

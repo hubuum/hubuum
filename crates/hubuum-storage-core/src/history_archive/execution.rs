@@ -492,6 +492,298 @@ mod tests {
     }
 
     #[rstest::rstest]
+    #[case::full("unchanged", true)]
+    #[case::empty("empty", false)]
+    #[case::over_width("count", false)]
+    #[case::unresolved_gap("gap", false)]
+    #[case::ordinary_read("ordinary", false)]
+    #[case::grouped_read("group", false)]
+    #[case::different_principal("principal", false)]
+    #[case::different_resource("resource", false)]
+    #[case::different_catalog("generation", false)]
+    #[case::different_deadline("deadline", false)]
+    #[case::implicit_deadline("implicit", false)]
+    fn timeline_batch_requires_compatible_retained_points(
+        #[case] change: &str,
+        #[case] valid: bool,
+    ) {
+        use crate::{HistoryArchivePoint, HistoryArchiveTimelineBatch};
+        use hubuum_domain::{PrincipalIdentity, ResourceIdentity};
+
+        let (_registry, owner) = fixture();
+        let (_, _, request) = super::super::tests::retained_fixture();
+        let mut exact = request.clone().for_retained_read();
+        exact.selection.point = HistoryArchivePoint::Exact {
+            version: VersionIdentity::generate(),
+        };
+        let mut points = vec![exact; HistoryArchiveTimelineBatch::MAX_POINTS - 1];
+        points.push(request.clone().for_retained_read());
+        match change {
+            "unchanged" => {}
+            "empty" => points.clear(),
+            "count" => points.insert(0, points[0].clone()),
+            "gap" => points.reverse(),
+            "ordinary" => *points.last_mut().unwrap() = request,
+            "group" => {
+                *points.last_mut().unwrap() =
+                    request.with_read_group(HistoryArchiveReadGroup::start())
+            }
+            "principal" => points[0].principal = PrincipalIdentity::generate(),
+            "resource" => points[0].selection.resource = ResourceIdentity::generate(),
+            "generation" => points[0].generation = Default::default(),
+            "deadline" => points[0].available_until = chrono::DateTime::from_timestamp(99, 0),
+            "implicit" => points
+                .iter_mut()
+                .for_each(|point| point.available_until = None),
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            HistoryArchiveTimelineBatch::new(&points, owner.permit()).is_ok(),
+            valid
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::complete("complete", true)]
+    #[case::partial("short", false)]
+    #[case::reordered("reordered", false)]
+    #[case::correct_refusal("refused", true)]
+    #[case::wrong_refusal("wrong", false)]
+    #[case::extra_refusal("extra", false)]
+    #[case::bare_limit("bare", false)]
+    fn timeline_batch_preserves_the_ordered_prefix_and_next_refusal(
+        #[case] change: &str,
+        #[case] valid: bool,
+    ) {
+        use crate::{HistoryArchivePoint, HistoryArchiveTimelineBatch};
+
+        let (_registry, owner) = fixture();
+        let permit = owner.permit();
+        let (row, catalog, request) = super::super::tests::retained_fixture();
+        let mut exact = request.clone().for_retained_read();
+        exact.selection.point = HistoryArchivePoint::Exact {
+            version: row.identity().version(),
+        };
+        let points = [exact, request.for_retained_read()];
+        let [first, last] = points.clone().map(|request| {
+            HistoryArchiveCapture::capture_for_execution(
+                request,
+                &catalog,
+                permit,
+                HistoryArchiveInput::Available(row.clone()),
+                chrono::DateTime::from_timestamp(50, 0).unwrap(),
+                None,
+            )
+            .unwrap()
+        });
+        let batch = HistoryArchiveTimelineBatch::new(&points, permit).unwrap();
+        let result = match change {
+            "complete" => batch.complete(vec![first, last]),
+            "short" => batch.complete(vec![first]),
+            "reordered" => batch.complete(vec![last, first]),
+            "refused" => batch.refused(vec![first], last.staging_budget_error()),
+            "wrong" => batch.refused(Vec::new(), last.staging_budget_error()),
+            "extra" => batch.refused(vec![first, last.clone()], last.staging_budget_error()),
+            "bare" => batch.refused(vec![first], StorageError::input_too_large("no evidence")),
+            _ => unreachable!(),
+        };
+        assert_eq!(result.is_ok(), valid);
+    }
+
+    #[rstest::rstest]
+    #[case::before_shortest_cutoff("unchanged", 89, true)]
+    #[case::at_shortest_cutoff("unchanged", 90, false)]
+    #[case::duplicate_pin("duplicate", 60, false)]
+    #[case::mixed_subject("principal", 60, false)]
+    #[case::changed_catalog("catalog", 60, false)]
+    #[case::different_execution("execution", 60, false)]
+    #[case::grouped_capture("group", 60, false)]
+    #[case::oversized_set("count", 60, false)]
+    #[case::empty_set("empty", 60, false)]
+    fn archive_timeline_requires_one_live_set_of_direct_pins(
+        #[case] change: &str,
+        #[case] second: i64,
+        #[case] valid: bool,
+    ) {
+        use crate::{
+            HISTORY_ARCHIVE_BATCH_ROWS, HistoryArchiveCatalog, HistoryArchiveTimelineCheck,
+            StorageAuthorizationPrincipal,
+        };
+        use hubuum_domain::{CollectionId, PrincipalId, PrincipalIdentity};
+
+        let (_registry, owner) = fixture();
+        let permit = owner.permit();
+        let (row, mut catalog, request) = super::super::tests::retained_fixture();
+        let instant = |seconds| chrono::DateTime::from_timestamp(seconds, 0).unwrap();
+        let capture = |request| {
+            HistoryArchiveCapture::capture_for_execution(
+                request,
+                &catalog,
+                permit,
+                HistoryArchiveInput::Available(row.clone()),
+                instant(50),
+                None,
+            )
+            .unwrap()
+        };
+        let first = capture(request.clone().for_retained_read());
+        let mut last = capture(if change == "group" {
+            request.with_read_group(HistoryArchiveReadGroup::start())
+        } else {
+            request.for_retained_read()
+        });
+        last.available_until = instant(90);
+        match change {
+            "duplicate" => last.id = first.id,
+            "principal" => last.principal = PrincipalIdentity::generate(),
+            "catalog" => catalog = HistoryArchiveCatalog::empty(catalog.resource()),
+            "execution" => last.execution = Some(fixture().1.permit().binding()),
+            _ => {}
+        }
+        let pins = match change {
+            "empty" => Vec::new(),
+            "count" => vec![&first; HISTORY_ARCHIVE_BATCH_ROWS + 1],
+            _ => vec![&first, &last],
+        };
+        let result = HistoryArchiveTimelineCheck::new(
+            pins,
+            &catalog,
+            StorageAuthorizationPrincipal::new(PrincipalId::new(1).unwrap(), []),
+            None,
+            CollectionId::new(1).unwrap(),
+            "collection".into(),
+            permit,
+        )
+        .and_then(|check| check.validate_time(instant(second)));
+        if change == "count" {
+            assert_eq!(
+                result.unwrap_err().kind(),
+                crate::StorageErrorKind::InputTooLarge
+            );
+        } else {
+            assert_eq!(result.is_ok(), valid);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum CheckpointChange {
+        None,
+        Expired,
+        Reorder,
+        Truncate,
+        ChangedCharge,
+        WrongActor,
+        WrongRequest,
+        OtherCatalog,
+        ChangedHeader,
+        MissingRow,
+        ChangedRow,
+    }
+
+    #[rstest::rstest]
+    #[case::next_day(CheckpointChange::None)]
+    #[case::at_earliest_deadline(CheckpointChange::Expired)]
+    #[case::transposed_pins(CheckpointChange::Reorder)]
+    #[case::missing_last_pin(CheckpointChange::Truncate)]
+    #[case::later_debit(CheckpointChange::ChangedCharge)]
+    #[case::wrong_actor(CheckpointChange::WrongActor)]
+    #[case::wrong_request(CheckpointChange::WrongRequest)]
+    #[case::changed_catalog(CheckpointChange::OtherCatalog)]
+    #[case::altered_header(CheckpointChange::ChangedHeader)]
+    #[case::omitted_archived_row(CheckpointChange::MissingRow)]
+    #[case::altered_archived_row(CheckpointChange::ChangedRow)]
+    fn timeline_checkpoint_binds_ordered_sources_and_output(#[case] change: CheckpointChange) {
+        use crate::{
+            HistoryArchiveCatalog, HistoryArchiveTimelineCheck, HistoryArchiveTimelineFragments,
+            HistoryArchiveTimelineStage, StorageAuthorizationPrincipal,
+        };
+        use chrono::{DateTime, Duration};
+        use hubuum_domain::{PrincipalId, PrincipalIdentity};
+
+        let (_registry, owner) = fixture();
+        let permit = owner.permit();
+        let (row, mut catalog, mut request) = super::super::tests::retained_fixture();
+        let captured = DateTime::from_timestamp(50, 0).unwrap();
+        let until = captured + Duration::hours(47);
+        let mut capture = |deadline| {
+            request.available_until = Some(deadline);
+            let mut pin = HistoryArchiveCapture::capture_for_execution(
+                request.clone().for_retained_read(),
+                &catalog,
+                permit,
+                HistoryArchiveInput::Available(row.clone()),
+                captured,
+                None,
+            )
+            .unwrap();
+            pin.reserve(pin.read_attempt_bytes() as u64, captured)
+                .unwrap();
+            pin
+        };
+        let mut pins = vec![capture(captured + Duration::hours(48)), capture(until)];
+        let mut principal = pins[0].principal();
+        let mut id = Uuid::new_v4();
+        let check = HistoryArchiveTimelineCheck::new(
+            pins.iter().collect(),
+            &catalog,
+            StorageAuthorizationPrincipal::new(PrincipalId::new(1).unwrap(), []),
+            None,
+            row.collection().id(),
+            row.collection().name().to_string(),
+            permit,
+        )
+        .unwrap();
+        let stage =
+            HistoryArchiveTimelineStage::new(check, id, b"saved".to_vec(), vec![None, Some(&row)])
+                .unwrap();
+        let mut header = stage.header().to_vec();
+        let mut rows = stage.rows().to_vec();
+        let mut now = captured + Duration::hours(25);
+        match change {
+            CheckpointChange::None => {}
+            CheckpointChange::Expired => now = until,
+            CheckpointChange::Reorder => pins.swap(0, 1),
+            CheckpointChange::Truncate => {
+                pins.pop();
+                rows.pop();
+            }
+            CheckpointChange::ChangedCharge => pins[1].reserve(1, now).unwrap(),
+            CheckpointChange::WrongActor => principal = PrincipalIdentity::generate(),
+            CheckpointChange::WrongRequest => id = Uuid::new_v4(),
+            CheckpointChange::OtherCatalog => {
+                catalog = HistoryArchiveCatalog::empty(catalog.resource())
+            }
+            CheckpointChange::ChangedHeader => {
+                let index = header
+                    .windows(5)
+                    .position(|chunk| chunk == b"saved")
+                    .unwrap();
+                header[index] = b'p';
+            }
+            CheckpointChange::MissingRow => rows[1] = None,
+            CheckpointChange::ChangedRow => {
+                let bytes = rows[1].as_mut().unwrap();
+                let index = bytes
+                    .windows(5)
+                    .position(|chunk| chunk == b"xxxxx")
+                    .unwrap();
+                bytes[index] = b'y';
+            }
+        }
+        let result = HistoryArchiveTimelineFragments::new(header, rows)
+            .unwrap()
+            .restore(id, principal, catalog, pins, permit, now);
+        if matches!(change, CheckpointChange::None) {
+            let (sources, metadata, output) = result.unwrap().into_parts();
+            assert_eq!(sources.available_until(), until);
+            assert_eq!(metadata, b"saved");
+            assert_eq!(output, [row]);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+
+    #[rstest::rstest]
     #[case::same_request(false)]
     #[case::foreign_request(true)]
     fn archive_path_requires_common_request_owner(#[case] foreign: bool) {

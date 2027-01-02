@@ -543,6 +543,11 @@ impl PostgresRuntime {
         let result = with_storage_callback(async {
             connection
                 .transaction::<R, PostgresStorageError, _>(async move |connection| {
+                    if context.repeatable_read {
+                        diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                            .execute(connection)
+                            .await?;
+                    }
                     context.apply(connection).await?;
                     let value = self
                         .execute_controlled(&mut *connection, &context, operation)
@@ -1182,6 +1187,7 @@ async fn require_deletion_exposure(
 }
 
 struct TransactionLocalContext {
+    repeatable_read: bool,
     history_mode: HistoryEntryMode,
     archive_producer: Option<HistoryProducerContext>,
     history_read: Option<HistoryReadContext>,
@@ -1197,6 +1203,7 @@ struct TransactionLocalContext {
 impl TransactionLocalContext {
     fn control() -> Self {
         Self {
+            repeatable_read: false,
             history_mode: HistoryEntryMode::Read,
             archive_producer: None,
             history_read: None,
@@ -1214,6 +1221,7 @@ impl TransactionLocalContext {
 
     fn read_only() -> Self {
         Self {
+            repeatable_read: false,
             history_mode: HistoryEntryMode::Read,
             archive_producer: None,
             history_read: AMBIENT_HISTORY_READ.try_with(Clone::clone).unwrap_or(None),
@@ -1233,6 +1241,7 @@ impl TransactionLocalContext {
 
     fn ambient() -> Self {
         Self {
+            repeatable_read: false,
             history_mode: HistoryEntryMode::Read,
             archive_producer: None,
             history_read: AMBIENT_HISTORY_READ.try_with(Clone::clone).unwrap_or(None),

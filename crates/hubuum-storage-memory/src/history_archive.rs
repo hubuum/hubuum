@@ -1,11 +1,11 @@
 use super::*;
-use hubuum_storage_core::HistoryArchiveDispatchReceipt;
 use hubuum_storage_core::artifacts::{ArtifactReference, DestinationId};
 use hubuum_storage_core::history_archive_encoded_size;
 use hubuum_storage_core::{
     HistoryArchiveCopyCatalog, HistoryArchiveRetiredSource, HistoryArchiveSourceRetirement,
     HistoryWarmArchiveReadback,
 };
+use hubuum_storage_core::{HistoryArchiveDispatchReceipt, HistoryArchiveRefusalCheck};
 use hubuum_storage_core::{
     HistoryArchiveHandoffRecord, HistoryArchiveHandoffSettlement, HistoryArchiveHandoffStatus,
     HistoryArchiveLiveHandoff, HistoryArchiveRecoveryAttempt, HistoryArchiveRetainedHandoff,
@@ -30,6 +30,7 @@ use hubuum_storage_core::{
     HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalRequest, HistoryArchiveTaskOutcome,
 };
+use hubuum_storage_core::{HistoryArchiveTimelineSnapshot, HistoryArchiveTimelineStage};
 use hubuum_storage_core::{
     HistoryExpiryTaskAdmission, HistoryWarmMigrationSubmission, HistoryWarmMigrationTask,
 };
@@ -37,6 +38,7 @@ use serde_json::json;
 use std::num::NonZeroU64;
 mod migration;
 mod retrieval;
+mod timeline;
 use hubuum_storage_core::{
     ArchiveDestinationReference, HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview,
     HistoryArchiveDestinationReview,
@@ -85,6 +87,7 @@ pub(super) struct MemoryHistoryArchive {
     task_handoffs: BTreeMap<TaskIdentity, BTreeSet<Uuid>>,
     latest_handoff: BTreeMap<(ResourceIdentity, VersionIdentity), (i64, Uuid)>,
     captures: BTreeMap<Uuid, HistoryArchiveCapture>,
+    timeline_members: BTreeMap<Uuid, timeline::Member>,
     preparing_tasks: BTreeSet<Uuid>,
     historical: BTreeMap<(ResourceIdentity, VersionIdentity), BTreeSet<ArtifactReference>>,
     staging_bytes: usize,
@@ -408,6 +411,7 @@ impl MemoryHistoryArchive {
         let count = expired.len();
         for id in expired {
             if let Some(old) = self.captures.remove(&id) {
+                self.timeline_members.remove(&id);
                 self.retrievals.reclaim(id);
                 self.preparing_tasks.remove(&id);
                 if let Some(descriptor) = old.archive() {
@@ -1155,7 +1159,7 @@ fn verify_handoff_source(
 }
 
 impl MemoryState {
-    fn archive_path_collection(
+    fn archive_collection(
         &self,
         id: CollectionId,
         resource: ResourceIdentity,
@@ -1177,13 +1181,16 @@ impl MemoryState {
             .ok_or_else(missing)
     }
 
-    fn check_archive_path_access(
+    fn check_archive_access<'a>(
         &self,
-        check: &HistoryArchivePathCheck,
+        principal: &StorageAuthorizationPrincipal,
+        identity: PrincipalIdentity,
+        local_admin: Option<&StorageAuthorizationGroupMembershipQuery>,
+        collections: impl IntoIterator<Item = (CollectionId, ResourceIdentity, &'a str)>,
     ) -> Result<(), StorageError> {
         let missing = || StorageError::not_found("History request unavailable");
-        let actor = check.principal().principal_id();
-        let Some(StorageIdentitySubject::Principal { identity }) = self
+        let actor = principal.principal_id();
+        let Some(StorageIdentitySubject::Principal { identity: current }) = self
             .logical_identities
             .record_ref(StorageIdentityTarget::Principal(actor))
             .map_err(|_| missing())?
@@ -1192,33 +1199,23 @@ impl MemoryState {
             return Err(missing());
         };
         if !self.principals.contains_key(&actor.id())
-            || identity.known_identity() != Some(check.actor())
+            || current.known_identity() != Some(identity)
             || &StorageAuthorizationPrincipal::new(actor, principal_group_ids(self, actor))
-                != check.principal()
-            || check.boundary().id() != ROOT_COLLECTION_ID
-            || self
-                .archive_path_collection(check.boundary(), check.boundary_resource())?
-                .parent_collection_id()
-                .is_some()
+                != principal
         {
             return Err(missing());
         }
-        let require_grants = check
-            .local_admin()
-            .is_some_and(|query| !self.has_authorization_group_membership(query));
-        for pin in check.pins() {
-            if self
-                .archive_path_collection(pin.collection(), pin.resource())?
-                .name()
-                != pin.current_name()
-            {
+        let require_grants =
+            local_admin.is_some_and(|query| !self.has_authorization_group_membership(query));
+        for (collection, resource, name) in collections {
+            if self.archive_collection(collection, resource)?.name() != name {
                 return Err(missing());
             }
             if require_grants
                 && !principal_has_collection_permissions(
                     self,
                     actor,
-                    pin.collection(),
+                    collection,
                     &[StorageAuthorizationPermission::ReadCollection],
                 )
             {
@@ -1854,7 +1851,23 @@ impl HistoryArchiveStorage for MemoryStorage {
         for pin in check.pins().iter().skip(1) {
             self.state.check_archive_path_member(&state, pin.permit())?;
         }
-        state.check_archive_path_access(check)?;
+        if check.boundary().id() != ROOT_COLLECTION_ID
+            || state
+                .archive_collection(check.boundary(), check.boundary_resource())?
+                .parent_collection_id()
+                .is_some()
+        {
+            return Err(StorageError::not_found("History request unavailable"));
+        }
+        state.check_archive_access(
+            check.principal(),
+            check.actor(),
+            check.local_admin(),
+            check
+                .pins()
+                .iter()
+                .map(|pin| (pin.collection(), pin.resource(), pin.current_name())),
+        )?;
         let now = Utc::now();
         let archive = &state.history_archive;
         for pin in check.pins() {
@@ -1886,6 +1899,54 @@ impl HistoryArchiveStorage for MemoryStorage {
             }
         }
         check.validate_time(Utc::now())
+    }
+
+    async fn validate_history_archive_refusal(
+        &self,
+        check: &HistoryArchiveRefusalCheck<'_>,
+    ) -> Result<(), StorageError> {
+        let state = self.state.read_history_archive(check.permit()).await?;
+        entry(&state, check.permit())?;
+        state.check_archive_access(
+            check.principal(),
+            check.actor(),
+            check.local_admin(),
+            [(check.collection(), check.resource(), check.current_name())],
+        )?;
+        if expiry_pending(&state, check.resource()) {
+            return Err(StorageError::not_found("History request unavailable"));
+        }
+        let empty = HistoryArchiveCatalog::empty(check.resource());
+        let catalog = state
+            .history_archive
+            .protected_catalog(check.resource())
+            .unwrap_or(&empty);
+        check.validate_catalog(catalog, Utc::now())
+    }
+
+    async fn validate_history_archive_timeline(
+        &self,
+        check: &HistoryArchiveTimelineCheck<'_>,
+    ) -> Result<(), StorageError> {
+        let state = self.state.read_history_archive(check.permit()).await?;
+        timeline::validate(&state, check)
+    }
+
+    async fn stage_history_archive_timeline(
+        &self,
+        stage: &HistoryArchiveTimelineStage<'_>,
+    ) -> Result<(), StorageError> {
+        timeline::stage(self, stage).await
+    }
+
+    async fn load_history_archive_timeline(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveTimelineSnapshot>, StorageError> {
+        let state = self.state.read_history_archive(permit).await?;
+        timeline::load(&state, id, principal, permit)
     }
 
     async fn resume_history_archive_retrieval(

@@ -749,11 +749,17 @@ LOCK TABLE hubuum_control.archive_retrieval_capacity IN ACCESS EXCLUSIVE MODE;
 DO $guard$
 BEGIN
     IF EXISTS (SELECT 1 FROM hubuum_control.archive_retrieval_attempts)
-        OR EXISTS (SELECT 1 FROM hubuum_control.history_archive_captures WHERE retrieval_withdrawn) THEN
+        OR EXISTS (SELECT 1 FROM hubuum_control.history_archive_captures WHERE retrieval_withdrawn OR timeline_id IS NOT NULL) THEN
         RAISE EXCEPTION 'Resolve archive retrieval obligations before downgrade';
     END IF;
 END $guard$;
 
+DROP FUNCTION public.hubuum_history_archive_load_timeline(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid);
+DROP FUNCTION public.hubuum_history_archive_stage_timeline(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid,jsonb,jsonb,uuid,bytea,bytea[]);
+DROP FUNCTION public.hubuum_history_archive_validate_timeline(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid,jsonb,jsonb,uuid);
+DROP INDEX hubuum_control.history_archive_timeline_members;
+ALTER TABLE hubuum_control.history_archive_captures DROP CONSTRAINT archive_timeline_member,
+    DROP COLUMN timeline_id, DROP COLUMN timeline_ordinal, DROP COLUMN timeline_header, DROP COLUMN timeline_row;
 DROP FUNCTION public.hubuum_history_archive_resume_retrieval(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid,text);
 DROP FUNCTION public.hubuum_history_archive_record_retrieval_observation(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid,bytea,jsonb,integer,integer,bytea,text,timestamptz);
 DROP FUNCTION public.hubuum_history_archive_claim_retrieval_poll(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz);

@@ -16,6 +16,24 @@ The normative semantics of that Rust surface are documented in the
 [storage contract](../storage_boundary/contract.md). The Rust declarations,
 semantic coverage inventory, and contract documentation must change together.
 
+SDK 0.20 requires `HistoryArchiveStorage::validate_history_archive_timeline`
+for one [collection timeline decision](../storage_boundary/contract.md#collection-timeline-access).
+`HistoryArchiveTimelineCheck` borrows a bounded set of independent captures
+and their shared catalog and permit. Implement
+`stage_history_archive_timeline` and `load_history_archive_timeline` for
+single-assignment checkpoints. Only a validated, restored set of sources can
+create a check under a new runtime. See the
+[adapter upgrade](../storage_adapter_sdk.md#upgrading-from-019-to-020).
+
+`HistoryArchiveStorage::capture_history_archive_timeline_batch` accepts
+a bounded `HistoryArchiveTimelineBatch` and returns
+`HistoryArchiveTimelineAdmissions`. Adapters can inherit the ordered
+point implementation. The caller checks both saved pins and a refusal
+before reporting exhausted capacity.
+Use `HistoryArchiveRefusalCheck` with `validate_history_archive_refusal`
+to recheck authority before disclosing a point or timeline refusal. An
+adapter inheriting the default returns unavailable in this case.
+
 SDK 0.20 adds `HistoryArchiveReadGroup` to select shared accounting for
 retained collection reads. Adapters must implement
 `HistoryArchiveStorage::validate_history_archive_path` for a single

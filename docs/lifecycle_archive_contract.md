@@ -62,6 +62,92 @@ result expiry (404) and a POST replay of an erased receipt (404). The last
 case concerns the original idempotency key. None conveys a coverage reason.
 A hold on stored bytes does not extend public download access.
 
+## Internal collection timelines
+
+The server can save and reopen a private collection window. HTTP discovery
+continues to report timeline and predicate modes as unsupported. The point
+task examples above do not accept a window or a cursor.
+
+The window includes its start and excludes its end. Select every intersecting
+version or require exact, case-sensitive equality with the name stored on
+each version. Return the original validity intervals in chronological order.
+A version with a hot and an archived copy appears once. Its assigned archive
+must verify against the captured primary evidence. A readable hot twin cannot
+replace an unavailable publication.
+
+Capture fixes the collection UUID, principal, selector, catalog generation,
+locations and source deadlines. The service rejects overlapping catalog
+intervals before filtering. It consults hot history at each uncovered boundary
+and advances only as far as that version proves coverage. A point with no row
+cannot prove an entire empty interval. A later closure leaves the captured
+open version unchanged. The captures share a generation and execution owner.
+Each batch admits at most three points and ends at the first hot lookup.
+PostgreSQL shares the catalog lock within a batch. The window still spans
+multiple observations of primary history.
+
+If admission or execution authorization fails before any provider or output
+work is issued, the service settles that reader even when it has already
+captured some versions. Other readers still delay source retirement.
+Interrupted work retains its recovery obligation.
+
+| Observation | Outcome |
+| --- | --- |
+| Every interval verified and no names match | Complete, empty and no continuation. |
+| A source cannot cover an interval or its publication is unreadable | Incomplete with `unavailable`. |
+| A frame fails verification, needs unresolved dependencies or uses an unsupported format | Incomplete with `corrupt`, `dependency_incomplete` or `unsupported`. |
+| A captured source is over budget, or scanning or result encoding exhausts its allowance | Incomplete with `budget_limited`. Discard any accumulated rows. |
+| A complete result has more matching rows than the page size | Return an opaque continuation. Coverage refers to the search across the whole window. |
+| Invalid window, overlapping assignments, excessive admission work or a refused reservation | Fail the operation before returning a page. |
+| Wrong request, changed generation, expired or lost pin, cancellation, revoked access or invalid execution fence | Refuse access. A continuation cannot repair an invalidated request. |
+
+Incomplete results expose no rows or continuation. Omission intervals describe
+the observed failure. A failed scan can withhold the entire window without
+attributing damage to a particular version. An incomplete search may stop
+at the first failure.
+
+The service checks the submitting principal, current collection and historical
+names at capture, execution and every page, including names excluded by the
+predicate. After each policy decision the adapter checks the same principal,
+groups, current collection, applicable grants, catalog and every original
+capture in [one snapshot](storage_boundary/contract.md#collection-timeline-access).
+Before reporting a staging limit, one policy decision must cover the live
+name, every captured name and the name of the refused point.
+When Treetop needs multiple batches, all responses must report the same
+policy version. Each continuation is a random token for one boundary in
+that immutable result. A cursor alone grants no access.
+
+The original producer can save the prepared result once. Each source keeps
+its own charge and deadline. A versioned header binds the ordered captures,
+read debits, catalog, selector, coverage, cursor table and selected output.
+Hot rows reuse captured input. Only matching archived rows need new payload
+storage. The header fits 256 KiB and shares a 16 MiB limit with the selected
+rows. A worker must still hold its task lease at commit. If the task was
+cancelled or any member fails admission, the whole write rolls back.
+
+A new runtime can reopen the result by request ID after the same principal
+signs in. The service verifies the saved inputs and output, reapplies current
+policy and checks all members before serving a page. It does no new provider
+reads. Expiry or withdrawal of any pin invalidates all continuations.
+The earliest source deadline still applies, at most 48 hours after capture.
+A late save or fresh login cannot start a new retention period.
+
+The current implementation admits at most 1,000 point captures and 10,000
+candidates including dependency references. The canonical catalog, captured
+inputs and verified artifact reads share 64 MiB. Each archived pin reserves
+its ordinary 16 MiB attempt. The shared scan uses at most one such attempt
+across all locations. Retained frames and the encoded result array each have
+a 16 MiB ceiling. The existing capture store enforces its own staging limits.
+Database protocol traffic for capture and access checks is measured separately.
+
+A scan reuses verified boundary blocks within each open segment. It checks
+local cancellation before each physical read and waits for any issued read
+to return. Local cancellation cannot withdraw a committed checkpoint.
+
+Public activation still requires durable task submission and discovery,
+restartable and delayed retrieval, durable cancellation, a guaranteed
+post-ready review period, erasure and transport settlement. Reopening a
+completed private result does not resume an interrupted scan.
+
 ## Consumer review on 31 December 2026
 
 The [server encoding tests](../src/services/history/archive/output/contract.rs)

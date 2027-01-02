@@ -9,6 +9,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Breaking for Project 3 archive adapters, including earlier 0.20 builds.**
+  Implement the [three timeline methods](docs/storage_adapter_sdk.md#upgrading-from-019-to-020)
+  to check all pinned versions together and save and reopen private results
+  for the same principal after a restart. Implement
+  `validate_history_archive_refusal` to recheck current access before
+  reporting a staging limit. Adapters that inherit the default report
+  the request as unavailable when staging fills.
+  Stop old processes, apply the [offline migration](docs/deployment.md#project-3-workload-lifecycle)
+  and reconcile runtime grants with matching binaries. Recreate disposable
+  intermediate databases. Public timeline discovery remains disabled (#519).
+
 - Administrators can see checkpoint waits, admission timeouts and long
   holds for the responding process in `GET /api/v0/meta/tasks`. Prometheus
   reports wait, hold and phase durations by operation. The task dashboard
@@ -1554,6 +1565,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   subscription and its pending deliveries intact.
 
 ### Security
+
+- Treetop checks spanning multiple batches now fail closed when the server
+  reports different policy versions. Retry the request after the policy
+  rollout stabilizes. This prevents combining permissions that never applied
+  together, including access to historical collection names.
 
 - Server and administrator help hide secret environment values, including
   database credentials, telemetry headers, TLS passphrases and recovery paths.

@@ -1,6 +1,5 @@
 use super::*;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskIdentity};
-use hubuum_storage_core::HistoryArchivePathCheck;
 use hubuum_storage_core::HistoryWarmMigrationPublication;
 use hubuum_storage_core::artifacts::DestinationId;
 use hubuum_storage_core::{
@@ -21,6 +20,13 @@ use hubuum_storage_core::{
 use hubuum_storage_core::{HistoryArchiveDestinationReview, HistoryArchiveDispatchReceipt};
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
+};
+use hubuum_storage_core::{
+    HistoryArchivePathCheck, HistoryArchiveTimelineCheck, HistoryArchiveTimelineSnapshot,
+    HistoryArchiveTimelineStage,
+};
+use hubuum_storage_core::{
+    HistoryArchiveRefusalCheck, HistoryArchiveTimelineAdmissions, HistoryArchiveTimelineBatch,
 };
 use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot};
 use hubuum_storage_core::{HistoryExpiryTaskAdmission, HistoryWarmMigrationSubmission};
@@ -556,6 +562,22 @@ impl HistoryArchiveStorage for StorageHandle {
         )
         .await
     }
+    async fn capture_history_archive_timeline_batch(
+        &self,
+        batch: HistoryArchiveTimelineBatch<'_>,
+    ) -> Result<HistoryArchiveTimelineAdmissions, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "capture_history_archive_timeline_batch",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .capture_history_archive_timeline_batch(batch)
+                    .await)
+            },
+        )
+        .await
+    }
     async fn history_archive_capture(
         &self,
         id: Uuid,
@@ -585,6 +607,72 @@ impl HistoryArchiveStorage for StorageHandle {
             async {
                 dispatch_backend!(self, |backend| backend
                     .validate_history_archive_path(check)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn validate_history_archive_refusal(
+        &self,
+        check: &HistoryArchiveRefusalCheck<'_>,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "validate_history_archive_refusal",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .validate_history_archive_refusal(check)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn validate_history_archive_timeline(
+        &self,
+        check: &HistoryArchiveTimelineCheck<'_>,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "validate_history_archive_timeline",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .validate_history_archive_timeline(check)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn stage_history_archive_timeline(
+        &self,
+        stage: &HistoryArchiveTimelineStage<'_>,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "stage_history_archive_timeline",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .stage_history_archive_timeline(stage)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn load_history_archive_timeline(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveTimelineSnapshot>, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "load_history_archive_timeline",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .load_history_archive_timeline(id, principal, permit)
                     .await)
             },
         )

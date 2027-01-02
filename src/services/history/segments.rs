@@ -219,7 +219,8 @@ pub struct RetainedHistorySegment {
 }
 
 /// Keep verified boundary blocks tied to the store, manifest and budget of
-/// this open. The first lookup consumes them; the retained index holds none.
+/// this open. The first lookup or scan consumes them. The retained index
+/// holds none.
 pub(super) struct FirstSegmentRead<'a, S: ?Sized> {
     segment: RetainedHistorySegment,
     store: &'a S,
@@ -412,9 +413,14 @@ impl HistorySegment {
         proof: VerifiedArtifact,
         budget: &mut ByteBudget,
     ) -> ArtifactResult<Self> {
-        let reader = RetainedHistorySegment::open_manifest(store, proof.manifest().clone(), budget)
-            .await?
-            .segment;
+        let reader = RetainedHistorySegment::open_manifest(
+            store,
+            proof.manifest().clone(),
+            budget,
+            NO_READ_CHECK,
+        )
+        .await?
+        .segment;
         Ok(Self { proof, reader })
     }
 
@@ -478,6 +484,15 @@ impl RetainedHistorySegment {
         reference: &ArtifactReference,
         budget: &'a mut ByteBudget,
     ) -> ArtifactResult<FirstSegmentRead<'a, S>> {
+        Self::open_checked(store, reference, budget, NO_READ_CHECK).await
+    }
+
+    async fn open_checked<'a, S: ArtifactStore + ?Sized>(
+        store: &'a S,
+        reference: &ArtifactReference,
+        budget: &'a mut ByteBudget,
+        check: ReadCheck<'_>,
+    ) -> ArtifactResult<FirstSegmentRead<'a, S>> {
         // The adapter contract bounds one manifest call. Require its complete
         // envelope to fit before I/O, then account successful bytes exactly.
         let ceiling = ArtifactLimits::format_ceiling().manifest_bytes() as usize;
@@ -486,6 +501,7 @@ impl RetainedHistorySegment {
                 "History manifest exceeds read budget".into(),
             ));
         }
+        check()?;
         let bytes = match store.published_manifest(reference).await {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -511,13 +527,14 @@ impl RetainedHistorySegment {
                 "History catalog manifest digest mismatch".into(),
             ));
         }
-        Self::open_manifest(store, manifest, budget).await
+        Self::open_manifest(store, manifest, budget, check).await
     }
 
     async fn open_manifest<'a, S: ArtifactStore + ?Sized>(
         store: &'a S,
         manifest: ArtifactManifest,
         budget: &'a mut ByteBudget,
+        check: ReadCheck<'_>,
     ) -> ArtifactResult<FirstSegmentRead<'a, S>> {
         if manifest.byte_size() > SEGMENT_BYTES as u64
             || manifest.byte_size() < (2 * MARKER_BYTES) as u64
@@ -528,6 +545,7 @@ impl RetainedHistorySegment {
             ));
         }
         let mut blocks = SegmentBlockReader::new(store, &manifest, budget);
+        blocks.check = check;
         let header = blocks.range(0, MARKER_BYTES).await?;
         let format = SegmentFormat::from_header(&header[..5])?;
         let header_length =
@@ -557,8 +575,8 @@ impl RetainedHistorySegment {
             .checked_sub(index_bytes as u64)
             .ok_or_else(|| ArtifactError::Corrupt("History index lies outside segment".into()))?;
         let index = blocks.range(index_offset, index_bytes).await?;
-        // Only the two blocks straddling the record area can help a point
-        // lookup. Discard footer-only blocks before decoding the index.
+        // Only the two blocks straddling the record area can help a lookup
+        // or scan. Discard footer-only blocks before decoding the index.
         let block_bytes = u64::from(manifest.block_bytes());
         let mut boundaries = blocks.cached;
         boundaries.retain(|&ordinal, _| {
@@ -837,14 +855,24 @@ fn io_error(error: io::Error) -> ArtifactError {
     }
 }
 
-/// Index discovery caches header/footer blocks. A sequential frame scan instead
-/// retains just the last intersecting block for the following frame.
+type ReadCheck<'a> = &'a (dyn Fn() -> ArtifactResult<()> + Sync);
+const NO_READ_CHECK: ReadCheck<'static> = &|| Ok(());
+
+enum BlockCache {
+    Boundaries,
+    LastBlock,
+    /// Physical offsets increase. Keep the verified tail from the same
+    /// open until the scan reaches it, plus the current frame's last block.
+    OrderedWindow,
+}
+
 struct SegmentBlockReader<'a, S: ?Sized> {
     store: &'a S,
     manifest: &'a ArtifactManifest,
     budget: &'a mut ByteBudget,
     cached: BTreeMap<u32, Vec<u8>>,
-    sequential: bool,
+    policy: BlockCache,
+    check: ReadCheck<'a>,
 }
 
 impl<'a, S: ArtifactStore + ?Sized> SegmentBlockReader<'a, S> {
@@ -854,7 +882,8 @@ impl<'a, S: ArtifactStore + ?Sized> SegmentBlockReader<'a, S> {
             manifest,
             budget,
             cached: BTreeMap::new(),
-            sequential: false,
+            policy: BlockCache::Boundaries,
+            check: NO_READ_CHECK,
         }
     }
 
@@ -864,7 +893,7 @@ impl<'a, S: ArtifactStore + ?Sized> SegmentBlockReader<'a, S> {
         budget: &'a mut ByteBudget,
     ) -> Self {
         Self {
-            sequential: true,
+            policy: BlockCache::LastBlock,
             ..Self::new(store, manifest, budget)
         }
     }
@@ -888,6 +917,7 @@ impl<'a, S: ArtifactStore + ?Sized> SegmentBlockReader<'a, S> {
                 continue;
             }
             let expected = (self.manifest.byte_size() - start).min(block_bytes) as usize;
+            (self.check)()?;
             self.budget.consume(expected).map_err(|_| {
                 ArtifactError::Limit("History read exceeds physical byte budget".into())
             })?;
@@ -898,12 +928,16 @@ impl<'a, S: ArtifactStore + ?Sized> SegmentBlockReader<'a, S> {
                 .ok_or_else(|| ArtifactError::Corrupt("Missing history artifact block".into()))?;
             self.manifest.verify_block(ordinal, &bytes)?;
             output.extend_from_slice(&bytes[from..to]);
-            if self.sequential && u64::from(ordinal) == (end - 1) / block_bytes {
-                self.cached.clear();
-                self.cached.insert(ordinal, bytes);
-            } else if is_marker || (is_index && start < offset) {
-                self.cached.insert(ordinal, bytes);
+            let last = u64::from(ordinal) == (end - 1) / block_bytes;
+            match self.policy {
+                BlockCache::OrderedWindow if last => {
+                    self.cached.retain(|&future, _| future > ordinal);
+                }
+                BlockCache::LastBlock if last => self.cached.clear(),
+                _ if is_marker || (is_index && start < offset) => {}
+                _ => continue,
             }
+            self.cached.insert(ordinal, bytes);
         }
         Ok(output)
     }

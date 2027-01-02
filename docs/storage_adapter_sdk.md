@@ -4,6 +4,44 @@ Status: accepted; current experimental release train is `0.20`.
 
 ## Upgrading from 0.19 to 0.20
 
+**Breaking for Project 3 archive adapters, including earlier 0.20 builds.**
+Implement the async method `HistoryArchiveStorage::validate_history_archive_timeline`
+taking `&HistoryArchiveTimelineCheck<'_>` and returning `Result<(), StorageError>`.
+The application dispatcher, PostgreSQL and memory adapters and downstream
+compile fixture require all three timeline methods. External adapters must implement
+the [single snapshot contract](storage_boundary/contract.md#collection-timeline-access)
+before upgrading. Point-by-point reloads can miss concurrent revocation.
+The check borrows the original inputs and permit for the duration of the
+call. Finish with `validate_time` using a fresh adapter clock.
+
+`capture_history_archive_timeline_batch` has a default implementation
+using ordered point captures. The memory adapter and external compile
+fixture inherit it. The application dispatcher forwards the operation
+and PostgreSQL shares one catalog lock per batch. Existing adapters need
+no change for this addition. Overrides must use `HistoryArchiveTimelineBatch`
+to return the full ordered set or the saved prefix and refusal evidence.
+
+Implement `validate_history_archive_refusal` to disclose a staging limit.
+Both built-in adapters check authority and the original generation in one
+snapshot, including when no point was saved. The default keeps a refusal
+private and reports the request as unavailable. Existing adapters still
+compile but must opt in to preserve the specific capacity response.
+
+Add `stage_history_archive_timeline` taking a borrowed
+`HistoryArchiveTimelineStage` and `load_history_archive_timeline` taking
+the request UUID, principal identity and a borrowed live execution permit.
+Stage once under the original producer and return a validated optional
+`HistoryArchiveTimelineSnapshot` on load. Persist each member and charge
+with its source. Restore in ordinal order with
+`HistoryArchiveTimelineFragments::restore`. For a check with a checkpoint
+ID, validate membership against that exact saved result. Direct checks
+still require the original execution. No existing point task is converted.
+
+Stop old processes and apply the [Project 3 migration](deployment.md#project-3-workload-lifecycle)
+and matching runtime grants from a supported baseline. Recreate disposable
+databases initialized by earlier project builds. The point task format and
+HTTP discovery remain unchanged.
+
 **Breaking for Project 3 storage adapters using earlier 0.20 builds.**
 Upgrade task writers together to implement the
 [hot expiry audit transaction](storage_boundary/transactions-and-events.md#native-history-expiry-admission)

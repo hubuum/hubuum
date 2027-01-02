@@ -11,6 +11,7 @@ mod path;
 mod submission;
 use super::*;
 use crate::PostgresConnection;
+use crate::operations::database_now;
 use crate::operations::event_record::append_archive_request_event;
 use crate::operations::task_execution::require_archive_task_lease;
 use chrono::{DateTime, Utc};
@@ -32,6 +33,9 @@ use hubuum_storage_core::{
 use hubuum_storage_core::{
     HistoryArchiveMovementPolicy, HistoryArchiveMovementTransition, HistoryArchiveTaskOutcome,
     HistoryPolicyRevision, HistoryWarmArchiveReadback,
+};
+use hubuum_storage_core::{
+    HistoryArchiveRefusalCheck, HistoryArchiveTimelineAdmissions, HistoryArchiveTimelineBatch,
 };
 use hubuum_storage_core::{HistoryExpiryTaskAdmission, HistoryWarmMigrationSubmission};
 use serde::de::DeserializeOwned;
@@ -125,6 +129,7 @@ pub(crate) use archive_execution;
 mod result;
 mod retrieval;
 pub(super) mod scheduled;
+mod timeline;
 pub(super) use catalog::{
     load_protected_catalog, store_protected_catalog, withdraw_protected_catalogs,
 };
@@ -164,6 +169,19 @@ enum PrimaryProjection<'a> {
     Payload(Option<&'a HistoryArchiveDescriptor>),
 }
 
+async fn resource_available(
+    connection: &mut PostgresConnection,
+    resource: ResourceIdentity,
+) -> Result<bool, PostgresStorageError> {
+    Ok(
+        sql_query("SELECT public.hubuum_history_archive_resource_available($1) AS allowed")
+            .bind::<SqlUuid, _>(Uuid::from_bytes(*resource.as_bytes()))
+            .get_result::<Allowed>(connection)
+            .await?
+            .allowed,
+    )
+}
+
 async fn select_primary(
     connection: &mut PostgresConnection,
     selection: &HistoryArchiveSelection,
@@ -172,13 +190,7 @@ async fn select_primary(
     if selection.family() != StorageBackupHistorySection::CollectionHistory {
         return Ok(None);
     }
-    let visible =
-        sql_query("SELECT public.hubuum_history_archive_resource_available($1) AS allowed")
-            .bind::<SqlUuid, _>(Uuid::from_bytes(*selection.resource().as_bytes()))
-            .get_result::<Allowed>(connection)
-            .await?
-            .allowed;
-    if !visible {
+    if !resource_available(connection, selection.resource()).await? {
         return Ok(None);
     }
     let (version, at) = match selection.point() {
@@ -733,18 +745,7 @@ pub(crate) async fn capture_on_admission(
         permit.application(),
     )
     .await?;
-    let projection = request.retained_primary_descriptor(&catalog);
-    let mut input = hot_on(connection, request.selection(), projection).await?;
-    if matches!(input, HistoryArchiveInput::Unavailable)
-        && let Some(source) =
-            retired_source_on(connection, &request, &catalog, permit.application()).await?
-    {
-        input = HistoryArchiveInput::RetiredPrimary(source);
-    }
-    let now = sql_query("SELECT clock_timestamp() AS recorded_at")
-        .get_result::<Clock>(connection)
-        .await?
-        .recorded_at;
+    let (input, now) = capture_input_on(connection, &request, &catalog, permit).await?;
     let capture =
         HistoryArchiveCapture::capture_for_execution(request, &catalog, permit, input, now, task)?;
     if let Some(id) = movement {
@@ -771,6 +772,27 @@ pub(crate) async fn capture_on_admission(
     // Capacity rejection must commit the bounded expired-pin cleanup
     // so later admissions can reclaim the next batch.
     Ok::<_, PostgresStorageError>((capture, saved))
+}
+
+async fn capture_input_on(
+    connection: &mut PostgresConnection,
+    request: &HistoryArchiveCaptureRequest,
+    catalog: &HistoryArchiveCatalog,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<(HistoryArchiveInput, DateTime<Utc>), PostgresStorageError> {
+    let projection = request.retained_primary_descriptor(catalog);
+    let mut input = hot_on(connection, request.selection(), projection).await?;
+    if matches!(input, HistoryArchiveInput::Unavailable)
+        && let Some(source) =
+            retired_source_on(connection, request, catalog, permit.application()).await?
+    {
+        input = HistoryArchiveInput::RetiredPrimary(source);
+    }
+    let now = sql_query("SELECT clock_timestamp() AS recorded_at")
+        .get_result::<Clock>(connection)
+        .await?
+        .recorded_at;
+    Ok((input, now))
 }
 
 impl PostgresStorage {
@@ -1119,6 +1141,83 @@ impl HistoryArchiveStorage for PostgresStorage {
         self.runtime()
             .with_history_archive_snapshot(check.permit(), async |connection| {
                 path::validate_on(connection, check).await
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn validate_history_archive_refusal(
+        &self,
+        check: &HistoryArchiveRefusalCheck<'_>,
+    ) -> Result<(), StorageError> {
+        let permit = check.permit();
+        self.require_archive_owner(permit)?;
+        self.runtime()
+            .with_history_archive_snapshot(permit, async move |connection| {
+                path::check_access(
+                    connection,
+                    check.principal(),
+                    check.actor(),
+                    check.local_admin(),
+                    &[(check.collection(), check.resource(), check.current_name())],
+                    None,
+                )
+                .await?;
+                if !resource_available(connection, check.resource()).await? {
+                    return Err(PostgresStorageError::not_found(
+                        "History request unavailable",
+                    ));
+                }
+                let catalog =
+                    catalog::load(connection, check.resource(), false, permit.application())
+                        .await?;
+                let now = database_now(connection).await?.and_utc();
+                check.validate_catalog(&catalog, now)?;
+                Ok::<_, PostgresStorageError>(())
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn validate_history_archive_timeline(
+        &self,
+        check: &HistoryArchiveTimelineCheck<'_>,
+    ) -> Result<(), StorageError> {
+        self.require_archive_owner(check.permit())?;
+        let expected = timeline::Evidence::new(check)?;
+        self.runtime()
+            .with_history_archive_snapshot(check.permit(), async move |connection| {
+                expected.validate_on(connection).await
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn stage_history_archive_timeline(
+        &self,
+        stage: &HistoryArchiveTimelineStage<'_>,
+    ) -> Result<(), StorageError> {
+        let permit = stage.check().permit();
+        self.require_archive_owner(permit)?;
+        let expected = timeline::Evidence::new(stage.check())?;
+        self.runtime()
+            .with_history_archive_checkpoint_transaction(permit, async |connection| {
+                expected.stage_on(connection, stage).await
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn load_history_archive_timeline(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveTimelineSnapshot>, StorageError> {
+        self.require_archive_owner(permit)?;
+        self.runtime()
+            .with_history_archive_snapshot(permit, async |connection| {
+                timeline::load_on(connection, id, principal, permit).await
             })
             .await
             .map_err(StorageError::from)
@@ -1476,6 +1575,23 @@ impl HistoryArchiveStorage for PostgresStorage {
             Err(capture.staging_budget_error())
         }
     }
+    async fn capture_history_archive_timeline_batch(
+        &self,
+        batch: HistoryArchiveTimelineBatch<'_>,
+    ) -> Result<HistoryArchiveTimelineAdmissions, StorageError> {
+        let permit = batch.permit();
+        self.require_archive_owner(permit)?;
+        self.runtime()
+            .with_history_archive_transaction(permit, async move |connection| {
+                let result = timeline::capture_batch_on(connection, batch).await?;
+                require_archive_task_lease(connection, permit.execution_scope().task_lease())
+                    .await?;
+                Ok::<_, PostgresStorageError>(result)
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn history_archive_capture(
         &self,
         id: Uuid,

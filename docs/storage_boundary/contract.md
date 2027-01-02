@@ -537,6 +537,71 @@ subscription. An enrolled reader must retain its original read horizon.
 Reject withdrawal or expiry anywhere. A concurrent debit alone does not
 invalidate a path. Return one decision without charging or fetching data.
 
+## Collection timeline access
+
+`capture_history_archive_timeline_batch` accepts at most three retained
+collection selections. Budget each at the maximum capture size of 5 MiB
+before dispatch, then charge actual encoded input for the next batch.
+Only an exact selection has a known interval end. Stop planning at the first
+as-of selection and use its observed end to continue the window. Keep a
+complete empty point distinct from coverage of an entire interval.
+
+Return the ordered committed pins. On a capacity refusal, return the
+committed prefix and separate authorization evidence for the refused point.
+Evaluate the live name, all names in the prefix and the refused name in
+one policy request. Validate both sets of evidence against those same
+principal, group and collection facts before disclosing a limit.
+A refusal never yields a page or a cursor. Other failures abort the
+window. Batches may observe different primary snapshots, so the final
+decision below still checks every pin.
+
+`validate_history_archive_refusal` verifies current authority after policy
+evaluation for the live name and any historical name of the refused point.
+Compare the exact principal, groups, applicable grants, collection identity,
+live name, availability and catalog generation in one snapshot under the
+original execution. Check the original deadline again at disclosure. This
+also applies to a point read and to a refusal without a saved prefix.
+
+`HistoryArchiveStorage::validate_history_archive_timeline` returns one
+decision for a [collection window](../lifecycle_archive_contract.md#internal-collection-timelines).
+The caller checks token scope and asks the configured policy provider about
+the live name and every captured historical name, including filtered rows.
+The adapter then verifies the same principal ID, stable identity, group set,
+collection ID, stable identity and current name in one snapshot. With local
+policy, require current administrator membership or a current read grant.
+With external policy, preserve the provider's decision for those exact facts.
+
+The check borrows the complete catalog and 1 to 1,000 distinct direct
+captures under one execution. The encoded inputs together fit 64 MiB.
+Verify every pin, even a point that left an interval uncovered. A changed
+catalog or capture, including a new reservation, returns `Conflict`.
+Missing or changed identity, membership, or name, a pending expiry, or a
+missing, enrolled, withdrawn or expired pin returns `NotFound`. A revoked
+local read grant returns `PermissionDenied`. Refuse stale execution or
+deletion authority. Recheck the earliest cutoff with the adapter clock.
+The check returns no payloads, consumes no read allowance and makes no
+claim about coverage. See the [snapshot rules](transactions-and-events.md#history-archive-catalog-and-captured-query-control).
+
+`stage_history_archive_timeline` performs the same check under the original
+execution and saves a private result once. Enroll all ordered pins, including
+omitted rows, or leave every pin and capacity counter unchanged. Charge
+32 bytes per member, the bounded header on member zero and each selected
+archived row to its source capture. Reuse hot input. Apply the per-capture
+and aggregate staging limits before committing. Recheck any durable task
+lease at commit, even if the worker has yet to observe cancellation.
+Reclaim each charge with its capture. Withdrawing or losing one member
+invalidates the whole result.
+
+`load_history_archive_timeline` requires the original principal and a live
+reader in the same application, deletion and history epoch. An unknown
+request or another principal yields no snapshot. Check the complete ordinal
+sequence and restore via `HistoryArchiveTimelineFragments::restore` with the
+current catalog. Reject changes to the request, original bindings, input,
+debits, selection or result. Preserve the earliest source expiry. This read
+grants no access to the caller. Before disclosure, apply current policy and
+validate the exact enrolled set via `HistoryArchiveTimelineSources::check`.
+A new reader can neither issue work on the original permit nor replace a pin.
+
 ## Task identity
 
 With a known UUID, compare the authorized task generation and numeric ID in
