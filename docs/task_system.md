@@ -11,13 +11,21 @@ It is intentionally implementation-focused. For public API behavior, see:
 
 The task system provides a generic framework for long-running server-side work.
 
-Current task kinds:
+Enabled task kinds:
 
 - `import`
 - `export`
 - `backup`
 - `reindex`
 - `remote_call`
+- `schema_validation`
+- `schema_profiling`
+
+The closed storage vocabulary also includes `history_expiry`. Its durable
+checkpoint and retained admission flow is implemented behind activation gates;
+production workers advertise only the seven enabled kinds. No public or periodic
+expiry submission or physical removal is enabled. See
+[history retention](history_retention.md).
 
 The goal is to keep task lifecycle, queueing, polling, and audit history generic, while letting each task kind supply its own execution logic and its own typed result storage.
 
@@ -123,6 +131,7 @@ Generic statuses are defined in [src/models/task.rs](https://github.com/hubuum/h
 - `queued`
 - `validating`
 - `running`
+- `waiting`
 - `succeeded`
 - `failed`
 - `partially_succeeded`
@@ -141,6 +150,12 @@ For imports:
 - `validating` means a worker has claimed it and is planning/validating the import
 - `running` means planning is complete and execution is underway, or a dry-run is materializing results
 - terminal states are set after results are written and summary counters are finalized
+
+The storage contract also supports durable `waiting` for checkpointed export and
+backup tasks. Waiting retains admission and the original deadline while releasing
+execution occupancy. Current built-in executors reject stored checkpoints they
+cannot interpret; this foundation does not activate a provider integration.
+See [the waiting protocol and compatibility limits](task_admission.md#durable-waiting-foundation).
 
 ## How tasks enter the system
 
@@ -490,26 +505,35 @@ integration records, remains restricted to unscoped runtime administrators.
 
 ## Queue introspection
 
-Admin queue state is exposed through:
-
-- `GET /api/v0/meta/tasks`
-
-Relevant code:
-
-- [src/api/handlers/meta.rs](https://github.com/hubuum/hubuum/blob/main/src/api/handlers/meta.rs)
-
-This endpoint exports:
+Use `GET /api/v0/meta/tasks` as an administrator to inspect shared queue
+state alongside the responding process's configuration and checkpoint
+activity. The [handler](../src/api/handlers/meta.rs) reports the following
+queue and worker information.
 
 - configured worker counts
 - poll interval
 - task counts by status
+- waiting tasks separately from queued work and occupied execution
 - task counts by kind
 - total task events
 - total import result rows
 - oldest queued task timestamp
 - oldest active task timestamp
 
-This is intended as an operational view of queue depth and worker activity.
+The `process_checkpoint` field shows completed lock waits and holds since
+this process started. Its `owners` rows separate admissions, sweeps, status
+checks and other operations. Each row includes counts, total and maximum
+durations in milliseconds, and the number of holds longer than one second.
+One timed-out batch can refuse several submissions. Compare the admission
+row's `timeouts` with `process_checkpoint.admission_timeouts` to see how many
+waiters were affected.
+
+These counters work with metrics disabled. Reading them requires no
+checkpoint lock. A load balancer may send successive requests to different
+replicas. To see the work of dedicated workers or compare phases across
+processes, scrape each replica and use the [checkpoint metrics](metrics.md#task-admission-and-checkpoint-contention).
+The [task queue runbook](../observability/runbooks/task-queue.md) lists
+the aggregate evidence to include in a problem report.
 
 ## Failure handling
 

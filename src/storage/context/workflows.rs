@@ -1,6 +1,7 @@
 use super::*;
 use hubuum_storage_core::{
-    FencedImportPlan, FencedImportResults, StorageRestoreArtifactJob, StorageRestoreReplayApply,
+    FencedImportPlan, FencedImportResults, StorageExportTemplateRun,
+    StorageExportTemplateRunTarget, StorageRestoreArtifactJob, StorageRestoreReplayApply,
     StorageRestoreStageArtifact,
 };
 
@@ -11,6 +12,23 @@ impl ExportTemplateStorage for StorageHandle {
         template_id: ExportTemplateId,
     ) -> Result<StorageExportTemplate, StorageError> {
         observed_backend!(self, ExportTemplate, get_export_template(template_id))
+    }
+
+    async fn get_export_template_run(
+        &self,
+        target: &StorageExportTemplateRunTarget,
+    ) -> Result<StorageExportTemplateRun, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::ExportTemplate,
+            "get_export_template_run",
+            async {
+                dispatch_backend!(self, |backend| {
+                    backend.get_export_template_run(target).await
+                })
+            },
+        )
+        .await
     }
 
     async fn list_export_templates(

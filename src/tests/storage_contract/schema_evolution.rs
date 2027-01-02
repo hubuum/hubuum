@@ -5,6 +5,7 @@ use hubuum_storage_core::schema_evolution::*;
 use hubuum_storage_core::{
     StorageAuthenticationTokenScope, StorageMutationOutcome, StorageTaskClaim,
 };
+use hubuum_storage_core::{StorageTaskClaimRequest, TaskWorkerId};
 use hubuum_storage_postgres::{PostgresStorage, test_support::claim_task_by_id_with_lease};
 use serde_json::{Value, json};
 
@@ -93,7 +94,10 @@ impl SchemaFixture {
         let duration = StorageTaskLeaseDuration::from_milliseconds(millis).unwrap();
         let claim = match &self.environment {
             BackendTestEnvironment::Memory { storage } => storage
-                .claim_next_task(duration)
+                .claim_next_task(StorageTaskClaimRequest::new(
+                    TaskWorkerId::generate(),
+                    duration,
+                ))
                 .await
                 .unwrap()
                 .expect("queued task"),
@@ -1412,15 +1416,6 @@ async fn generic_schema_tasks_require_administrator_report_access(
     #[values("member", "administrator", "scoped_administrator")] access: &str,
     #[values(false, true)] delegated: bool,
 ) {
-    // These read tests claim work explicitly; automatic workers would consume
-    // other tests' queued schema fixtures in the shared PostgreSQL database.
-    static WORKER_SETTINGS: std::sync::Once = std::sync::Once::new();
-    WORKER_SETTINGS.call_once(|| {
-        let mut config = crate::tests::integration_test_config().unwrap();
-        config.task_workers = 0;
-        crate::tasks::initialize_task_worker_settings(config.task_worker_settings().unwrap())
-            .unwrap();
-    });
     let admin = access != "member";
     let scoped = access == "scoped_administrator";
     let allowed = admin && !scoped;

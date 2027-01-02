@@ -10,7 +10,7 @@ mod tests {
     use crate::tests::api_operations::{delete_request, get_request, patch_request, post_request};
     use crate::tests::asserts::{assert_paginated_collection_total_count, assert_response_status};
     use crate::tests::{
-        create_test_group, create_test_user, ensure_admin_group, setup_pool_and_tokens,
+        TestContext, create_test_group, create_test_user, ensure_admin_group, setup_pool_and_tokens,
     };
     use crate::traits::{CanDelete, CanSave, PermissionController};
 
@@ -804,24 +804,30 @@ mod tests {
 
     #[actix_web::test]
     async fn test_fragment_template_cannot_be_executed() {
-        let (pool, admin_token, _) = setup_pool_and_tokens().await;
-        let collection = create_collection(&pool, "fragment_execution").await;
+        let context = TestContext::new().await;
+        let collection = context.collection_fixture("fragment_execution").await;
 
-        let payload = new_template_payload(collection.id, "partial.not-executable");
-        let resp = post_request(&pool, &admin_token, TEMPLATES_ENDPOINT, &payload).await;
+        let payload = new_template_payload(collection.collection_id(), "partial.not-executable");
+        let resp = post_request(
+            &context.pool,
+            &context.admin_token,
+            TEMPLATES_ENDPOINT,
+            &payload,
+        )
+        .await;
         let resp = assert_response_status(resp, StatusCode::CREATED).await;
         let created: ExportTemplate = test::read_body_json(resp).await;
 
         let resp = post_request(
-            &pool,
-            &admin_token,
+            &context.pool,
+            &context.admin_token,
             &format!("{TEMPLATES_ENDPOINT}/{}/exports", created.id),
             &serde_json::json!({}),
         )
         .await;
         assert_response_status(resp, StatusCode::BAD_REQUEST).await;
 
-        collection.delete_without_events(&pool).await.unwrap();
+        collection.cleanup().await.unwrap();
     }
 
     #[actix_web::test]
@@ -1247,13 +1253,13 @@ mod tests {
         use crate::models::{NewExportTemplate, UpdateExportTemplate};
         use crate::traits::{CanSave, CanUpdate};
 
-        let (pool, admin_token, _normal_token) = setup_pool_and_tokens().await;
-        let collection = create_collection(&pool, "template_history_api").await;
+        let context = TestContext::new().await;
+        let collection = context.collection_fixture("template_history_api").await;
         let event_context = hubuum_events_core::EventContext::system();
 
         // Create then update so there are two versions.
         let created = NewExportTemplate {
-            collection_id: collection.id,
+            collection_id: collection.collection_id(),
             name: "template_history_api".to_string(),
             description: "v1".to_string(),
             content_type: crate::models::ExportContentType::TextPlain,
@@ -1267,7 +1273,7 @@ mod tests {
             default_missing_data_policy: None,
             default_limits: None,
         }
-        .save(&pool, &event_context)
+        .save(&context.pool, &event_context)
         .await
         .unwrap();
 
@@ -1286,7 +1292,7 @@ mod tests {
             default_limits: None,
         }
         .update(
-            &pool,
+            &context.pool,
             ExportTemplateID::new(created.id).unwrap(),
             &event_context,
         )
@@ -1295,8 +1301,8 @@ mod tests {
 
         // List history newest-first.
         let resp = get_request(
-            &pool,
-            &admin_token,
+            &context.pool,
+            &context.admin_token,
             &format!("{}/{}/history", TEMPLATES_ENDPOINT, created.id),
         )
         .await;
@@ -1314,8 +1320,8 @@ mod tests {
         // as-of just after the insert (before the update) -> v1.
         let v1_from = body[1]["valid_from"].as_str().unwrap().to_string();
         let resp = get_request(
-            &pool,
-            &admin_token,
+            &context.pool,
+            &context.admin_token,
             &format!(
                 "{}/{}/history/as-of?at={}",
                 TEMPLATES_ENDPOINT, created.id, v1_from
@@ -1326,15 +1332,15 @@ mod tests {
         let snap: serde_json::Value = test::read_body_json(resp).await;
         assert_eq!(snap["description"], "v1");
 
-        collection.delete(&pool, &event_context).await.unwrap();
+        collection.cleanup().await.unwrap();
     }
 
     #[actix_web::test]
     async fn test_api_template_history_404_for_missing() {
-        let (pool, admin_token, _normal_token) = setup_pool_and_tokens().await;
+        let context = TestContext::new().await;
         let resp = get_request(
-            &pool,
-            &admin_token,
+            &context.pool,
+            &context.admin_token,
             &format!("{}/2147483647/history", TEMPLATES_ENDPOINT),
         )
         .await;

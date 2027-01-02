@@ -52,14 +52,14 @@
       "migration": "crates/hubuum-storage-postgres/migrations/2026-12-12-000001_class_ownership/up.sql",
       "sha256": "d31edbffb2836632b3ddcbac3f5b0e230bccdeec2df1517167a0f678d1a56b97",
       "reason": "Older writers allow unsafe class moves. The previous API and worker reject unknown migration versions on restart.",
-      "upgrade_action": "Stop writers and check class ownership before migration. To return to v0.0.25, stop writers and run the new hubuum-admin --revert-class-ownership before restarting older binaries. See docs/deployment.md#revert-class-ownership-for-v0025.",
+      "upgrade_action": "Stop writers and back up PostgreSQL and the recovery repository together. When both ownership migrations are pending, use the target build's embedded migrator to apply them together. See docs/deployment.md#independent-object-collections.",
       "drop_constraints": {}
     },
     {
       "migration": "crates/hubuum-storage-postgres/migrations/2026-12-15-000001_independent_object_collections/up.sql",
       "sha256": "73145915dadb26add5fc7c265416e478e99ae5fcf0e14283d3ab605807dae37d",
       "reason": "Older binaries reject objects whose class belongs to another collection and cannot read the new migration history.",
-      "upgrade_action": "Back up the database and stop all writers. Run the new hubuum-admin --migrate, then start matching binaries. Restore the pre-upgrade snapshot for rollback to v0.0.26. See docs/deployment.md#independent-object-collections.",
+      "upgrade_action": "Stop all writers and back up PostgreSQL and the recovery repository together. Run the new hubuum-admin --migrate, then start matching binaries. Restore the pre-upgrade snapshot for rollback to v0.0.26. See docs/deployment.md#independent-object-collections.",
       "drop_constraints": {
         "hubuumobject": [
           "hubuumobject_class_collection_fk"
@@ -72,6 +72,45 @@
       "reason": "The v0.0.27 API and worker reject the new migration version on startup. Restarting those binaries against the migrated database would leave the deployment unavailable.",
       "upgrade_action": "Stop all writers and take a PostgreSQL snapshot. Run the new hubuum-admin --migrate and start matching binaries. Restore the snapshot before returning to v0.0.27. See docs/deployment.md#shared-task-acknowledgements.",
       "drop_constraints": {}
+    },
+    {
+      "migration": "crates/hubuum-storage-postgres/migrations/2026-12-29-000001_workload_lifecycle/up.sql",
+      "sha256": "e0ae277caf4ae6162f91568278b0051a80b9da765621f2c41e0c0154fb18deab",
+      "reason": "Logical identities, task admission, scheduling, durable waits, protected deletion, archive ownership, retention and delivery accounting must change together. Older writers cannot enforce these controls. The upgrade widens task vocabularies, replaces policy functions, and backfills retained audit and object charges under bounded locks. The initial application incarnation anchors the delivery history assessment across recovery. Grouped archive reads require matching readers and database functions to charge both the member and the original root on every retry. Path validation requires the repeatable-read inspection mode in the matching retrieval function. Grouped dependency reads require matching primary proofs before enrollment and read reservation. Retired archive reads require a protected dataset identity on the application and removal rows. Logical replacement rotates it, while isolated control recovery preserves it.",
+      "upgrade_action": "Stop API, worker and recovery processes and back up PostgreSQL and independent recovery state. Run hubuum-admin --migrate to complete the identity and capacity backfills, reconcile grants and start matching binaries. Recreate disposable intermediate project databases from a supported baseline. Preserve later deletion authority and roll forward if protected state exists. See docs/deployment.md#project-3-workload-lifecycle.",
+      "drop_constraints": {
+        "artifact_attempts": [
+          "artifact_attempts_max_bytes_check",
+          "artifact_attempts_max_blocks_check",
+          "artifact_attempts_max_manifest_bytes_check"
+        ],
+        "artifact_chunks": [
+          "artifact_chunks_ordinal_check"
+        ],
+        "export_task_outputs": [
+          "export_task_outputs_check"
+        ],
+        "backup_task_outputs": [
+          "backup_task_outputs_size_matches_document"
+        ],
+        "hubuum_control.deletion_authority": [
+          "deletion_authority_material_check"
+        ],
+        "public.tasks": [
+          "tasks_submitted_by_idempotency_key_key",
+          "tasks_wait_shape",
+          "archive_wait_original_capture"
+        ],
+        "hubuum_control.task_accounting": [
+          "task_accounting_kind_check"
+        ]
+      },
+      "rename_functions": {
+        "hubuum_task_capacity_rejection": "hubuum_task_capacity_rejection_before_scheduling",
+        "hubuum_validate_task_policy": "hubuum_validate_task_admission_policy",
+        "hubuum_task_capacity_snapshot": "hubuum_task_capacity_snapshot_without_scheduling",
+        "hubuum_reconcile_task_capacity": "hubuum_reconcile_task_capacity_without_scheduling"
+      }
     }
   ]
 }

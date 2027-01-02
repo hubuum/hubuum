@@ -1,14 +1,16 @@
 #[cfg(test)]
 mod tests {
     use actix_web::{http::StatusCode, test};
-    use hubuum_domain::ClassId;
+    use hubuum_domain::{ClassId, TaskId};
+    use hubuum_storage_postgres::test_support::delete_tasks;
     use rstest::rstest;
 
     use crate::models::{TaskKind, TaskResponse, TaskStatus};
     use crate::pagination::{NEXT_CURSOR_HEADER, PageLimits, with_request_page_limits};
     use crate::tests::api_operations::{get_request, post_request};
     use crate::tests::asserts::{
-        assert_paginated_collection_total_count, assert_response_status, header_value,
+        assert_paginated_collection_total_count, assert_response_status, expect_legacy_task,
+        header_value,
     };
     use crate::tests::{TestContext, create_test_user, test_context};
 
@@ -209,10 +211,9 @@ mod tests {
     #[actix_web::test]
     async fn replaying_a_review_excludes_an_earlier_submission_that_failed_later() {
         use hubuum_storage_core::{
-            StorageTaskClaimToken, StorageTaskEventInput, StorageTaskFailure, StorageTaskLease,
-            StorageTaskStatus, TaskExecutionStorage,
+            StorageTaskEventInput, StorageTaskFailure, TaskExecutionStorage,
         };
-        use hubuum_storage_postgres::{PostgresStorage, test_support::assign_task_lease};
+        use hubuum_storage_postgres::{PostgresStorage, test_support::running_fixture_lease};
         let context = TestContext::new().await;
         let user = context.normal_user.id;
         let id = create_synthetic_task(
@@ -223,19 +224,9 @@ mod tests {
             "running",
         )
         .await;
-        // Start with a live lease so the parallel test worker cannot claim this job.
-        let task_id = hubuum_domain::TaskId::new(id).unwrap();
-        let token = uuid::Uuid::new_v4();
-        assign_task_lease(
-            &context.pool,
-            task_id,
-            StorageTaskStatus::Running,
-            token,
-            chrono::Utc::now().naive_utc() + chrono::Duration::minutes(1),
-        )
-        .await
-        .unwrap();
-        let lease = StorageTaskLease::new(task_id, StorageTaskClaimToken::new(token.to_string()));
+        let lease = running_fixture_lease(&context.pool, TaskId::new(id).unwrap())
+            .await
+            .unwrap();
         let earlier = create_synthetic_task(
             &context,
             user,
@@ -459,7 +450,7 @@ mod tests {
             "tasks_filter_expected",
         )
         .await;
-        let _ = create_synthetic_task(
+        let wrong_status = create_synthetic_task(
             &context,
             other_user.id,
             TaskKind::Import,
@@ -467,7 +458,7 @@ mod tests {
             "tasks_filter_wrong_status",
         )
         .await;
-        let _ = create_synthetic_task(
+        let wrong_kind = create_synthetic_task(
             &context,
             other_user.id,
             TaskKind::Export,
@@ -475,7 +466,7 @@ mod tests {
             "tasks_filter_wrong_kind",
         )
         .await;
-        let _ = create_synthetic_task(
+        let wrong_submitter = create_synthetic_task(
             &context,
             context.normal_user.id,
             TaskKind::Import,
@@ -501,6 +492,14 @@ mod tests {
                 .iter()
                 .all(|task| task.submitted_by == Some(other_user.id))
         );
+
+        delete_tasks(
+            &context.pool,
+            &[expected, wrong_status, wrong_kind, wrong_submitter]
+                .map(|id| TaskId::new(id).unwrap()),
+        )
+        .await
+        .unwrap();
     }
 
     #[rstest]
@@ -841,6 +840,64 @@ mod tests {
         delete_synthetic_tasks(&context, &ids).await;
         fixture.cleanup().await.unwrap();
     }
+    #[rstest]
+    #[case::cancel("cancel", TaskStatus::Running, StatusCode::ACCEPTED)]
+    #[case::acknowledge("acknowledge", TaskStatus::Failed, StatusCode::NO_CONTENT)]
+    #[actix_web::test]
+    async fn task_control_requires_the_expected_identity(
+        #[case] action: &str,
+        #[case] status: TaskStatus,
+        #[case] success: StatusCode,
+        #[values(true, false)] correct: bool,
+    ) {
+        use crate::tests::api_operations::post_request_with_headers;
+        use actix_web::http::header::HeaderName;
+        use hubuum_domain::TaskIdentity;
+        let context = TestContext::new().await;
+        let id = create_synthetic_task(
+            &context,
+            context.normal_user.id,
+            TaskKind::Export,
+            status,
+            "identity_guard",
+        )
+        .await;
+        let url = format!("{TASKS_ENDPOINT}/{id}");
+        let read = || get_request(&context.pool, &context.normal_token, &url);
+        let before: serde_json::Value = test::read_body_json(read().await).await;
+        let expected = if correct {
+            before["task_identity"].as_str().unwrap().to_owned()
+        } else {
+            TaskIdentity::generate().to_string()
+        };
+        let response = post_request_with_headers(
+            &context.pool,
+            &context.normal_token,
+            &format!("{url}/{action}"),
+            serde_json::json!({}),
+            vec![(
+                HeaderName::from_static("x-hubuum-expected-task-identity"),
+                expected,
+            )],
+        )
+        .await;
+        assert_response_status(
+            response,
+            if correct {
+                success
+            } else {
+                StatusCode::NOT_FOUND
+            },
+        )
+        .await;
+        if !correct {
+            let after: serde_json::Value = test::read_body_json(read().await).await;
+            assert_eq!(after["acknowledged"], before["acknowledged"]);
+            assert_eq!(after["cancel_requested_at"], before["cancel_requested_at"]);
+        }
+        delete_synthetic_tasks(&context, &[id]).await;
+    }
+
     #[rstest]
     #[case::owner(false)]
     #[case::administrator(true)]
@@ -1186,10 +1243,11 @@ mod tests {
                     1,
                 )
                 .metadata(Some(metadata))
-                .try_build(100)
+                .try_build()
                 .unwrap(),
             )
             .await
+            .map(expect_legacy_task)
             .unwrap();
         let url = if cancel {
             format!("/api/v1/tasks/{}/cancel", task.id().id())
@@ -1449,10 +1507,11 @@ mod tests {
                         )
                         .metadata(Some(metadata))
                         .trace_link(Some(trace.clone()))
-                        .try_build(100)
+                        .try_build()
                         .unwrap(),
                     )
                     .await
+                    .map(expect_legacy_task)
                     .unwrap();
                 task_ids.push(task.id());
             }

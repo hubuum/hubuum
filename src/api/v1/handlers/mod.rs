@@ -1,3 +1,4 @@
+pub(crate) mod archive_queries;
 pub mod backups;
 pub mod classes;
 pub mod client_config;
@@ -13,6 +14,7 @@ pub mod groups;
 pub mod history;
 pub mod imports;
 pub mod me;
+mod output_download;
 pub mod principals;
 pub mod relations;
 pub mod remote_targets;
@@ -37,6 +39,8 @@ pub mod auth;
 
 pub(crate) mod schema_profiling;
 
+pub mod history_lifecycle;
+pub mod lifecycle_receipts;
 pub mod security_candidates;
 
 pub mod auth_interactions;

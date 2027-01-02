@@ -33,52 +33,62 @@ pub async fn get_authorization_principal(
     principal_id: i32,
 ) -> Result<StorageAuthorizationPrincipal, PostgresStorageError> {
     runtime
-        .with_read_connection(async |connection| {
-            use crate::schema::group_memberships;
-
-            let group_ids = group_memberships::table
-                .filter(group_memberships::principal_id.eq(principal_id))
-                .order_by(group_memberships::group_id.asc())
-                .select(group_memberships::group_id)
-                .load::<i32>(connection)
-                .await?;
-            Ok::<_, PostgresStorageError>(StorageAuthorizationPrincipal::new(
-                PrincipalId::new(principal_id)?,
-                group_ids
-                    .into_iter()
-                    .map(GroupId::new)
-                    .collect::<Result<Vec<_>, _>>()?,
-            ))
-        })
+        .with_read_connection(async |connection| principal_on(connection, principal_id).await)
         .await
+}
+
+pub(crate) async fn principal_on(
+    connection: &mut PostgresConnection,
+    principal_id: i32,
+) -> Result<StorageAuthorizationPrincipal, PostgresStorageError> {
+    use crate::schema::group_memberships;
+
+    let group_ids = group_memberships::table
+        .filter(group_memberships::principal_id.eq(principal_id))
+        .order_by(group_memberships::group_id.asc())
+        .select(group_memberships::group_id)
+        .load::<i32>(connection)
+        .await?;
+    Ok::<_, PostgresStorageError>(StorageAuthorizationPrincipal::new(
+        PrincipalId::new(principal_id)?,
+        group_ids
+            .into_iter()
+            .map(GroupId::new)
+            .collect::<Result<Vec<_>, _>>()?,
+    ))
 }
 
 pub async fn is_authorization_principal_group_member(
     runtime: &PostgresRuntime,
     query: StorageAuthorizationGroupMembershipQuery,
 ) -> Result<bool, PostgresStorageError> {
+    runtime
+        .with_read_connection(async |connection| group_member_on(connection, &query).await)
+        .await
+}
+
+pub(crate) async fn group_member_on(
+    connection: &mut PostgresConnection,
+    query: &StorageAuthorizationGroupMembershipQuery,
+) -> Result<bool, PostgresStorageError> {
     use crate::schema::{group_memberships, groups, identity_scopes};
 
     let principal_id = query.principal_id().id();
-    let group_name = query.group_name().to_string();
-    let identity_scope = query.identity_scope().to_string();
-    runtime
-        .with_read_connection(async move |connection| {
-            select(exists(
-                group_memberships::table
-                    .inner_join(groups::table)
-                    .inner_join(
-                        identity_scopes::table
-                            .on(groups::identity_scope_id.eq(identity_scopes::id)),
-                    )
-                    .filter(group_memberships::principal_id.eq(principal_id))
-                    .filter(groups::groupname.eq(group_name))
-                    .filter(identity_scopes::name.eq(identity_scope)),
-            ))
-            .get_result(connection)
-            .await
-        })
-        .await
+    let group_name = query.group_name();
+    let identity_scope = query.identity_scope();
+    select(exists(
+        group_memberships::table
+            .inner_join(groups::table)
+            .inner_join(
+                identity_scopes::table.on(groups::identity_scope_id.eq(identity_scopes::id)),
+            )
+            .filter(group_memberships::principal_id.eq(principal_id))
+            .filter(groups::groupname.eq(group_name))
+            .filter(identity_scopes::name.eq(identity_scope)),
+    ))
+    .get_result(connection)
+    .await
+    .map_err(Into::into)
 }
 
 pub async fn list_authorization_classes(
@@ -230,6 +240,7 @@ pub async fn list_local_authorized_collections(
             }
             let rows = collections::table
                 .filter(collections::id.eq_any(ids))
+                .select(CollectionRow::as_select())
                 .load::<CollectionRow>(connection)
                 .await?;
             rows.into_iter().map(CollectionRow::into_storage).collect()
@@ -301,6 +312,7 @@ pub async fn load_authorization_collection_candidates(
             let rows = candidates
                 .order_by(collections::id.asc())
                 .limit(query_limit)
+                .select(CollectionRow::as_select())
                 .load::<CollectionRow>(connection)
                 .await?;
             let rows = rows
@@ -376,6 +388,7 @@ pub async fn load_authorization_group_candidates(
                 )
             );
             let rows = candidates
+                .select(GroupRow::as_select())
                 .load::<GroupRow>(connection)
                 .await?
                 .into_iter()
@@ -602,6 +615,7 @@ pub async fn list_visible_collections(
             }
             let rows = collections_query
                 .order_by(collections::id.asc())
+                .select(CollectionRow::as_select())
                 .load::<CollectionRow>(connection)
                 .await?;
             rows.into_iter().map(CollectionRow::into_storage).collect()
@@ -682,6 +696,7 @@ pub async fn load_groups_with_collection_permission(
         .with_read_connection(async move |connection| {
             let rows = build_groups_with_permission_query(query)?
                 .order_by(crate::schema::groups::id.asc())
+                .select(GroupRow::as_select())
                 .load::<GroupRow>(connection)
                 .await?;
             rows.into_iter().map(GroupRow::into_storage).collect()
@@ -755,6 +770,7 @@ async fn hydrate_effective_grants(
     let collection_ids = normalized_ids(collection_ids);
     let collections = collections::table
         .filter(collections::id.eq_any(collection_ids))
+        .select(CollectionRow::as_select())
         .load::<CollectionRow>(connection)
         .await?
         .into_iter()
@@ -945,7 +961,10 @@ async fn load_groups_page(
             group_cursor_field(&FilterField::Id)?,
         )
     );
-    let rows = groups.load::<GroupRow>(connection).await?;
+    let rows = groups
+        .select(GroupRow::as_select())
+        .load::<GroupRow>(connection)
+        .await?;
     rows.into_iter().map(GroupRow::into_storage).collect()
 }
 
@@ -1124,6 +1143,7 @@ pub async fn get_local_collection_grant(
             permissions::table
                 .filter(permissions::collection_id.eq(key.collection_id().id()))
                 .filter(permissions::group_id.eq(key.group_id().id()))
+                .select(PermissionRow::as_select())
                 .first::<PermissionRow>(connection)
                 .await
                 .optional()

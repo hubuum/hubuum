@@ -7,7 +7,7 @@ use diesel::migration::{
     self, Migration, MigrationMetadata, MigrationName, MigrationSource, MigrationVersion,
 };
 use diesel::pg::Pg;
-use diesel::sql_types::{BigInt, Text};
+use diesel::sql_types::{BigInt, Integer, Text};
 use diesel::{Connection, PgConnection};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 use hubuum_storage_core::StorageError;
@@ -25,6 +25,7 @@ const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 
 const CLASS_OWNERSHIP_VERSION: &str = "20261212000001";
 const INDEPENDENT_COLLECTIONS_VERSION: &str = "20261215000001";
+const WORKLOAD_LIFECYCLE_VERSION: &str = "20261229000001";
 
 // Keep this set aligned with the hash-pinned offline migration reviews.
 const OFFLINE_MIGRATIONS: &[&str] = &[
@@ -36,6 +37,7 @@ const OFFLINE_MIGRATIONS: &[&str] = &[
     CLASS_OWNERSHIP_VERSION,
     INDEPENDENT_COLLECTIONS_VERSION,
     "20261216000001",
+    WORKLOAD_LIFECYCLE_VERSION,
 ];
 
 /// Whether pending migrations permit the previous API to remain online.
@@ -49,6 +51,39 @@ pub enum MigrationMode {
 struct AppliedMigration {
     #[diesel(sql_type = Text)]
     version: String,
+}
+
+#[derive(QueryableByName)]
+struct IdentityBackfillBatch {
+    #[diesel(sql_type = Integer)]
+    changed: i32,
+}
+
+// Every call commits independently. A failed upgrade can resume without
+// rewriting assigned identities or holding a transaction over the full history.
+fn backfill_logical_identities(connection: &mut PgConnection) -> Result<(), StorageError> {
+    loop {
+        let batch =
+            diesel::sql_query("SELECT public.hubuum_backfill_logical_identities(500) AS changed")
+                .get_result::<IdentityBackfillBatch>(connection)
+                .map_err(PostgresStorageError::from)?;
+        if batch.changed == 0 {
+            break;
+        }
+    }
+    connection
+        .batch_execute("SELECT public.hubuum_validate_logical_identities()")
+        .map_err(PostgresStorageError::from)?;
+    loop {
+        let batch =
+            diesel::sql_query("SELECT public.hubuum_backfill_task_capacity(500) AS changed")
+                .get_result::<IdentityBackfillBatch>(connection)
+                .map_err(PostgresStorageError::from)?;
+        if batch.changed == 0 {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// Inspect migration history without modifying the database. Unknown applied
@@ -74,12 +109,17 @@ pub fn inspect_migration_mode(
     } else {
         Vec::new()
     };
-    let known = <EmbeddedMigrations as MigrationSource<Pg>>::migrations(&MIGRATIONS)
-        .map_err(|error| PostgresStorageError::database(error.to_string()))?
+    let known = embedded_migration_versions()?;
+    migration_mode_for_versions(&applied, &known).map_err(StorageError::from)
+}
+
+fn embedded_migration_versions() -> Result<Vec<String>, PostgresStorageError> {
+    let migrations = <EmbeddedMigrations as MigrationSource<Pg>>::migrations(&MIGRATIONS)
+        .map_err(|error| PostgresStorageError::database(error.to_string()))?;
+    Ok(migrations
         .into_iter()
         .map(|migration| migration.name().version().to_string())
-        .collect::<Vec<_>>();
-    migration_mode_for_versions(&applied, &known).map_err(StorageError::from)
+        .collect())
 }
 
 fn applied_versions(connection: &mut PgConnection) -> Result<Vec<String>, PostgresStorageError> {
@@ -92,8 +132,8 @@ fn applied_versions(connection: &mut PgConnection) -> Result<Vec<String>, Postgr
     )
 }
 
-/// Undo only the additive class ownership migration for an offline return to
-/// v0.0.25. All writers must be stopped, including any other migration runner.
+/// Undo only the additive class ownership migration. All writers must be
+/// stopped, including any other migration runner. Later versions block this operation.
 pub fn revert_class_ownership(
     connection_url: &str,
     roles: Option<&DatabaseRoleNames>,
@@ -268,6 +308,7 @@ pub fn prepare_disposable_restore_database(
             )))
         })
         .map(|migrations| migrations.len())?;
+    backfill_logical_identities(&mut connection)?;
     let seeded = connection.transaction::<_, PostgresStorageError, _>(|connection| {
         for row in source.state_rows(hubuum_storage_core::StorageBackupStateSection::IdentityScopes) {
             let row = row.map_err(|error| PostgresStorageError::invalid_input(error.to_string()))?;
@@ -307,7 +348,9 @@ pub fn reset_disposable_restore_database(connection_url: &str) -> Result<(), Sto
         ));
     }
     connection
-        .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        .batch_execute(
+            "DROP SCHEMA public CASCADE; DROP SCHEMA hubuum_control CASCADE; CREATE SCHEMA public;",
+        )
         .map_err(|error| {
             StorageError::from(PostgresStorageError::database(format!(
                 "failed to reset the disposable restore-test database: {error}"
@@ -401,57 +444,99 @@ fn run_embedded_migrations_with_roles(
                 )))
             })?;
     }
+    backfill_logical_identities(&mut connection)?;
     Ok(applied_count)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        CLASS_OWNERSHIP_VERSION, MigrationMode, OFFLINE_MIGRATIONS, migration_mode_for_versions,
-        require_ownership_schema,
+        CLASS_OWNERSHIP_VERSION, INDEPENDENT_COLLECTIONS_VERSION, MigrationMode,
+        OFFLINE_MIGRATIONS, WORKLOAD_LIFECYCLE_VERSION, embedded_migration_versions,
+        migration_mode_for_versions, require_ownership_schema,
     };
     use rstest::rstest;
 
     #[rstest]
-    #[case::fresh(vec![], MigrationMode::Offline)]
-    #[case::previous(vec!["20260919000001"], MigrationMode::Offline)]
-    #[case::before_collection_sinks(vec!["20260919000001", "20261001000001"], MigrationMode::Offline)]
-    #[case::before_interactive_sessions(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001"], MigrationMode::Offline)]
-    #[case::before_runtime_policies(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002"], MigrationMode::Offline)]
-    #[case::before_external_authentication(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261110000001"], MigrationMode::Offline)]
-    #[case::before_class_ownership(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261110000001", "20261206000001"], MigrationMode::Offline)]
-    #[case::before_independent_collections(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261110000001", "20261206000001", "20261212000001"], MigrationMode::Offline)]
-    #[case::before_task_acknowledgements(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261110000001", "20261206000001", "20261212000001", "20261215000001"], MigrationMode::Offline)]
-    #[case::current(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261110000001", "20261206000001", "20261212000001", "20261215000001", "20261216000001"], MigrationMode::Rolling)]
-    fn pending_offline_migrations_determine_mode(
-        #[case] applied: Vec<&str>,
-        #[case] expected: MigrationMode,
-    ) {
-        let applied = applied.into_iter().map(str::to_owned).collect::<Vec<_>>();
-        let known = [
-            "20260919000001",
-            "20261001000001",
-            "20261005000001",
-            "20261021000001",
-            "20261021000002",
-            "20261110000001",
-            "20261206000001",
-            "20261212000001",
-            "20261215000001",
-            "20261216000001",
-        ]
-        .map(str::to_owned);
+    #[case::fresh(None)]
+    #[case::before_runtime_settings(Some("20261026000001"))]
+    #[case::runtime_settings(Some("20261106000001"))]
+    #[case::runtime_policies(Some("20261110000001"))]
+    #[case::external_authentication(Some("20261206000001"))]
+    #[case::class_ownership(Some(CLASS_OWNERSHIP_VERSION))]
+    #[case::independent_collections(Some(INDEPENDENT_COLLECTIONS_VERSION))]
+    #[case::task_acknowledgements(Some("20261216000001"))]
+    fn released_histories_require_an_offline_upgrade(#[case] through: Option<&str>) {
+        let known = embedded_migration_versions().unwrap();
+        let applied = known
+            .iter()
+            .filter(|version| through.is_some_and(|last| version.as_str() <= last))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(applied.iter().map(String::as_str).max(), through);
         assert_eq!(
             migration_mode_for_versions(&applied, &known).unwrap(),
-            expected
+            MigrationMode::Offline
         );
     }
 
     #[test]
-    fn unknown_applied_migrations_reject_downgrades() {
-        let error = migration_mode_for_versions(&["20990101000001".to_string()], &[])
+    fn every_reviewed_checkpoint_independently_requires_an_offline_upgrade() {
+        let known = embedded_migration_versions().unwrap();
+        for &pending in OFFLINE_MIGRATIONS {
+            let applied = known
+                .iter()
+                .filter(|version| version.as_str() != pending)
+                .cloned()
+                .collect::<Vec<_>>();
+            assert_eq!(
+                migration_mode_for_versions(&applied, &known).unwrap(),
+                MigrationMode::Offline,
+                "missing {pending}"
+            );
+        }
+    }
+
+    #[test]
+    fn fully_migrated_database_allows_a_rolling_restart() {
+        let known = embedded_migration_versions().unwrap();
+        assert_eq!(
+            migration_mode_for_versions(&known, &known).unwrap(),
+            MigrationMode::Rolling
+        );
+    }
+
+    #[rstest]
+    #[case::early_project("20261027000001")]
+    #[case::interleaved_project("20261119000002")]
+    #[case::last_project("20261219000001")]
+    #[case::future("20990101000001")]
+    fn unknown_applied_migrations_reject_downgrades(#[case] version: &str) {
+        let known = embedded_migration_versions().unwrap();
+        // An unknown version must reject the upgrade even when a known
+        // offline migration remains pending.
+        let mut applied = known.clone();
+        applied.retain(|v| v != WORKLOAD_LIFECYCLE_VERSION);
+        applied.push(version.to_owned());
+        let error = migration_mode_for_versions(&applied, &known)
             .expect_err("unknown database history must fail closed");
-        assert!(error.to_string().contains("use a matching binary"));
+        assert!(
+            error
+                .to_string()
+                .contains("database downgrade is not supported")
+        );
+    }
+
+    #[test]
+    fn each_embedded_migration_has_its_own_diesel_version() {
+        let mut versions = embedded_migration_versions().unwrap();
+        versions.sort_unstable();
+        for pair in versions.windows(2) {
+            assert_ne!(
+                pair[0], pair[1],
+                "Two embedded migrations share a Diesel version"
+            );
+        }
     }
 
     #[rstest]

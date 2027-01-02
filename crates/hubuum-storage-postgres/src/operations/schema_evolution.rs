@@ -2,7 +2,7 @@
 
 use diesel::{
     prelude::*,
-    sql_types::{BigInt, Bool, Integer, Jsonb, Nullable, Text},
+    sql_types::{BigInt, Bool, Integer, Jsonb, Nullable, Text, Timestamp},
 };
 use diesel_async::RunQueryDsl;
 use futures_util::TryStreamExt;
@@ -16,7 +16,7 @@ use hubuum_events_core::{
 };
 use hubuum_storage_core::{
     StorageAuditReceipt, StorageMutationOutcome, StorageTaskKind, StorageTaskLease,
-    schema_evolution::*,
+    StorageTaskStatus, schema_evolution::*,
 };
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -486,6 +486,7 @@ pub async fn save_schema_repair_report(
     request: StorageSchemaRepairReportWrite,
 ) -> Result<(), PostgresStorageError> {
     runtime.with_transaction(async move |connection| {
+        crate::runtime::require_deletion_execution(connection).await?;
         let report = request.report();
         let class = lock_class(connection, report.target().class_id()).await?;
         check_collection(&class, request.authorized_collection())?;
@@ -638,7 +639,7 @@ async fn evidence_on(
     connection: &mut PostgresConnection,
     object_id: ObjectId,
 ) -> Result<Option<StorageSchemaEvidence>, PostgresStorageError> {
-    let row=diesel::sql_query("SELECT jsonb_build_object('schema',jsonb_build_object('class_id',class_id,'revision',schema_revision),'object_revision',object_revision,'valid',valid,'validated_at',validated_at) AS value FROM object_schema_evidence WHERE object_id=$1").bind::<Integer,_>(object_id.id()).get_result::<JsonRow>(connection).await.optional()?;
+    let row=diesel::sql_query("SELECT jsonb_build_object('logical_identity',logical_identity,'schema',jsonb_build_object('class_id',class_id,'revision',schema_revision),'object_revision',object_revision,'valid',valid,'validated_at',validated_at) AS value FROM object_schema_evidence WHERE object_id=$1").bind::<Integer,_>(object_id.id()).get_result::<JsonRow>(connection).await.optional()?;
     row.map(|row| serde_json::from_value(row.value).map_err(invalid))
         .transpose()
 }
@@ -742,17 +743,10 @@ async fn finish_work_on(
         .object_epoch;
     work.finish(status, epoch as u64);
     save_work_on(connection, work).await?;
-    let task_status = if status == StorageSchemaWorkStatus::Complete {
-        "succeeded"
+    let (task_status, action) = if status == StorageSchemaWorkStatus::Complete {
+        (StorageTaskStatus::Succeeded, Action::Succeeded)
     } else {
-        "cancelled"
-    };
-    diesel::sql_query("UPDATE tasks SET status=$2,finished_at=clock_timestamp() AT TIME ZONE 'UTC',updated_at=clock_timestamp() AT TIME ZONE 'UTC',lease_token=NULL,lease_expires_at=NULL,request_payload=NULL,request_redacted_at=clock_timestamp() AT TIME ZONE 'UTC',summary=$3 WHERE id=$1")
-        .bind::<Integer,_>(work.task_id().id()).bind::<Text,_>(task_status).bind::<Text,_>("Schema validation finished").execute(connection).await?;
-    let action = if status == StorageSchemaWorkStatus::Complete {
-        Action::Succeeded
-    } else {
-        Action::Cancelled
+        (StorageTaskStatus::Cancelled, Action::Cancelled)
     };
     let document = AuditDocument::try_new(
         "Schema validation finished",
@@ -765,6 +759,30 @@ async fn finish_work_on(
         .with_context(context)
         .with_entity_id(EventEntityId::new(work.task_id().id())?);
     append_event(connection, &event).await?;
+    crate::reach_fault_point(
+        crate::PostgresFaultPoint::TaskFinalizeAfterEvent,
+        Some(connection),
+    )
+    .await?;
+    // Internal schema tasks have no submission receipt. The detail retention
+    // trigger uses finished_at. Recheck the locked row's lease after any review wait.
+    let finished_at = task_execution::terminal_task_time(connection).await?;
+    let changed = diesel::sql_query(
+        "UPDATE tasks SET status=$2, finished_at=$3, updated_at=$3, \
+             lease_token=NULL, lease_expires_at=NULL, request_payload=NULL, \
+             request_redacted_at=$3, summary='Schema validation finished' \
+         WHERE id=$1 AND lease_expires_at > (clock_timestamp() AT TIME ZONE 'UTC')",
+    )
+    .bind::<Integer, _>(work.task_id().id())
+    .bind::<Text, _>(task_status.as_str())
+    .bind::<Timestamp, _>(finished_at)
+    .execute(connection)
+    .await?;
+    if changed != 1 {
+        return Err(PostgresStorageError::conflict(
+            "Schema validation task lease expired before completion",
+        ));
+    }
     Ok(())
 }
 
@@ -815,6 +833,7 @@ pub async fn process_schema_work(
         })
         .collect::<Result<Vec<_>, PostgresStorageError>>()?;
     runtime.with_transaction(async move |connection|{
+        crate::runtime::require_deletion_execution(connection).await?;
         lock_class(connection,work.target().class_id()).await?;
         task_execution::runnable_claimed_task(connection,claimed).await?;
         let persisted=work_on(connection,work.task_id()).await?;
@@ -863,6 +882,7 @@ pub async fn cancel_schema_work(
     runtime
         .with_transaction(async move |connection| {
             let work = work_on(connection, task_id).await?;
+            super::task_retention::lock_on(connection).await?;
             let class = lock_class(connection, work.target().class_id()).await?;
             check_collection(&class, authorized_collection)?;
             use crate::schema::tasks::dsl as tasks;

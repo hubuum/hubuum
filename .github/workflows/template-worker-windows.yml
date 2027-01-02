@@ -25,6 +25,8 @@ jobs:
         with:
           toolchain: stable
       - run: cargo test --locked -p hubuum-templates --test isolation packaged_workers_render_during_concurrent_windows_startup
+      - name: Replay spooled rows through the AppContainer pipes
+        run: cargo test --locked -p hubuum-templates --test isolation real_worker_replays_sequence_access_into_a_spool
       - name: Run the native batch-rendering regressions
         shell: pwsh
         run: |

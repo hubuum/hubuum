@@ -1,6 +1,7 @@
 use chrono::Utc;
 use hubuum_domain::PrincipalKind;
 use hubuum_events_core::{EventSubject, EventSubscriptionFilter};
+use hubuum_query::parse_query_parameter;
 use hubuum_storage_core::{RuntimeSettingsStorage, StorageLogin, StorageRuntimeSettingsGroup};
 use rstest::rstest;
 
@@ -75,6 +76,42 @@ async fn every_backend_commits_login_snapshot_with_token_and_lifecycle_receipts(
             .matches(event)
         );
         delete_backend_user(&backend, user).await;
+    }
+}
+
+#[rstest]
+#[case::missing("before_revision__is_null=true", 1)]
+#[case::present("before_revision__is_null=false", 0)]
+#[case::negated_comparison("before_revision__not_equals=1", 0)]
+#[actix_web::test]
+async fn every_backend_filters_absent_audit_revisions_before_counting(
+    #[case] filter: &str,
+    #[case] expected: usize,
+) {
+    let _permit = postgres_permit().await;
+    for backend in available_backends() {
+        let user = create_backend_user(&backend, &prefix("audit_revision")).await;
+        let _ = backend
+            .create_token(login_request(&backend, &user, &prefix("audit_digest")).await)
+            .await
+            .unwrap();
+        let options =
+            parse_query_parameter(&format!("{filter}&limit=1&include_total=true")).unwrap();
+        let (rows, total) = backend
+            .list_audit_events(StorageAuditEventListQuery::new(
+                vec![],
+                true,
+                StorageAuditEventFilters::new()
+                    .entity_type(Some(EntityType::Authentication))
+                    .entity_id(Some(EventEntityId::new(user.id.id()).unwrap())),
+                options,
+            ))
+            .await
+            .unwrap()
+            .into_parts();
+        delete_backend_user(&backend, user).await;
+        assert_eq!(rows.len(), expected);
+        assert_eq!(total, Some(expected.try_into().unwrap()));
     }
 }
 

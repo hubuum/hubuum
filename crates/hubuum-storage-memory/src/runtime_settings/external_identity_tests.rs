@@ -69,6 +69,7 @@ impl Fixture {
             .state
             .write()
             .await
+            .unwrap()
             .runtime_settings
             .bindings
             .insert(provider.name().into(), provider.clone());
@@ -197,6 +198,7 @@ impl Fixture {
             .state
             .read()
             .await
+            .unwrap()
             .principals
             .values()
             .find(|principal| principal.external_subject() == Some(subject))
@@ -231,7 +233,7 @@ async fn session_audit_preserves_selected_administrator_status(#[case] is_admin:
         .await
         .unwrap();
     assert!(matches!(result, StorageInteractionCompletion::Session(_)));
-    let state = f.backend.state.read().await;
+    let state = f.backend.state.read().await.unwrap();
     let events: Vec<_> = state
         .events
         .iter()
@@ -274,7 +276,7 @@ async fn unbound_audit_snapshot_cannot_issue_a_session(#[case] change: Option<(&
             .await
             .is_err()
     );
-    assert!(f.backend.state.read().await.sessions.is_empty());
+    assert!(f.backend.state.read().await.unwrap().sessions.is_empty());
 }
 
 #[rstest]
@@ -284,7 +286,7 @@ async fn unbound_audit_snapshot_cannot_issue_a_session(#[case] change: Option<(&
 async fn denied_admission_leaves_no_principal_or_scope(#[case] admission: Value) {
     let f = Fixture::new(admission, false).await;
     assert!(f.sync("subject", "alice", json!([])).await.is_err());
-    let state = f.backend.state.read().await;
+    let state = f.backend.state.read().await.unwrap();
     assert_eq!(state.principals.len(), 1);
     assert_eq!(state.identity_scopes.len(), 1);
 }
@@ -295,7 +297,7 @@ async fn stable_subject_rename_preserves_principal() {
     f.sync("subject", "old", json!([])).await.unwrap();
     let id = f.id("subject").await;
     f.sync("subject", "new", json!([])).await.unwrap();
-    let state = f.backend.state.read().await;
+    let state = f.backend.state.read().await.unwrap();
     assert_eq!(state.principals[&id.id()].name(), "new");
     assert_eq!(state.principals.len(), 2);
 }
@@ -313,7 +315,7 @@ async fn name_collision_rolls_back_without_linking() {
     let f = Fixture::new(json!({"mode":"provision_without_grants"}), false).await;
     f.sync("first", "alice", json!([])).await.unwrap();
     assert!(f.sync("second", "alice", json!(["/admin"])).await.is_err());
-    let state = f.backend.state.read().await;
+    let state = f.backend.state.read().await.unwrap();
     assert_eq!(state.principals.len(), 2);
     assert_eq!(state.groups.len(), 1);
 }
@@ -329,7 +331,7 @@ async fn authoritative_empty_preserves_local_manual_membership() {
         .await
         .unwrap();
     f.sync("subject", "alice", json!([])).await.unwrap();
-    let state = f.backend.state.read().await;
+    let state = f.backend.state.read().await.unwrap();
     let groups: Vec<_> = state
         .memberships
         .keys()
@@ -353,6 +355,7 @@ async fn local_only_preserves_provider_grants() {
             .state
             .read()
             .await
+            .unwrap()
             .external_memberships
             .iter()
             .filter(|(principal, _)| *principal == id.id())
@@ -390,7 +393,7 @@ async fn cancellation_prevents_identity_side_effects() {
             .await
             .is_err()
     );
-    assert_eq!(f.backend.state.read().await.principals.len(), 1);
+    assert_eq!(f.backend.state.read().await.unwrap().principals.len(), 1);
 }
 
 #[tokio::test]
@@ -400,7 +403,15 @@ async fn older_callback_cannot_restore_removed_membership() {
     let stale = f.command(&attempt, "subject", "alice", json!(["/team"]));
     f.sync("subject", "alice", json!([])).await.unwrap();
     assert!(f.backend.advance_auth_interaction(stale).await.is_err());
-    assert!(f.backend.state.read().await.external_memberships.is_empty());
+    assert!(
+        f.backend
+            .state
+            .read()
+            .await
+            .unwrap()
+            .external_memberships
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -416,6 +427,7 @@ async fn concurrent_provisioning_resolves_one_principal() {
             .state
             .read()
             .await
+            .unwrap()
             .principals
             .values()
             .filter(|p| p.external_subject() == Some("subject"))
@@ -465,7 +477,7 @@ async fn independent_provenance_survives_provider_removal(
             .id()
     };
     let group = {
-        let mut state = f.backend.state.write().await;
+        let mut state = f.backend.state.write().await.unwrap();
         let group = state
             .groups
             .values()
@@ -476,7 +488,7 @@ async fn independent_provenance_survives_provider_removal(
         group
     };
     if local_only {
-        let mut state = f.backend.state.write().await;
+        let mut state = f.backend.state.write().await.unwrap();
         let scope = state
             .identity_scope_by_name(f.provider.name())
             .unwrap()
@@ -490,6 +502,7 @@ async fn independent_provenance_survives_provider_removal(
             .state
             .read()
             .await
+            .unwrap()
             .memberships
             .contains_key(&(id.id(), group.id()))
     );
@@ -905,6 +918,7 @@ async fn retained_renewal_updates_membership_and_rotates_atomically() {
             .state
             .read()
             .await
+            .unwrap()
             .external_memberships
             .iter()
             .all(|(id, _)| *id != principal.id())
@@ -955,6 +969,7 @@ async fn invalidating_provider_credentials_clears_both_principal_snapshots() {
         .state
         .write()
         .await
+        .unwrap()
         .invalidate_provider_credentials(&[previous.identity_scope_id()])
         .unwrap();
     let principal_record = f.backend.get_principal(principal).await.unwrap();
@@ -1043,7 +1058,13 @@ async fn backup_requires_matching_browser_namespace(
         destination.bindings.insert("company".into(), provider);
     }
     assert_eq!(
-        crate::backup::restore(destination, snapshot).is_ok(),
+        crate::backup::restore_without_repairs(
+            destination,
+            snapshot,
+            Default::default(),
+            Default::default()
+        )
+        .is_ok(),
         accepted
     );
 }
@@ -1067,7 +1088,7 @@ async fn restore_discards_grants_from_a_now_local_only_provider() {
         .unwrap()
         .id();
     {
-        let mut state = f.backend.state.write().await;
+        let mut state = f.backend.state.write().await.unwrap();
         for (key, source, scope, source_key) in [
             ("/manual", "manual", 1, ""),
             ("/shared", "external", other.id(), "team"),
@@ -1094,7 +1115,14 @@ async fn restore_discards_grants_from_a_now_local_only_provider() {
         .unwrap()
         .materialize()
         .unwrap();
-    let mut dest = f.backend.state.read().await.runtime_settings.clone();
+    let mut dest = f
+        .backend
+        .state
+        .read()
+        .await
+        .unwrap()
+        .runtime_settings
+        .clone();
     let mut definition = serde_json::to_value(&f.definition).unwrap();
     definition["membership"] =
         json!({"mode":"local_only","refresh_interval_seconds":300,"max_stale_seconds":900});
@@ -1114,7 +1142,13 @@ async fn restore_discards_grants_from_a_now_local_only_provider() {
         EventContext::system(),
     ))
     .unwrap();
-    let restored = crate::backup::restore(dest, snapshot).unwrap();
+    let restored = crate::backup::restore_without_repairs(
+        dest,
+        snapshot,
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
     let keys: BTreeSet<_> = restored
         .memberships
         .keys()

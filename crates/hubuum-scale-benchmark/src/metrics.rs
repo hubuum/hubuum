@@ -40,6 +40,10 @@ impl MetricSnapshot {
     }
 
     pub fn value(&self, name: &str, labels: &[(&str, &str)]) -> f64 {
+        self.optional_value(name, labels).unwrap_or_default()
+    }
+
+    pub fn optional_value(&self, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
         let labels = labels
             .iter()
             .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
@@ -50,7 +54,6 @@ impl MetricSnapshot {
                 labels,
             })
             .copied()
-            .unwrap_or_default()
     }
 
     pub fn total_counter_delta(&self, later: &Self, name: &str) -> Result<f64> {

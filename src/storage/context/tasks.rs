@@ -1,16 +1,61 @@
 use super::*;
+use hubuum_storage_core::StorageTaskClaimRequest;
+use hubuum_storage_core::StorageTaskReadTarget;
 use hubuum_storage_core::{
-    StorageBackupReplay, StorageSchemaProfileArtifact, StorageTaskCancellationOutcome,
-    StorageTaskCancellationRequest, StorageTaskExecutionAdmission, StorageTaskExecutionObservation,
-    StorageTaskRemoteDispatch, StorageTaskReview,
+    ProtectedTaskAdmission, StorageBackupReplay, StorageSchemaProfileArtifact,
+    StorageTaskCancellationOutcome, StorageTaskCancellationRequest, StorageTaskCapacitySnapshot,
+    StorageTaskExecutionAdmission, StorageTaskExecutionObservation, StorageTaskPolicy,
+    StorageTaskPolicyUpdate, StorageTaskRemoteDispatch, StorageTaskResumeOutcome,
+    StorageTaskResumeRequest, StorageTaskReview, StorageTaskSubmissionOutcome, StorageTaskWait,
+    StorageTaskWaitRequest, TaskActivationOutcome, TaskAdmissionPolicy, TaskCapacityStorage,
+    TaskSubmissionLookup, TaskSubmissionResolution,
 };
 
 #[async_trait]
+impl TaskCapacityStorage for StorageHandle {
+    async fn initialize_task_policy(
+        &self,
+        policy: TaskAdmissionPolicy,
+    ) -> Result<StorageTaskPolicy, StorageError> {
+        observed_backend!(self, TaskCapacity, initialize_task_policy(policy))
+    }
+
+    async fn task_policy(&self) -> Result<StorageTaskPolicy, StorageError> {
+        observed_backend!(self, TaskCapacity, task_policy())
+    }
+
+    async fn task_capacity_snapshot(&self) -> Result<StorageTaskCapacitySnapshot, StorageError> {
+        observed_backend!(self, TaskCapacity, task_capacity_snapshot())
+    }
+
+    async fn replace_task_policy(
+        &self,
+        update: StorageTaskPolicyUpdate,
+    ) -> Result<StorageTaskPolicy, StorageError> {
+        observed_backend!(self, TaskCapacity, replace_task_policy(update))
+    }
+}
+
+#[async_trait]
 impl TaskQueueStorage for StorageHandle {
+    async fn lookup_task_submission(
+        &self,
+        lookup: TaskSubmissionLookup,
+    ) -> Result<TaskSubmissionResolution, StorageError> {
+        observed_backend!(self, TaskQueue, lookup_task_submission(lookup))
+    }
+
+    async fn activate_task_submission(
+        &self,
+        request: ProtectedTaskAdmission,
+    ) -> Result<TaskActivationOutcome, StorageError> {
+        observed_backend!(self, TaskQueue, activate_task_submission(request))
+    }
+
     async fn create_task(
         &self,
         request: StorageTaskCreateRequest,
-    ) -> Result<StorageTask, StorageError> {
+    ) -> Result<StorageTaskSubmissionOutcome, StorageError> {
         observed_backend!(self, TaskQueue, create_task(request))
     }
 
@@ -77,21 +122,35 @@ impl TaskQueueStorage for StorageHandle {
 
     async fn get_export_output(
         &self,
-        task_id: TaskId,
+        target: StorageTaskReadTarget,
     ) -> Result<StorageTaskOutputLookup<StorageExportOutput>, StorageError> {
-        observed_backend!(self, TaskQueue, get_export_output(task_id))
+        observed_backend!(self, TaskQueue, get_export_output(target))
     }
 
     async fn get_backup_output(
         &self,
-        task_id: TaskId,
+        target: StorageTaskReadTarget,
     ) -> Result<StorageTaskOutputLookup<StorageBackupOutput>, StorageError> {
-        observed_backend!(self, TaskQueue, get_backup_output(task_id))
+        observed_backend!(self, TaskQueue, get_backup_output(target))
     }
 }
 
 #[async_trait]
 impl TaskExecutionStorage for StorageHandle {
+    async fn wait_task(
+        &self,
+        request: StorageTaskWaitRequest,
+    ) -> Result<StorageTaskWait, StorageError> {
+        observed_backend!(self, TaskExecution, wait_task(request))
+    }
+
+    async fn resume_task(
+        &self,
+        request: StorageTaskResumeRequest,
+    ) -> Result<StorageTaskResumeOutcome, StorageError> {
+        observed_backend!(self, TaskExecution, resume_task(request))
+    }
+
     async fn get_schema_profile_output(
         &self,
         task_id: TaskId,
@@ -139,9 +198,9 @@ impl TaskExecutionStorage for StorageHandle {
 
     async fn claim_next_task(
         &self,
-        lease_duration: StorageTaskLeaseDuration,
+        request: StorageTaskClaimRequest,
     ) -> Result<Option<StorageTaskClaim>, StorageError> {
-        observed_backend!(self, TaskExecution, claim_next_task(lease_duration))
+        observed_backend!(self, TaskExecution, claim_next_task(request))
     }
 
     async fn renew_task_lease(

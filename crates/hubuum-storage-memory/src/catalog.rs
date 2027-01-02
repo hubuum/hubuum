@@ -103,7 +103,7 @@ impl CatalogStorage for MemoryStorage {
     ) -> Result<StoragePage<StorageCollection>, StorageError> {
         let (options, visibility) = query.into_parts();
         let required = required_permissions(options.filters(), &[Permission::ReadCollection])?;
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let visible = VisibleResources::new(&state, &visibility, &required);
         let rows = state
             .collections
@@ -121,7 +121,7 @@ impl CatalogStorage for MemoryStorage {
             options.filters(),
             &[Permission::ReadCollection, Permission::ReadClass],
         )?;
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let visible = VisibleResources::new(&state, &visibility, &required);
         let rows = state.classes.values().filter(|row| visible.class(row));
         page_records(rows, &options, |row| class_with_collection(&state, row))
@@ -136,7 +136,7 @@ impl CatalogStorage for MemoryStorage {
             options.filters(),
             &[Permission::ReadCollection, Permission::ReadObject],
         )?;
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let visible = VisibleResources::new(&state, &visibility, &required);
         let rows = state.objects.values().filter(|row| visible.object(row));
         page_records(rows, &options, |row| Ok(row.clone()))

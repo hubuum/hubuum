@@ -1,0 +1,887 @@
+[
+  {
+    "catalog": {
+      "dependency_batch_10k": {
+        "block_bytes": 16384,
+        "block_count": 1000,
+        "embedded_index_bytes": 35542,
+        "framed_record_bytes": 15715400,
+        "other_framing_bytes": 10100,
+        "p1_allowance_using_framed_records": 1834346,
+        "packed_metadata_including_segment_framing": 1154275,
+        "packed_online_catalog_bytes": 696320,
+        "postgres_artifact_metadata_bytes": 412313,
+        "versions": 10000
+      },
+      "fresh_100k": {
+        "block_bytes": 65536,
+        "block_count": 3000,
+        "embedded_index_bytes": 351469,
+        "framed_record_bytes": 157350300,
+        "other_framing_bytes": 101000,
+        "p1_allowance_using_framed_records": 8916091,
+        "packed_metadata_including_segment_framing": 8915742,
+        "packed_online_catalog_bytes": 6438912,
+        "postgres_artifact_metadata_bytes": 2024361,
+        "versions": 100000
+      },
+      "fresh_10k": {
+        "block_bytes": 65536,
+        "block_count": 300,
+        "embedded_index_bytes": 35542,
+        "framed_record_bytes": 15715400,
+        "other_framing_bytes": 10100,
+        "p1_allowance_using_framed_records": 1834346,
+        "packed_metadata_including_segment_framing": 1153748,
+        "packed_online_catalog_bytes": 696320,
+        "postgres_artifact_metadata_bytes": 411786,
+        "versions": 10000
+      },
+      "level3_100k": {
+        "block_bytes": 65536,
+        "block_count": 3000,
+        "embedded_index_bytes": 365304,
+        "framed_record_bytes": 157350300,
+        "other_framing_bytes": 101000,
+        "p1_allowance_using_framed_records": 8916091,
+        "packed_metadata_including_segment_framing": 8918399,
+        "packed_online_catalog_bytes": 6438912,
+        "postgres_artifact_metadata_bytes": 2013183,
+        "versions": 100000
+      }
+    },
+    "hierarchy": {
+      "as_of": {
+        "captures": 3,
+        "first_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 11266,
+          "shared_read_bytes": 811008,
+          "shared_reads": 99,
+          "statements": 1843,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "first_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "first_reply_bytes": 447604,
+        "first_request_bytes": 292580,
+        "manifest_discovery_bytes": 495,
+        "p2_using_leaf_bytes": 2109808,
+        "payload_bytes": 791,
+        "reserved_bytes": 100663296,
+        "retry_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 6246,
+          "shared_read_bytes": 425984,
+          "shared_reads": 52,
+          "statements": 1108,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "retry_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "retry_reply_bytes": 258069,
+        "retry_request_bytes": 161286
+      },
+      "exact": {
+        "captures": 3,
+        "first_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 11263,
+          "shared_read_bytes": 696320,
+          "shared_reads": 85,
+          "statements": 1843,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "first_provider_bytes": [
+          1426,
+          66742,
+          1224
+        ],
+        "first_reply_bytes": 448301,
+        "first_request_bytes": 292663,
+        "manifest_discovery_bytes": 495,
+        "p2_using_leaf_bytes": 1054904,
+        "payload_bytes": 791,
+        "reserved_bytes": 100663296,
+        "retry_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 6237,
+          "shared_read_bytes": 434176,
+          "shared_reads": 53,
+          "statements": 1108,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "retry_provider_bytes": [
+          1426,
+          66742,
+          1224
+        ],
+        "retry_reply_bytes": 258505,
+        "retry_request_bytes": 161286
+      }
+    },
+    "index_comparison": {
+      "resources": 1000,
+      "saved_index_bytes": 13835,
+      "smaller_indexes": 999,
+      "unchanged_indexes": 1
+    },
+    "resources": {
+      "client_bytes_per_second": 1048576,
+      "download_api": {
+        "child_native_peak_bytes": 0,
+        "first_rss_bytes": 13008896,
+        "longest_gap_us": 31081,
+        "native_peak_bytes": 113541120,
+        "period_ms": 20,
+        "sampled_peak_bytes": 113377280,
+        "samples": 359
+      },
+      "downloads_ms": [
+        [
+          4000,
+          3998
+        ],
+        [
+          3998,
+          4000
+        ]
+      ],
+      "encoded_row_bytes": 4190971,
+      "output_bytes": [
+        4190886,
+        4190872
+      ],
+      "read_tasks": 2,
+      "slots": 3,
+      "task_overlap_us": 941960,
+      "worker": {
+        "child_native_peak_bytes": 0,
+        "first_rss_bytes": 13058048,
+        "longest_gap_us": 31187,
+        "native_peak_bytes": 99811328,
+        "period_ms": 20,
+        "sampled_peak_bytes": 99696640,
+        "samples": 412
+      }
+    }
+  },
+  {
+    "catalog": {
+      "dependency_batch_10k": {
+        "block_bytes": 16384,
+        "block_count": 1000,
+        "embedded_index_bytes": 34947,
+        "framed_record_bytes": 15715400,
+        "other_framing_bytes": 10100,
+        "p1_allowance_using_framed_records": 1834346,
+        "packed_metadata_including_segment_framing": 1170748,
+        "packed_online_catalog_bytes": 696320,
+        "postgres_artifact_metadata_bytes": 429381,
+        "versions": 10000
+      },
+      "fresh_100k": {
+        "block_bytes": 65536,
+        "block_count": 3000,
+        "embedded_index_bytes": 354997,
+        "framed_record_bytes": 157350300,
+        "other_framing_bytes": 101000,
+        "p1_allowance_using_framed_records": 8916091,
+        "packed_metadata_including_segment_framing": 8932769,
+        "packed_online_catalog_bytes": 6438912,
+        "postgres_artifact_metadata_bytes": 2037860,
+        "versions": 100000
+      },
+      "fresh_10k": {
+        "block_bytes": 65536,
+        "block_count": 300,
+        "embedded_index_bytes": 34947,
+        "framed_record_bytes": 15715400,
+        "other_framing_bytes": 10100,
+        "p1_allowance_using_framed_records": 1834346,
+        "packed_metadata_including_segment_framing": 1153939,
+        "packed_online_catalog_bytes": 696320,
+        "postgres_artifact_metadata_bytes": 412572,
+        "versions": 10000
+      },
+      "level3_100k": {
+        "block_bytes": 65536,
+        "block_count": 3000,
+        "embedded_index_bytes": 368990,
+        "framed_record_bytes": 157350300,
+        "other_framing_bytes": 101000,
+        "p1_allowance_using_framed_records": 8916091,
+        "packed_metadata_including_segment_framing": 8935772,
+        "packed_online_catalog_bytes": 6438912,
+        "postgres_artifact_metadata_bytes": 2026870,
+        "versions": 100000
+      }
+    },
+    "hierarchy": {
+      "as_of": {
+        "captures": 3,
+        "first_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 11266,
+          "shared_read_bytes": 811008,
+          "shared_reads": 99,
+          "statements": 1843,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "first_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "first_reply_bytes": 447909,
+        "first_request_bytes": 292596,
+        "manifest_discovery_bytes": 495,
+        "p2_using_leaf_bytes": 2109808,
+        "payload_bytes": 791,
+        "reserved_bytes": 100663296,
+        "retry_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 6246,
+          "shared_read_bytes": 425984,
+          "shared_reads": 52,
+          "statements": 1108,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "retry_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "retry_reply_bytes": 258266,
+        "retry_request_bytes": 161286
+      },
+      "exact": {
+        "captures": 3,
+        "first_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 11263,
+          "shared_read_bytes": 696320,
+          "shared_reads": 85,
+          "statements": 1843,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "first_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "first_reply_bytes": 448198,
+        "first_request_bytes": 292659,
+        "manifest_discovery_bytes": 495,
+        "p2_using_leaf_bytes": 1054904,
+        "payload_bytes": 791,
+        "reserved_bytes": 100663296,
+        "retry_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 6237,
+          "shared_read_bytes": 434176,
+          "shared_reads": 53,
+          "statements": 1108,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "retry_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "retry_reply_bytes": 258438,
+        "retry_request_bytes": 161286
+      }
+    },
+    "index_comparison": {
+      "resources": 1000,
+      "saved_index_bytes": 13993,
+      "smaller_indexes": 997,
+      "unchanged_indexes": 3
+    },
+    "resources": {
+      "client_bytes_per_second": 1048576,
+      "download_api": {
+        "child_native_peak_bytes": 0,
+        "first_rss_bytes": 13008896,
+        "longest_gap_us": 31722,
+        "native_peak_bytes": 114540544,
+        "period_ms": 20,
+        "sampled_peak_bytes": 114376704,
+        "samples": 362
+      },
+      "downloads_ms": [
+        [
+          4000,
+          3998
+        ],
+        [
+          3997,
+          3999
+        ]
+      ],
+      "encoded_row_bytes": 4190971,
+      "output_bytes": [
+        4190886,
+        4190872
+      ],
+      "read_tasks": 2,
+      "slots": 3,
+      "task_overlap_us": 870309,
+      "worker": {
+        "child_native_peak_bytes": 0,
+        "first_rss_bytes": 13041664,
+        "longest_gap_us": 31031,
+        "native_peak_bytes": 97353728,
+        "period_ms": 20,
+        "sampled_peak_bytes": 97288192,
+        "samples": 412
+      }
+    }
+  },
+  {
+    "catalog": {
+      "dependency_batch_10k": {
+        "block_bytes": 16384,
+        "block_count": 1000,
+        "embedded_index_bytes": 36128,
+        "framed_record_bytes": 15715400,
+        "other_framing_bytes": 10100,
+        "p1_allowance_using_framed_records": 1834346,
+        "packed_metadata_including_segment_framing": 1162365,
+        "packed_online_catalog_bytes": 696320,
+        "postgres_artifact_metadata_bytes": 419817,
+        "versions": 10000
+      },
+      "fresh_100k": {
+        "block_bytes": 65536,
+        "block_count": 3000,
+        "embedded_index_bytes": 351516,
+        "framed_record_bytes": 157350300,
+        "other_framing_bytes": 101000,
+        "p1_allowance_using_framed_records": 8916091,
+        "packed_metadata_including_segment_framing": 8940596,
+        "packed_online_catalog_bytes": 6438912,
+        "postgres_artifact_metadata_bytes": 2049168,
+        "versions": 100000
+      },
+      "fresh_10k": {
+        "block_bytes": 65536,
+        "block_count": 300,
+        "embedded_index_bytes": 36128,
+        "framed_record_bytes": 15715400,
+        "other_framing_bytes": 10100,
+        "p1_allowance_using_framed_records": 1834346,
+        "packed_metadata_including_segment_framing": 1153738,
+        "packed_online_catalog_bytes": 696320,
+        "postgres_artifact_metadata_bytes": 411190,
+        "versions": 10000
+      },
+      "level3_100k": {
+        "block_bytes": 65536,
+        "block_count": 3000,
+        "embedded_index_bytes": 365423,
+        "framed_record_bytes": 157350300,
+        "other_framing_bytes": 101000,
+        "p1_allowance_using_framed_records": 8916091,
+        "packed_metadata_including_segment_framing": 8943099,
+        "packed_online_catalog_bytes": 6438912,
+        "postgres_artifact_metadata_bytes": 2037764,
+        "versions": 100000
+      }
+    },
+    "hierarchy": {
+      "as_of": {
+        "captures": 3,
+        "first_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 11265,
+          "shared_read_bytes": 811008,
+          "shared_reads": 99,
+          "statements": 1843,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "first_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "first_reply_bytes": 447688,
+        "first_request_bytes": 292571,
+        "manifest_discovery_bytes": 495,
+        "p2_using_leaf_bytes": 2109808,
+        "payload_bytes": 791,
+        "reserved_bytes": 100663296,
+        "retry_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 6246,
+          "shared_read_bytes": 425984,
+          "shared_reads": 52,
+          "statements": 1108,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "retry_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "retry_reply_bytes": 258132,
+        "retry_request_bytes": 161286
+      },
+      "exact": {
+        "captures": 3,
+        "first_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 11262,
+          "shared_read_bytes": 696320,
+          "shared_reads": 85,
+          "statements": 1843,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "first_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "first_reply_bytes": 448110,
+        "first_request_bytes": 292640,
+        "manifest_discovery_bytes": 495,
+        "p2_using_leaf_bytes": 1054904,
+        "payload_bytes": 791,
+        "reserved_bytes": 100663296,
+        "retry_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 6237,
+          "shared_read_bytes": 434176,
+          "shared_reads": 53,
+          "statements": 1108,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "retry_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "retry_reply_bytes": 258393,
+        "retry_request_bytes": 161286
+      }
+    },
+    "index_comparison": {
+      "resources": 1000,
+      "saved_index_bytes": 13907,
+      "smaller_indexes": 1000,
+      "unchanged_indexes": 0
+    },
+    "resources": {
+      "client_bytes_per_second": 1048576,
+      "download_api": {
+        "child_native_peak_bytes": 0,
+        "first_rss_bytes": 12910592,
+        "longest_gap_us": 36791,
+        "native_peak_bytes": 115638272,
+        "period_ms": 20,
+        "sampled_peak_bytes": 115621888,
+        "samples": 364
+      },
+      "downloads_ms": [
+        [
+          3999,
+          3998
+        ],
+        [
+          3999,
+          3997
+        ]
+      ],
+      "encoded_row_bytes": 4190971,
+      "output_bytes": [
+        4190886,
+        4190872
+      ],
+      "read_tasks": 2,
+      "slots": 3,
+      "task_overlap_us": 896610,
+      "worker": {
+        "child_native_peak_bytes": 0,
+        "first_rss_bytes": 13074432,
+        "longest_gap_us": 37250,
+        "native_peak_bytes": 100794368,
+        "period_ms": 20,
+        "sampled_peak_bytes": 100679680,
+        "samples": 410
+      }
+    }
+  },
+  {
+    "catalog": {
+      "dependency_batch_10k": {
+        "block_bytes": 16384,
+        "block_count": 1000,
+        "embedded_index_bytes": 35954,
+        "framed_record_bytes": 15715400,
+        "other_framing_bytes": 10100,
+        "p1_allowance_using_framed_records": 1834346,
+        "packed_metadata_including_segment_framing": 1162414,
+        "packed_online_catalog_bytes": 696320,
+        "postgres_artifact_metadata_bytes": 420040,
+        "versions": 10000
+      },
+      "fresh_100k": {
+        "block_bytes": 65536,
+        "block_count": 3000,
+        "embedded_index_bytes": 350935,
+        "framed_record_bytes": 157350300,
+        "other_framing_bytes": 101000,
+        "p1_allowance_using_framed_records": 8916091,
+        "packed_metadata_including_segment_framing": 8924744,
+        "packed_online_catalog_bytes": 6438912,
+        "postgres_artifact_metadata_bytes": 2033897,
+        "versions": 100000
+      },
+      "fresh_10k": {
+        "block_bytes": 65536,
+        "block_count": 300,
+        "embedded_index_bytes": 35954,
+        "framed_record_bytes": 15715400,
+        "other_framing_bytes": 10100,
+        "p1_allowance_using_framed_records": 1834346,
+        "packed_metadata_including_segment_framing": 1153741,
+        "packed_online_catalog_bytes": 696320,
+        "postgres_artifact_metadata_bytes": 411367,
+        "versions": 10000
+      },
+      "level3_100k": {
+        "block_bytes": 65536,
+        "block_count": 3000,
+        "embedded_index_bytes": 365045,
+        "framed_record_bytes": 157350300,
+        "other_framing_bytes": 101000,
+        "p1_allowance_using_framed_records": 8916091,
+        "packed_metadata_including_segment_framing": 8927509,
+        "packed_online_catalog_bytes": 6438912,
+        "postgres_artifact_metadata_bytes": 2022552,
+        "versions": 100000
+      }
+    },
+    "hierarchy": {
+      "as_of": {
+        "captures": 3,
+        "first_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 11266,
+          "shared_read_bytes": 811008,
+          "shared_reads": 99,
+          "statements": 1843,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "first_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "first_reply_bytes": 448059,
+        "first_request_bytes": 292627,
+        "manifest_discovery_bytes": 495,
+        "p2_using_leaf_bytes": 2109808,
+        "payload_bytes": 791,
+        "reserved_bytes": 100663296,
+        "retry_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 6246,
+          "shared_read_bytes": 425984,
+          "shared_reads": 52,
+          "statements": 1108,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "retry_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "retry_reply_bytes": 258348,
+        "retry_request_bytes": 161286
+      },
+      "exact": {
+        "captures": 3,
+        "first_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 11263,
+          "shared_read_bytes": 696320,
+          "shared_reads": 85,
+          "statements": 1843,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "first_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "first_reply_bytes": 448024,
+        "first_request_bytes": 292646,
+        "manifest_discovery_bytes": 495,
+        "p2_using_leaf_bytes": 1054904,
+        "payload_bytes": 791,
+        "reserved_bytes": 100663296,
+        "retry_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 6237,
+          "shared_read_bytes": 434176,
+          "shared_reads": 53,
+          "statements": 1108,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "retry_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "retry_reply_bytes": 258339,
+        "retry_request_bytes": 161286
+      }
+    },
+    "index_comparison": {
+      "resources": 1000,
+      "saved_index_bytes": 14110,
+      "smaller_indexes": 995,
+      "unchanged_indexes": 5
+    },
+    "resources": {
+      "client_bytes_per_second": 1048576,
+      "download_api": {
+        "child_native_peak_bytes": 0,
+        "first_rss_bytes": 13008896,
+        "longest_gap_us": 30898,
+        "native_peak_bytes": 114540544,
+        "period_ms": 20,
+        "sampled_peak_bytes": 114491392,
+        "samples": 365
+      },
+      "downloads_ms": [
+        [
+          4000,
+          3998
+        ],
+        [
+          3998,
+          4000
+        ]
+      ],
+      "encoded_row_bytes": 4190971,
+      "output_bytes": [
+        4190886,
+        4190872
+      ],
+      "read_tasks": 2,
+      "slots": 3,
+      "task_overlap_us": 859781,
+      "worker": {
+        "child_native_peak_bytes": 0,
+        "first_rss_bytes": 13058048,
+        "longest_gap_us": 30935,
+        "native_peak_bytes": 102252544,
+        "period_ms": 20,
+        "sampled_peak_bytes": 102154240,
+        "samples": 408
+      }
+    }
+  },
+  {
+    "catalog": {
+      "dependency_batch_10k": {
+        "block_bytes": 16384,
+        "block_count": 1000,
+        "embedded_index_bytes": 35368,
+        "framed_record_bytes": 15715400,
+        "other_framing_bytes": 10100,
+        "p1_allowance_using_framed_records": 1834346,
+        "packed_metadata_including_segment_framing": 1178604,
+        "packed_online_catalog_bytes": 696320,
+        "postgres_artifact_metadata_bytes": 436816,
+        "versions": 10000
+      },
+      "fresh_100k": {
+        "block_bytes": 65536,
+        "block_count": 3000,
+        "embedded_index_bytes": 354338,
+        "framed_record_bytes": 157350300,
+        "other_framing_bytes": 101000,
+        "p1_allowance_using_framed_records": 8916091,
+        "packed_metadata_including_segment_framing": 8923754,
+        "packed_online_catalog_bytes": 6438912,
+        "postgres_artifact_metadata_bytes": 2029504,
+        "versions": 100000
+      },
+      "fresh_10k": {
+        "block_bytes": 65536,
+        "block_count": 300,
+        "embedded_index_bytes": 35368,
+        "framed_record_bytes": 15715400,
+        "other_framing_bytes": 10100,
+        "p1_allowance_using_framed_records": 1834346,
+        "packed_metadata_including_segment_framing": 1153637,
+        "packed_online_catalog_bytes": 696320,
+        "postgres_artifact_metadata_bytes": 411849,
+        "versions": 10000
+      },
+      "level3_100k": {
+        "block_bytes": 65536,
+        "block_count": 3000,
+        "embedded_index_bytes": 368216,
+        "framed_record_bytes": 157350300,
+        "other_framing_bytes": 101000,
+        "p1_allowance_using_framed_records": 8916091,
+        "packed_metadata_including_segment_framing": 8926396,
+        "packed_online_catalog_bytes": 6438912,
+        "postgres_artifact_metadata_bytes": 2018268,
+        "versions": 100000
+      }
+    },
+    "hierarchy": {
+      "as_of": {
+        "captures": 3,
+        "first_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 11266,
+          "shared_read_bytes": 811008,
+          "shared_reads": 99,
+          "statements": 1843,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "first_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "first_reply_bytes": 448187,
+        "first_request_bytes": 292614,
+        "manifest_discovery_bytes": 495,
+        "p2_using_leaf_bytes": 2109808,
+        "payload_bytes": 791,
+        "reserved_bytes": 100663296,
+        "retry_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 6246,
+          "shared_read_bytes": 425984,
+          "shared_reads": 52,
+          "statements": 1108,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "retry_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "retry_reply_bytes": 258446,
+        "retry_request_bytes": 161286
+      },
+      "exact": {
+        "captures": 3,
+        "first_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 11263,
+          "shared_read_bytes": 696320,
+          "shared_reads": 85,
+          "statements": 1843,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "first_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "first_reply_bytes": 447898,
+        "first_request_bytes": 292625,
+        "manifest_discovery_bytes": 495,
+        "p2_using_leaf_bytes": 1054904,
+        "payload_bytes": 791,
+        "reserved_bytes": 100663296,
+        "retry_postgres": {
+          "block_bytes": 8192,
+          "shared_hits": 6237,
+          "shared_read_bytes": 434176,
+          "shared_reads": 53,
+          "statements": 1108,
+          "temp_reads": 0,
+          "temp_writes": 0
+        },
+        "retry_provider_bytes": [
+          1426,
+          66742,
+          1228
+        ],
+        "retry_reply_bytes": 258257,
+        "retry_request_bytes": 161286
+      }
+    },
+    "index_comparison": {
+      "resources": 1000,
+      "saved_index_bytes": 13878,
+      "smaller_indexes": 999,
+      "unchanged_indexes": 1
+    },
+    "resources": {
+      "client_bytes_per_second": 1048576,
+      "download_api": {
+        "child_native_peak_bytes": 0,
+        "first_rss_bytes": 12992512,
+        "longest_gap_us": 37587,
+        "native_peak_bytes": 114491392,
+        "period_ms": 20,
+        "sampled_peak_bytes": 114327552,
+        "samples": 362
+      },
+      "downloads_ms": [
+        [
+          3999,
+          3998
+        ],
+        [
+          3997,
+          3999
+        ]
+      ],
+      "encoded_row_bytes": 4190971,
+      "output_bytes": [
+        4190886,
+        4190872
+      ],
+      "read_tasks": 2,
+      "slots": 3,
+      "task_overlap_us": 896528,
+      "worker": {
+        "child_native_peak_bytes": 0,
+        "first_rss_bytes": 13090816,
+        "longest_gap_us": 31110,
+        "native_peak_bytes": 97992704,
+        "period_ms": 20,
+        "sampled_peak_bytes": 97878016,
+        "samples": 414
+      }
+    }
+  }
+]

@@ -37,6 +37,9 @@ use super::{
 #[case("HUBUUM_DB_POOL_SIZE", "not-a-number")]
 #[case("HUBUUM_AUTH_BROWSER", "invalid-json")]
 #[case("HUBUUM_TRACING_PROPAGATE_OUTBOUND", "perhaps")]
+#[case("HUBUUM_ARTIFACT_MAX_SPOOL_BYTES", "invalid-size")]
+#[case("HUBUUM_HISTORY_ARCHIVE_FILESYSTEM", "missing-assignment")]
+#[case("HUBUUM_TASK_BACKUP_EXECUTION_TIMEOUT_SECONDS", "invalid-duration")]
 fn test_configuration_rejects_malformed_server_options(#[case] key: &str, #[case] value: &str) {
     if !in_test_environment(&[(key, Some(value))]) {
         return;
@@ -1474,4 +1477,22 @@ fn both_listeners_resolve_the_same_tls_pair(
     config.tls_cert_path = certificate.map(str::to_owned);
     config.tls_key_path = private_key.map(str::to_owned);
     assert_eq!(config.tls_key_pair(), expected);
+}
+
+#[rstest::rstest]
+#[case::export(300, 1)]
+#[case::backup(1, 300)]
+fn runtime_output_limits_must_fit_the_worker_reservation(
+    #[case] export_mib: usize,
+    #[case] backup_mib: usize,
+) {
+    let mut candidate = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
+    candidate.artifacts.worker_resident_bytes = 512 << 20;
+    candidate.export_max_output_bytes = export_mib << 20;
+    candidate.backup_max_output_bytes = backup_mib << 20;
+    let error = candidate.validate_runtime_policy().unwrap_err();
+    assert!(
+        error.to_string().contains("worker resident bytes"),
+        "{error}"
+    );
 }

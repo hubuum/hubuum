@@ -180,12 +180,14 @@ jobs:
     secrets: inherit
     with:
       # Keep build/cache inputs aligned with warm-cache below.
+      # Avoid concurrent fat-LTO links on hosted runners, as in the production build.
       action_ref: 7cfb2c17e89b1e8ca6bcb0c2f6f9341721870743
+      runs_on: ubuntu-24.04
       backend: all
       base_sha: ${{ needs.changes.outputs.base_sha }}
       benchmarks_json: ${{ toJSON(matrix.benchmarks) }}
       auto_detect_moved_benchmarks: true
-      cargo_args: --locked
+      cargo_args: --locked --jobs 1
       cache: true
       cache_namespace: ${{ matrix.cache_namespace }}
       cache_binaries: true
@@ -246,10 +248,11 @@ jobs:
     uses: terjekv/rust-pr-bench/.github/workflows/rust-pr-bench.yml@7cfb2c17e89b1e8ca6bcb0c2f6f9341721870743 # v1.5.0
     with:
       action_ref: 7cfb2c17e89b1e8ca6bcb0c2f6f9341721870743
+      runs_on: ubuntu-24.04
       backend: all
       benchmarks_json: ${{ toJSON(matrix.benchmarks) }}
       auto_detect_moved_benchmarks: true
-      cargo_args: --locked
+      cargo_args: --locked --jobs 1
       cache: true
       cache_namespace: ${{ matrix.cache_namespace }}
       cache_binaries: true
@@ -276,13 +279,12 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
-      - name: Build the isolated renderer
-        run: cargo build --locked --release -p hubuum-templates --bin hubuum-template-worker
       - name: Measure concurrent templates and schema validation
-        env:
-          CARGO_BIN_EXE_hubuum-template-worker: ${{ github.workspace }}/target/release/hubuum-template-worker
         shell: bash
-        run: cargo bench --locked --features runtime-limit-bench --bench template_schema_concurrency | tee template-schema-evidence.jsonl
+        run: |
+          renderer="$(scripts/build-template-worker.sh --release)"
+          env "CARGO_BIN_EXE_hubuum-template-worker=$renderer" \
+            cargo bench --locked --features runtime-limit-bench --bench template_schema_concurrency | tee template-schema-evidence.jsonl
       - name: Verify schema budgets under process resource limits
         shell: bash
         run: python3 tests/python/run.py integration schema-budget --release | tee -a template-schema-evidence.jsonl

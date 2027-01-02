@@ -394,6 +394,7 @@ async fn dispatch_events(
                 if envelopes.is_empty() {
                     return Ok(StorageEventFanoutOutcome::new(0, Vec::new()));
                 }
+                super::lifecycle_delivery::fanout(connection, &envelopes).await?;
                 let processed = envelopes.len();
 
                 let trace_links = envelopes

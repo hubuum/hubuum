@@ -3,6 +3,7 @@ use crate::config::{get_config, login_rate_limit_config};
 use crate::errors::ApiError;
 use crate::extractors::AdminAccess;
 use crate::middlewares::rate_limit;
+use crate::observability::metrics::{CheckpointStatus, checkpoint_status};
 use crate::permissions::AppContext;
 use crate::services::inventory as inventory_service;
 use crate::services::operational_administration as operational_service;
@@ -64,6 +65,7 @@ pub struct TaskQueueStateResponse {
     queued_tasks: i64,
     validating_tasks: i64,
     running_tasks: i64,
+    waiting_tasks: i64,
     active_tasks: i64,
     succeeded_tasks: i64,
     failed_tasks: i64,
@@ -76,6 +78,9 @@ pub struct TaskQueueStateResponse {
     total_import_result_rows: i64,
     oldest_queued_at: Option<String>,
     oldest_active_at: Option<String>,
+    /// Checkpoint observations since this API process started. Separate workers
+    /// and other replicas have their own counters.
+    process_checkpoint: CheckpointStatus,
 }
 
 #[utoipa::path(
@@ -178,8 +183,9 @@ pub async fn get_object_and_class_count(
     tag = "meta",
     security(("bearer_auth" = [])),
     responses(
-        (status = 200, description = "Task queue and worker state", body = TaskQueueStateResponse),
+        (status = 200, description = "Shared task queue state, worker configuration and checkpoint activity in this API process", body = TaskQueueStateResponse, headers(("Cache-Control" = String, description = "no-store"))),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
+        (status = 403, description = "Unscoped human administrator required", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse)
     )
 )]
@@ -207,6 +213,7 @@ pub async fn get_task_queue_state(
         queued_tasks: statuses.queued(),
         validating_tasks: statuses.validating(),
         running_tasks: statuses.running(),
+        waiting_tasks: statuses.waiting(),
         active_tasks,
         succeeded_tasks: statuses.succeeded(),
         failed_tasks: statuses.failed(),
@@ -219,9 +226,10 @@ pub async fn get_task_queue_state(
         total_import_result_rows: state.total_import_result_rows(),
         oldest_queued_at: state.oldest_queued_at().map(|dt| dt.to_string()),
         oldest_active_at: state.oldest_active_at().map(|dt| dt.to_string()),
+        process_checkpoint: checkpoint_status(),
     };
 
-    Ok(ApiResponse::new(response, StatusCode::OK))
+    Ok(ApiResponse::new_no_store(response, StatusCode::OK))
 }
 
 /// Effective login rate-limit configuration, echoed back in the admin state endpoint.

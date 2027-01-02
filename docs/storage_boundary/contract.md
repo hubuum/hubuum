@@ -68,8 +68,16 @@ adapter error -> StorageError -> application or API error
 
 ## Complete Backend Contract
 
+SDK 0.18 adds required `ApiRequestAdmissionStorage` to `WorkflowStorage`.
+Adapters atomically reserve deployment and stable-principal request occupancy,
+preserve the admitted owner in productive execution scopes, and fence/settle
+issued work before releasing capacity. Restore preserves shared policy and
+cumulative charges while invalidating obsolete application incarnations. This
+partial #521 slice does not establish H5 source-work or hard-heap acceptance;
+see [request admission](../api_request_admission.md) for the remaining gates.
+
 `StorageBackend` is indivisible for application selection. Its traits are
-organized into 20 documented semantic capability groups covering:
+organized into documented semantic capability groups covering:
 
 - resource lifecycle and atomic transaction composition;
 - identity, authentication, groups, principals, and authorization facts;
@@ -177,6 +185,48 @@ acknowledgment and fence all result writes with the original claim. Delivery is 
 least once, may be unordered across events, and consumers deduplicate by event
 UUID. Worker notification is a latency optimization; durable polling remains
 the correctness path.
+
+Manual retry requires a failed or dead delivery and current destination
+authority. Return `NotFound` for non-retryable states and `PermissionDenied`
+for unavailable destinations. Preserve the existing row on denial. Check
+again at dispatch. Neither test nor regular delivery can send a lifecycle
+audit document.
+
+Read the delivery slot and its continuity assessment from one storage
+snapshot. Compare the application incarnation with the initial incarnation
+of the delivery ledger. Preserve the latter across logical replacement
+and physical recovery. Report `RecoveryGap` on a mismatch even after
+re-reservation or acknowledgement. Otherwise report `Unassessed`.
+Never infer a complete notification history from an absent slot.
+
+When evaluating lifecycle delivery capacity for active slots,
+`EventFanoutStorage::process_event_fanout_batch` must reject an invalid audit
+contract version, projection or original scope before checking eligibility.
+Only a name and action
+pair allowed by the [sink catalog](../lifecycle_audit_contract.md#catalog-and-versioning)
+can reserve lifecycle delivery capacity or advance a gap. Process other
+valid audit records without either effect. Keep audit retention and
+source generation changes independent of sink eligibility.
+
+`EventFanoutStorage::change_lifecycle_delivery` records gap acknowledgements
+and their canonical audit event in one transaction. Verify the current
+subscription, collection and principal identities, the configuration and gap
+revisions, and the scoped retention generation. An exact retained replay has
+no effect. Later omissions reopen the gap. The acknowledgement event itself
+does not consume capacity or produce an omission. Source purge invalidates
+outstanding reviews in the affected scope.
+
+Logical restore invalidates retained delivery slots, acknowledgements and
+reservations together with the old event stream. New reservations for the
+same subscription UUID receive fresh gap IDs and source generations.
+Notification coverage before that restore is unknown.
+
+Physical recovery preserves retained gaps, reservations, expiry deadlines,
+subscription tombstones and the canonical audit. In the same transaction
+that rotates the application incarnation, rotate every slot's source
+generation and clear its acknowledgement receipt. Reject prior reviews,
+including exact replays. A visible gap can be reviewed again using its
+current generation. Recovery alone proves no notification coverage.
 
 Sink admission is atomic across workers and subscriptions. Configured spacing
 and provider cooldowns defer work by clearing its claim and setting its next
@@ -287,7 +337,9 @@ it establishes one current system-attributed snapshot for each live temporal
 resource, retaining its ID, revision, data, and resource timestamps. Temporal
 validity starts at the supplied restore boundary, represented at microsecond
 precision. Its `create` operation marks entry into the new retained timeline.
-Task, audit, and delivery history remains empty until the restore-success event.
+Source task audit and terminal delivery provenance is replayed when included in the
+backup. Protected task receipt and retention authority remains independent of the
+application snapshot; restore cannot replace it with older matching/deletion state.
 
 `RestoreStorage::apply_restore_replay` must persist these prepared rows atomically with
 the state replacement, derived-state reset/rebuild scheduling, success event,
@@ -324,6 +376,14 @@ Retention separates durable database coordination from external archival:
 The core `execute_event_retention_batch` helper owns this sequence. Adapters
 implement only claim and completion and cannot replace the archive-before-purge
 ordering.
+
+For lifecycle sources, verify the retained audit scope and rotate the source
+generation of every matching slot, including tombstones. Use the original
+collection UUID or system scope even for audit-only events. The purge, token
+changes and completion receipt must all commit or all roll back. On failure
+the original claim remains available for retry. A successful logical restore
+discards pending claims and completion receipts with the replaced event
+stream. Reused numeric IDs cannot authorize a purge in the restored stream.
 
 An archive failure leaves the claim and events intact. Retrying must return the
 same batch ID and documents. Completion is idempotent, but it is valid only
@@ -436,6 +496,58 @@ Any storage-boundary change must update, as applicable:
 
 If these artifacts disagree, the implementation is not complete.
 
+## Grouped archive reads
+
+An independent capture owns its 64 MiB cumulative read allowance. A
+retained collection capture can explicitly start a group or join one
+at admission. A group shares 64 MiB across every member, execution and
+retry. The adapter persists the original root capture UUID and rejects
+attempts to attach to another member. A root counts itself once. Each
+member also records its own contribution for inspection.
+
+Check the [transaction rules](transactions-and-events.md#history-archive-catalog-and-captured-query-control)
+on both original and replacement readers. A successful reservation
+survives a lost response, withdrawal and member reclamation. Exhaustion
+returns `InputTooLarge` before provider I/O. The service reports
+`BudgetLimited` with no row. Missing or stale authority fails closed.
+Membership conveys no authorization and makes no completeness claim.
+
+For [version dependencies](../history_archive_reads.md#checking-version-dependencies),
+only a grouped, verified collection source can prepare a frame with
+nonempty dependencies. Keep its capture at `DependencyIncomplete`.
+`can_read_retained(now)` checks whether the frame can be read. The caller
+still needs authority, a reservation, verified frame contents and all
+required versions before releasing the result. Reject attempts to mark
+the individual capture complete. Independent captures and public tasks
+keep their existing incomplete outcome.
+
+For [collection path access](../history_archive_reads.md#checking-a-collection-path-before-access),
+`HistoryArchiveStorage::validate_history_archive_path` checks one prepared
+path or version group in a single snapshot after policy evaluation. Verify the
+principal's numeric and stable identities, exact groups, current collection
+names and identities, and the parentless root boundary. When the check
+includes a local admin query, require membership or a read grant on every
+selection, including inherited grants. Preserve the external backend's
+decision when local policy is absent.
+
+Check every execution owner, immutable capture, source, group and reader.
+All readers must share the same API request binding, including its absence.
+A direct reader must still own its original execution and have no
+subscription. An enrolled reader must retain its original read horizon.
+Reject withdrawal or expiry anywhere. A concurrent debit alone does not
+invalidate a path. Return one decision without charging or fetching data.
+
+## Task identity
+
+With a known UUID, compare the authorized task generation and numeric ID in
+the same snapshot as the output or child rows and total. A missing or different
+UUID returns `StorageTaskOutputLookup::Missing` for export and backup output,
+including expiry checks, or `NotFound` for task events and import results.
+Recheck `StorageTaskCancellationRequest::identity()` when present while holding
+the task write lock. On mismatch return `NotFound` before mutation, event
+creation or an idempotent success. Keep checking kind and owner. Acknowledgement
+already checks the entire review target under lock.
+
 ## Task lifecycle search
 
 `StorageTaskListQuery::searching` attaches a validated `StorageTaskSearch`.
@@ -458,6 +570,7 @@ round trips. Validate persisted JSON once with `from_persisted`. Preserve unknow
 historical facts and update output summaries in the fenced finalization
 transaction. Artifact purge must not erase them.
 
+Include archive queries in output state filters.
 Apply `TaskDiscoverySearch` predicates before counting and pagination, using its
 single captured evaluation timestamp. Project `StorageTaskDiscoveryState` from
 retained schema-work kind/status and artifact existence in bounded queries;
@@ -478,6 +591,27 @@ semantics: all requested permissions must occur in one group grant for that
 collection. Do not combine partial grants from different groups. Local permission
 batches use this operation for both endpoints of relations, including non-admin
 callers, without per-resource database calls.
+
+## Protected task receipts and retention
+
+`TaskRetentionStorage` is mandatory for every complete backend. Its canonical
+authority uses stable identities, validated private-field records and a revision
+separate from deployment-wide deletion fences. Task creation returns a typed
+submission outcome; keyed work cannot be claimed until the exact admission
+generation is independently protected and atomically activated. Recognized
+duplicates never repeat capacity or approval consumption.
+
+Adapters implement both task-detail and expired-output scopes, immutable bounded
+manifest selection, physical row/byte accounting, child-write fencing, holds,
+available-output and dependency blockers, and exact completion recording. They
+preserve captured audit identities and prospective policy/deadline anchors in
+logical backups. A snapshot acquired before a purge intent may finish; later
+scoped reads observe its restrictions.
+
+Recovery preserves still-applicable receipts and full-lineage purge decisions,
+settles old nonterminal tasks conservatively, and requires composite exact
+reapplication before exposure release. See [task retention](../task_retention.md)
+for deadlines, bounds, activation, independent checkpoint semantics and errors.
 
 ## External interaction authentication
 

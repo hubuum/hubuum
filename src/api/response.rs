@@ -1,9 +1,12 @@
+use actix_web::error::JsonPayloadError;
 use actix_web::{
-    HttpRequest, HttpResponse, Responder,
+    HttpMessage, HttpRequest, HttpResponse, HttpResponseBuilder, Responder,
     body::BoxBody,
     http::{StatusCode, header, header::HeaderValue},
 };
 use chrono::{NaiveDate, NaiveDateTime};
+use hubuum_budget::{ByteLimit, LimitedWriter};
+use hubuum_storage_core::{ApiRequestPolicy, ApiRequestRejection};
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -32,6 +35,9 @@ pub struct ApiErrorResponse {
     /// Machine-readable reason for errors with a client recovery flow.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Whether an admission rejection can be retried after capacity or control recovers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
     pub error: String,
     pub message: String,
 }
@@ -84,6 +90,7 @@ pub struct CountsResponse {
 fn api_error_response_example() -> ApiErrorResponse {
     ApiErrorResponse {
         reason: None,
+        retryable: None,
         error: "Unauthorized".to_string(),
         message: "Authentication failure".to_string(),
     }
@@ -347,11 +354,67 @@ impl ApiResponse<MessageResponse> {
     }
 }
 
+/// The configured publication allowance captured by expensive-request admission.
+#[derive(Clone, Copy)]
+pub(crate) struct AdmittedResponseLimit(ByteLimit);
+
+impl AdmittedResponseLimit {
+    const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+    pub(crate) fn from_policy(policy: &ApiRequestPolicy) -> Self {
+        let bytes = policy.output_bytes().bytes().min(Self::MAX_BYTES as u64);
+        Self(ByteLimit::new(bytes as usize))
+    }
+
+    pub(crate) fn body_limit(self, response: &HttpResponse) -> usize {
+        // Fixed admission errors must survive even a one-byte result allowance.
+        // Only the server's typed rejection can select this path.
+        if matches!(
+            response
+                .error()
+                .and_then(|error| error.as_error::<ApiError>()),
+            Some(ApiError::ApiRequestAdmission(_))
+        ) {
+            Self::MAX_BYTES
+        } else {
+            self.0.bytes()
+        }
+    }
+}
+
+fn json_response(
+    req: &HttpRequest,
+    builder: &mut HttpResponseBuilder,
+    data: impl Serialize,
+) -> HttpResponse {
+    let Some(limit) = req.extensions().get::<AdmittedResponseLimit>().copied() else {
+        return builder.json(data);
+    };
+    let mut writer = LimitedWriter::new(Vec::new(), limit.0);
+    if let Err(error) = serde_json::to_writer(&mut writer, &data) {
+        return if writer.budget().exceeded() {
+            HttpResponse::from_error(ApiError::ApiRequestAdmission(
+                ApiRequestRejection::OutputBytes,
+            ))
+        } else {
+            HttpResponse::from_error(JsonPayloadError::Serialize(error))
+        };
+    }
+    let mut response = builder.body(writer.into_inner());
+    if !response.headers().contains_key(header::CONTENT_TYPE) {
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+    }
+    response
+}
+
 impl<T: Serialize> Responder for ApiResponse<T> {
     type Body = BoxBody;
 
     #[tracing::instrument(name = "http.response.serialize", skip_all)]
-    fn respond_to(self, _req: &HttpRequest) -> HttpResponse<Self::Body> {
+    fn respond_to(self, req: &HttpRequest) -> HttpResponse<Self::Body> {
         match self {
             Self::Json {
                 data,
@@ -365,7 +428,7 @@ impl<T: Serialize> Responder for ApiResponse<T> {
                     debug!(message = "Empty result requested", status = ?status);
                     response_builder.finish()
                 } else {
-                    response_builder.json(data)
+                    json_response(req, &mut response_builder, data)
                 }
             }
             Self::Empty { status, headers } => {
@@ -373,9 +436,11 @@ impl<T: Serialize> Responder for ApiResponse<T> {
                 insert_headers(&mut response_builder, headers);
                 response_builder.finish()
             }
-            Self::Created { data, location } => HttpResponse::Created()
-                .insert_header((header::LOCATION, location.as_str()))
-                .json(data),
+            Self::Created { data, location } => json_response(
+                req,
+                HttpResponse::Created().insert_header((header::LOCATION, location.as_str())),
+                data,
+            ),
         }
     }
 }
@@ -426,8 +491,112 @@ mod tests {
     use actix_web::test as actix_test;
     use tracing_subscriber::layer::SubscriberExt;
 
+    #[rstest::rstest]
+    #[case::policy_below_ceiling(127, 127)]
+    #[case::policy_at_ceiling(16 * 1024 * 1024, 16 * 1024 * 1024)]
+    #[case::policy_above_ceiling(32 * 1024 * 1024, 16 * 1024 * 1024)]
+    fn publication_uses_the_smaller_of_the_owner_policy_and_result_ceiling(
+        #[case] configured: u64,
+        #[case] expected: usize,
+    ) {
+        let policy = ApiRequestPolicy::default()
+            .with_output_bytes(hubuum_storage_core::TaskByteLimit::new(configured).unwrap());
+        assert_eq!(
+            AdmittedResponseLimit::from_policy(&policy).body_limit(&HttpResponse::Ok().finish()),
+            expected
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::typed_admission_error(true)]
+    #[case::ordinary_error(false)]
+    #[actix_web::test]
+    async fn a_small_result_policy_preserves_only_the_typed_rejection(#[case] typed: bool) {
+        use actix_web::body::to_bytes_limited;
+        let limit = AdmittedResponseLimit(ByteLimit::new(1));
+        let response = if typed {
+            HttpResponse::from_error(ApiError::ApiRequestAdmission(
+                ApiRequestRejection::Candidates,
+            ))
+        } else {
+            HttpResponse::PayloadTooLarge().body("ordinary body")
+        };
+        let allowed = limit.body_limit(&response);
+        let body = to_bytes_limited(response.into_body(), allowed).await;
+        if typed {
+            let payload: serde_json::Value =
+                serde_json::from_slice(&body.unwrap().unwrap()).unwrap();
+            assert_eq!(payload["reason"], "api_capacity_candidates");
+        } else {
+            assert!(body.is_err());
+        }
+    }
+
+    #[actix_web::test]
+    async fn admitted_json_stops_consuming_results_at_the_first_oversized_write() {
+        use serde::ser::SerializeSeq;
+        use std::cell::Cell;
+
+        struct Rows<'a>(&'a Cell<usize>);
+        impl Serialize for Rows<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut seq = serializer.serialize_seq(None)?;
+                for _ in 0..1_000 {
+                    self.0.set(self.0.get() + 1);
+                    seq.serialize_element("é")?;
+                }
+                seq.end()
+            }
+        }
+
+        let request = actix_test::TestRequest::default().to_http_request();
+        request
+            .extensions_mut()
+            .insert(AdmittedResponseLimit(ByteLimit::new(8)));
+        let visited = Cell::new(0);
+        let response = ApiResponse::ok(Rows(&visited)).respond_to(&request);
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(visited.get(), 2);
+        let body = actix_web::body::to_bytes(response.into_body())
+            .await
+            .unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(error["reason"], "api_capacity_output_bytes");
+    }
+
+    #[actix_web::test]
+    async fn admitted_json_at_the_exact_limit_preserves_bytes_and_headers() {
+        let request = actix_test::TestRequest::default().to_http_request();
+        let value = ["é", "quoted\""];
+        let expected = serde_json::to_vec(&value).unwrap();
+        request
+            .extensions_mut()
+            .insert(AdmittedResponseLimit(ByteLimit::new(expected.len())));
+        let response = ApiResponse::new_with_headers(
+            value,
+            StatusCode::OK,
+            HashMap::from([(
+                "content-type".to_owned(),
+                "application/example+json".to_owned(),
+            )]),
+        )
+        .respond_to(&request);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/example+json"
+        );
+        assert_eq!(
+            actix_web::body::to_bytes(response.into_body())
+                .await
+                .unwrap()
+                .as_ref(),
+            expected
+        );
+    }
+
     #[test]
     fn response_header_debug_log_omits_the_value() {
+        crate::logger::test_support::ensure_test_tracing_baseline();
         let header_name = "x-sensitive-response-data";
         let header_value = "secret-pagination-cursor";
         let writer = JsonLogWriter::default();
@@ -458,4 +627,12 @@ mod tests {
         assert!(logs.contains(header_name));
         assert!(!logs.contains(header_value));
     }
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ApiRequestAdmissionErrorResponse {
+    pub error: String,
+    pub reason: hubuum_storage_core::ApiRequestRejection,
+    pub retryable: bool,
+    pub message: String,
 }

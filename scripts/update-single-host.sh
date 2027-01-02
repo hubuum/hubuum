@@ -40,9 +40,9 @@ Without tag options, updates reuse the image choices saved in .env.
 Tag options keep the configured image repository and replace any tag or digest.
 Tag options apply only to published images, not source builds.
 Offline migrations require downtime. Stop writers and retain old configuration
-and binaries. To return to v0.0.25 after the ownership migration, use the new
-hubuum-admin --revert-class-ownership before starting the old release.
-For other offline changes follow the release-specific recovery instructions.
+and binaries. The command hubuum-admin --revert-class-ownership undoes only
+class ownership. Never start v0.0.25 on a database with lifecycle migrations.
+Follow the release recovery instructions and verify the schema before restart.
 EOF
 }
 

@@ -1,7 +1,8 @@
+use super::event_audit::movement_member_on;
 use super::event_rows::{StoredEventProjection, enrich_stored_events};
 use diesel::BoolExpressionMethods;
-use diesel::PgExpressionMethods;
 use diesel::SelectableHelper;
+use diesel::{OptionalExtension, PgExpressionMethods};
 use hubuum_domain::EventDeliveryPolicy;
 use hubuum_events_core::EventSubscriptionScope;
 use hubuum_storage_core::{
@@ -15,7 +16,8 @@ use diesel::{AsChangeset, Insertable, Queryable, Selectable};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{CollectionId, EventSinkId, EventSubscriptionId};
 use hubuum_events_core::{
-    Action, AuditDocument, EntityType, EventContext, NewEvent, redact_event_sink_config,
+    Action, AuditDocument, EntityType, EventContext, EventEnvelope, NewEvent,
+    redact_event_sink_config,
 };
 use hubuum_query::{FilterField, QueryOptions};
 use hubuum_storage_core::{
@@ -366,6 +368,7 @@ pub async fn list_event_sinks(
                 )
             );
             let rows = records
+                .select(EventSinkRow::as_select())
                 .load::<EventSinkRow>(connection)
                 .await?
                 .into_iter()
@@ -406,7 +409,7 @@ pub async fn create_event_sink(
 
                 let created = diesel::insert_into(event_sinks)
                     .values(row)
-                    .get_result::<EventSinkRow>(connection)
+                    .returning(EventSinkRow::as_select()).get_result::<EventSinkRow>(connection)
                     .await?;
                 let audit = append_sink_audit(
                     connection,
@@ -451,7 +454,7 @@ pub async fn update_event_sink(
                 let before = event_sinks
                     .filter(id.eq(sink_id))
                     .for_no_key_update()
-                    .first::<EventSinkRow>(connection)
+                    .select(EventSinkRow::as_select()).first::<EventSinkRow>(connection)
                     .await?;
                 assert_locked_revision_precondition(
                     connection,
@@ -466,7 +469,7 @@ pub async fn update_event_sink(
                 }
                 let updated = diesel::update(event_sinks.filter(id.eq(sink_id)))
                     .set(changes)
-                    .get_result::<EventSinkRow>(connection)
+                    .returning(EventSinkRow::as_select()).get_result::<EventSinkRow>(connection)
                     .await?;
                 if before.delivery_policy != updated.delivery_policy {
                     super::event_delivery::reconcile_sink_delivery_policy(
@@ -507,6 +510,7 @@ pub async fn delete_event_sink(
                 let before = event_sinks
                     .filter(id.eq(sink_id))
                     .for_update()
+                    .select(EventSinkRow::as_select())
                     .first::<EventSinkRow>(connection)
                     .await?;
                 assert_locked_revision_precondition(
@@ -573,6 +577,7 @@ pub async fn list_event_subscriptions(
                 )
             );
             let rows = records
+                .select(EventSubscriptionRow::as_select())
                 .load::<EventSubscriptionRow>(connection)
                 .await?
                 .into_iter()
@@ -628,6 +633,7 @@ pub async fn create_event_subscription(
                 .await?;
                 let created = diesel::insert_into(event_subscriptions)
                     .values(row)
+                    .returning(EventSubscriptionRow::as_select())
                     .get_result::<EventSubscriptionRow>(connection)
                     .await?;
                 let audit = append_subscription_audit(
@@ -698,6 +704,7 @@ pub async fn update_event_subscription(
                     .filter(id.eq(subscription_id))
                     .filter(collection_id.is_not_distinct_from(collection_id_value))
                     .for_update()
+                    .select(EventSubscriptionRow::as_select())
                     .first::<EventSubscriptionRow>(connection)
                     .await?;
                 if request.sink_id_value().is_none() && before.sink_id != target_sink.id() {
@@ -716,6 +723,7 @@ pub async fn update_event_subscription(
                 }
                 let updated = diesel::update(event_subscriptions.filter(id.eq(subscription_id)))
                     .set(changes)
+                    .returning(EventSubscriptionRow::as_select())
                     .get_result::<EventSubscriptionRow>(connection)
                     .await?;
                 let audit = append_subscription_audit(
@@ -752,6 +760,7 @@ pub async fn delete_event_subscription(
                     .filter(id.eq(subscription_id))
                     .filter(collection_id.is_not_distinct_from(collection_id_value))
                     .for_update()
+                    .select(EventSubscriptionRow::as_select())
                     .first::<EventSubscriptionRow>(connection)
                     .await?;
                 assert_locked_revision_precondition(
@@ -785,6 +794,7 @@ async fn load_event_sink_row(
 
     event_sinks
         .filter(id.eq(sink_id))
+        .select(EventSinkRow::as_select())
         .first::<EventSinkRow>(connection)
         .await
         .map_err(PostgresStorageError::from)
@@ -800,6 +810,7 @@ async fn load_scoped_subscription_row(
     event_subscriptions
         .filter(id.eq(subscription_id))
         .filter(collection_id.is_not_distinct_from(collection))
+        .select(EventSubscriptionRow::as_select())
         .first::<EventSubscriptionRow>(connection)
         .await
         .map_err(PostgresStorageError::from)
@@ -1054,7 +1065,7 @@ where
 async fn notification_on_connection(
     connection: &mut PostgresConnection,
     selection: StorageEventNotificationSelection,
-) -> Result<StorageEventNotificationInput, PostgresStorageError> {
+) -> Result<(StorageEventSink, StorageEventSubscription, EventEnvelope), PostgresStorageError> {
     use crate::schema::{event_sinks, event_subscriptions, events};
     let sink: StorageEventSink = event_sinks::table
         .find(selection.sink_id().id())
@@ -1078,9 +1089,7 @@ async fn notification_on_connection(
     let mut events = vec![event];
     let names = enrich_stored_events(connection, &mut events).await?;
     let event = events.remove(0).into_envelope(&names)?;
-    StorageEventNotificationInput::try_new(sink, subscription, event).map_err(|_| {
-        PostgresStorageError::invalid_input("Event scope or sink does not match the subscription")
-    })
+    Ok((sink, subscription, event))
 }
 
 pub(crate) async fn load_event_notification(
@@ -1089,7 +1098,69 @@ pub(crate) async fn load_event_notification(
 ) -> Result<StorageEventNotificationInput, PostgresStorageError> {
     runtime
         .with_transaction(async |connection| {
-            notification_on_connection(connection, selection).await
+            let (sink, subscription, event) =
+                notification_on_connection(connection, selection).await?;
+            if event.entity_type() == EntityType::Lifecycle {
+                let unavailable = || {
+                    PostgresStorageError::invalid_input(
+                        "Lifecycle notification preview unavailable",
+                    )
+                };
+                let collection = subscription
+                    .scope()
+                    .collection_id()
+                    .ok_or_else(unavailable)?;
+                // Grant changes serialize on the sink row already locked by the source lookup.
+                let query = StorageEventSinkListQuery::new(QueryOptions::empty())
+                    .for_collection(collection);
+                let allowed = scoped_event_sink_query(&query)?
+                    .filter(crate::schema::event_sinks::id.eq(sink.id().id()))
+                    .select(crate::schema::event_sinks::id)
+                    .first::<i32>(connection)
+                    .await
+                    .optional()?;
+                if allowed.is_none() {
+                    return Err(PostgresStorageError::permission_denied(
+                        "Event sink is unavailable for this collection",
+                    ));
+                }
+                if StorageEventNotificationInput::uses_archive_request_scope(&event) {
+                    use crate::schema::collections;
+                    let evidence = collections::table
+                        .find(collection.id())
+                        .for_share()
+                        .select(collections::logical_identity)
+                        .first::<Option<Value>>(connection)
+                        .await
+                        .optional()?
+                        .flatten()
+                        .ok_or_else(unavailable)?;
+                    let current = super::history::history_identity(Some(evidence))?
+                        .subject()
+                        .and_then(|subject| subject.record_identity())
+                        .ok_or_else(unavailable)?;
+                    return StorageEventNotificationInput::for_archive_request_preview(
+                        sink,
+                        subscription,
+                        &event,
+                        current.resource(),
+                    )
+                    .map_err(PostgresStorageError::from);
+                }
+                let member =
+                    movement_member_on(connection, event.event_id(), Some(&[collection.id()]))
+                        .await?
+                        .ok_or_else(unavailable)?;
+                return StorageEventNotificationInput::for_movement_preview(
+                    sink,
+                    subscription,
+                    &event,
+                    &member,
+                )
+                .map_err(PostgresStorageError::from);
+            }
+            StorageEventNotificationInput::try_new(sink, subscription, event)
+                .map_err(PostgresStorageError::from)
         })
         .await
 }
@@ -1101,9 +1172,10 @@ pub(crate) async fn enqueue_event_notification_test(
 ) -> Result<StorageMutationOutcome<StorageEventDelivery>, PostgresStorageError> {
     runtime.with_transaction(async |connection| -> Result<StorageMutationOutcome<StorageEventDelivery>, PostgresStorageError> {
         use crate::schema::event_deliveries;
-        let input = notification_on_connection(connection, selection).await?;
+        let (sink, subscription, event) = notification_on_connection(connection, selection).await?;
+        let input = StorageEventNotificationInput::try_new(sink, subscription, event)?;
         let row = diesel::insert_into(event_deliveries::table).values((event_deliveries::event_id.eq(input.event().id().get()), event_deliveries::subscription_id.eq(selection.subscription_id().id()), event_deliveries::purpose.eq("test")))
-            .get_result::<super::event_delivery::AdministrationDeliveryRow>(connection).await?;
+            .returning(super::event_delivery::AdministrationDeliveryRow::as_select()).get_result::<super::event_delivery::AdministrationDeliveryRow>(connection).await?;
         let delivery: StorageEventDelivery = row.try_into()?;
         let document = AuditDocument::try_new("Event sink test requested", None, None, json!({"delivery_id":delivery.id().id(), "subscription_id":selection.subscription_id().id(), "source_event_id":selection.event_id(), "purpose":"test"}))?;
         let event = NewEvent::from_document(EntityType::EventSink, Action::Invoked, context.actor_kind(), document).map_err(|e| PostgresStorageError::invalid_input(e.to_string()))?.with_context(&context).with_entity_id(hubuum_events_core::EventEntityId::new(selection.sink_id().id())?);

@@ -47,6 +47,7 @@ pub(crate) fn resolve(
 impl AppConfig {
     fn with_runtime_snapshot(mut self, snapshot: Option<&StorageRuntimeSettingsSnapshot>) -> Self {
         self.runtime_managed_groups.clear();
+        self.lifecycle_delivery = None;
         if let Some(snapshot) = snapshot {
             for record in snapshot.records() {
                 if let Some(value) = record.assignment().value() {
@@ -90,9 +91,6 @@ impl AppConfig {
                 self.task_heartbeat_seconds = *policy.heartbeat_seconds();
                 self.task_recovery_interval_seconds = *policy.recovery_interval_seconds();
                 self.computed_reindex_batch_size = *policy.computed_reindex_batch_size();
-                self.import_max_active_tasks_per_user = *policy.imports_per_user();
-                self.export_max_active_tasks_per_user = *policy.exports_per_user();
-                self.remote_call_max_active_tasks_per_user = *policy.remote_calls_per_user();
             }
             StorageRuntimeSettingsValue::RemoteCalls(policy) => {
                 self.remote_call_timeout_ms = *policy.timeout_ms();
@@ -119,6 +117,7 @@ impl AppConfig {
                 self.login_rate_limit_backoff_max_seconds = *policy.backoff_max_seconds();
             }
             StorageRuntimeSettingsValue::Events(policy) => {
+                self.lifecycle_delivery = policy.lifecycle_delivery().cloned();
                 self.event_fanout_batch_size = *policy.fanout_batch_size();
                 self.event_fanout_poll_interval_ms = *policy.fanout_poll_interval_ms();
                 self.event_delivery_batch_size = *policy.delivery_batch_size();
@@ -143,7 +142,6 @@ impl AppConfig {
                 self.export_template_fuel = *policy.template_fuel();
             }
             StorageRuntimeSettingsValue::Backups(policy) => {
-                self.backup_max_active_tasks_per_user = *policy.max_active_per_user();
                 self.backup_max_output_bytes = *policy.max_output_bytes();
                 self.backup_max_capture_rows = *policy.max_capture_rows();
                 self.backup_output_retention_hours = *policy.retention_hours();
@@ -168,6 +166,8 @@ impl AppConfig {
         self.token_issuance_policy()?;
         self.token_retention_settings()?;
         self.backup_budget()?;
+        self.artifacts
+            .validate(self.export_max_output_bytes, self.backup_max_output_bytes)?;
         if self.event_retention_file_archive_enabled
             && self
                 .event_retention_archive_path
@@ -181,6 +181,22 @@ impl AppConfig {
         tracing_subscriber::EnvFilter::try_new(&self.log_level)
             .map_err(|error| ApiError::BadRequest(format!("Invalid log filter: {error}")))?;
         Ok(())
+    }
+}
+
+/// Legacy seed values remain readable for persisted-policy compatibility.
+/// Shared task capacity is changed only through its own revisioned capability.
+pub(crate) fn task_admission_seed_fields(
+    group: StorageRuntimeSettingsGroup,
+) -> &'static [&'static str] {
+    match group {
+        StorageRuntimeSettingsGroup::Tasks => &[
+            "imports_per_user",
+            "exports_per_user",
+            "remote_calls_per_user",
+        ],
+        StorageRuntimeSettingsGroup::Backups => &["max_active_per_user"],
+        _ => &[],
     }
 }
 
@@ -235,20 +251,26 @@ pub(crate) fn deployment_document(
             "backoff_base_seconds": config.login_rate_limit_backoff_base_seconds,
             "backoff_max_seconds": config.login_rate_limit_backoff_max_seconds,
         }),
-        StorageRuntimeSettingsGroup::Events => json!({
-            "fanout_batch_size": config.event_fanout_batch_size,
-            "fanout_poll_interval_ms": config.event_fanout_poll_interval_ms,
-            "delivery_batch_size": config.event_delivery_batch_size,
-            "delivery_poll_interval_ms": config.event_delivery_poll_interval_ms,
-            "delivery_max_attempts": config.event_delivery_max_attempts,
-            "delivery_transport_timeout_ms": config.event_delivery_transport_timeout_ms,
-            "retention_days": config.event_retention_days,
-            "delivery_retention_days": config.event_delivery_retention_days,
-            "purge_enabled": config.event_retention_purge_enabled,
-            "purge_interval_seconds": config.event_retention_purge_interval_seconds,
-            "purge_batch_size": config.event_retention_purge_batch_size,
-            "file_archive_enabled": config.event_retention_file_archive_enabled,
-        }),
+        StorageRuntimeSettingsGroup::Events => {
+            let mut document = json!({
+                "fanout_batch_size": config.event_fanout_batch_size,
+                "fanout_poll_interval_ms": config.event_fanout_poll_interval_ms,
+                "delivery_batch_size": config.event_delivery_batch_size,
+                "delivery_poll_interval_ms": config.event_delivery_poll_interval_ms,
+                "delivery_max_attempts": config.event_delivery_max_attempts,
+                "delivery_transport_timeout_ms": config.event_delivery_transport_timeout_ms,
+                "retention_days": config.event_retention_days,
+                "delivery_retention_days": config.event_delivery_retention_days,
+                "purge_enabled": config.event_retention_purge_enabled,
+                "purge_interval_seconds": config.event_retention_purge_interval_seconds,
+                "purge_batch_size": config.event_retention_purge_batch_size,
+                "file_archive_enabled": config.event_retention_file_archive_enabled,
+            });
+            if let Some(limits) = &config.lifecycle_delivery {
+                document["lifecycle_delivery"] = json!(limits);
+            }
+            document
+        }
         StorageRuntimeSettingsGroup::Exports => json!({
             "output_retention_hours": config.export_output_retention_hours,
             "cleanup_interval_seconds": config.export_output_cleanup_interval_seconds,

@@ -1,0 +1,189 @@
+{
+  "contract_version": 1,
+  "requests": {
+    "exact": {
+      "collection_id": 12,
+      "point": {
+        "kind": "exact",
+        "version": "00000000-0000-4000-8000-000000000002"
+      }
+    },
+    "as_of": {
+      "collection_id": 12,
+      "point": {
+        "kind": "as_of",
+        "at": "2026-11-01T00:00:00Z"
+      }
+    }
+  },
+  "accepted": {
+    "status": 202,
+    "headers": {
+      "location": "/api/v1/tasks/34",
+      "link": "</api/v1/archive-queries/00000000-0000-4000-8000-000000000010/output>; rel=\"related\"",
+      "cache-control": "no-store"
+    },
+    "body": {
+      "id": 34,
+      "task_identity": "00000000-0000-4000-8000-000000000010"
+    }
+  },
+  "documents": {
+    "complete_row": {
+      "capture_id": "00000000-0000-4000-8000-000000000010",
+      "selection": {
+        "family": "collection_history",
+        "resource": "00000000-0000-4000-8000-000000000001",
+        "point": {
+          "kind": "exact",
+          "version": "00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "catalog_generation": 9,
+      "captured_at": "2026-12-15T10:00:00Z",
+      "coverage": "complete",
+      "row": {
+        "version": "00000000-0000-4000-8000-000000000002",
+        "valid_from": "2026-12-01T00:00:00Z",
+        "valid_to": "2026-12-10T00:00:00Z",
+        "collection": {
+          "id": 12,
+          "name": "Archive sample",
+          "description": "Historic office",
+          "created_at": "2026-12-01T00:00:00",
+          "updated_at": "2026-12-01T00:00:00",
+          "parent_collection_id": null,
+          "revision": 1
+        }
+      }
+    },
+    "complete_empty": {
+      "capture_id": "00000000-0000-4000-8000-000000000011",
+      "selection": {
+        "family": "collection_history",
+        "resource": "00000000-0000-4000-8000-000000000001",
+        "point": {
+          "kind": "as_of",
+          "at": "2026-11-01T00:00:00Z"
+        }
+      },
+      "catalog_generation": 9,
+      "captured_at": "2026-12-15T10:00:00Z",
+      "coverage": "complete",
+      "row": null
+    },
+    "unavailable": {
+      "capture_id": "00000000-0000-4000-8000-000000000012",
+      "selection": {
+        "family": "collection_history",
+        "resource": "00000000-0000-4000-8000-000000000001",
+        "point": {
+          "kind": "exact",
+          "version": "00000000-0000-4000-8000-000000000022"
+        }
+      },
+      "catalog_generation": 9,
+      "captured_at": "2026-12-15T10:00:00Z",
+      "coverage": "unavailable",
+      "row": null
+    },
+    "corrupt": {
+      "capture_id": "00000000-0000-4000-8000-000000000013",
+      "selection": {
+        "family": "collection_history",
+        "resource": "00000000-0000-4000-8000-000000000001",
+        "point": {
+          "kind": "exact",
+          "version": "00000000-0000-4000-8000-000000000023"
+        }
+      },
+      "catalog_generation": 9,
+      "captured_at": "2026-12-15T10:00:00Z",
+      "coverage": "corrupt",
+      "row": null
+    },
+    "expired": {
+      "capture_id": "00000000-0000-4000-8000-000000000014",
+      "selection": {
+        "family": "collection_history",
+        "resource": "00000000-0000-4000-8000-000000000001",
+        "point": {
+          "kind": "exact",
+          "version": "00000000-0000-4000-8000-000000000024"
+        }
+      },
+      "catalog_generation": 9,
+      "captured_at": "2026-12-15T10:00:00Z",
+      "coverage": "expired",
+      "row": null
+    },
+    "dependency_incomplete": {
+      "capture_id": "00000000-0000-4000-8000-000000000015",
+      "selection": {
+        "family": "collection_history",
+        "resource": "00000000-0000-4000-8000-000000000001",
+        "point": {
+          "kind": "exact",
+          "version": "00000000-0000-4000-8000-000000000025"
+        }
+      },
+      "catalog_generation": 9,
+      "captured_at": "2026-12-15T10:00:00Z",
+      "coverage": "dependency_incomplete",
+      "row": null
+    },
+    "budget_limited": {
+      "capture_id": "00000000-0000-4000-8000-000000000016",
+      "selection": {
+        "family": "collection_history",
+        "resource": "00000000-0000-4000-8000-000000000001",
+        "point": {
+          "kind": "exact",
+          "version": "00000000-0000-4000-8000-000000000026"
+        }
+      },
+      "catalog_generation": 9,
+      "captured_at": "2026-12-15T10:00:00Z",
+      "coverage": "budget_limited",
+      "row": null
+    },
+    "unsupported": {
+      "capture_id": "00000000-0000-4000-8000-000000000017",
+      "selection": {
+        "family": "collection_history",
+        "resource": "00000000-0000-4000-8000-000000000001",
+        "point": {
+          "kind": "exact",
+          "version": "00000000-0000-4000-8000-000000000027"
+        }
+      },
+      "catalog_generation": 9,
+      "captured_at": "2026-12-15T10:00:00Z",
+      "coverage": "unsupported",
+      "row": null
+    }
+  },
+  "download_headers": {
+    "cache-control": "private, no-store, no-transform",
+    "content-encoding": "identity",
+    "accept-ranges": "none",
+    "content-length": "620",
+    "content-digest": "sha-256=:JzX31Ln9pk8PLiUoGPKG+/yLwZfSW9wxX1e2/26TauE=:",
+    "x-hubuum-result-ready-at": "2026-12-15T10:05:00+00:00",
+    "x-hubuum-result-expires-at": "2026-12-17T10:05:00+00:00"
+  },
+  "invalidation": {
+    "access_revoked": {
+      "method": "GET",
+      "status": 403
+    },
+    "result_expired": {
+      "method": "GET",
+      "status": 404
+    },
+    "erased": {
+      "method": "POST",
+      "status": 404
+    }
+  }
+}

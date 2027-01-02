@@ -1,7 +1,7 @@
 use super::*;
 
-pub(super) fn resolve_relation_hydration_plan(
-    runtime: &ExportRuntime,
+pub(super) fn resolve_relation_hydration_plan<T>(
+    runtime: &ExportRuntime<T>,
     query_options: &mut QueryOptions,
 ) -> Result<Option<RelationHydrationPlan>, ApiError> {
     let has_template = runtime.template.is_some();
@@ -72,11 +72,33 @@ pub(super) fn validate_relation_depth(depth: i32) -> Result<i32, ApiError> {
     Ok(depth)
 }
 
+#[cfg(test)]
 pub(super) async fn build_template_items<C, S>(
     exporter: &PermissionAwareExport<'_, C, S>,
     runtime: &ExportRuntime,
     items: &[serde_json::Value],
     relation_hydration: Option<RelationHydrationPlan>,
+) -> Result<(Vec<serde_json::Value>, Option<serde_json::Value>), ApiError>
+where
+    C: AuthorizationContext,
+    S: crate::traits::Search + ?Sized,
+{
+    build_template_page(
+        exporter,
+        runtime,
+        items,
+        relation_hydration,
+        &mut HydrationBudget::new(max_hydrated_template_objects()),
+    )
+    .await
+}
+
+pub(super) async fn build_template_page<C, S>(
+    exporter: &PermissionAwareExport<'_, C, S>,
+    runtime: &ExportRuntime,
+    items: &[serde_json::Value],
+    relation_hydration: Option<RelationHydrationPlan>,
+    hydration_budget: &mut HydrationBudget,
 ) -> Result<(Vec<serde_json::Value>, Option<serde_json::Value>), ApiError>
 where
     C: AuthorizationContext,
@@ -94,8 +116,6 @@ where
     if !relation_hydration.enabled_for_scope {
         return Ok((items.to_vec(), None));
     }
-
-    let mut hydration_budget = HydrationBudget::new(max_hydrated_template_objects());
 
     match runtime.scope {
         ValidatedExportScope::ObjectsInClass(_) => {
@@ -159,9 +179,10 @@ where
 
             let mut hydrated_items = Vec::with_capacity(roots.len());
             for root in &roots {
+                hydration_budget.row_bytes = 0;
                 let root_with_path = object_with_root_path(root);
                 let related = related_by_root.remove(&root.id).unwrap_or_default();
-                let related = take_related_within_budget(&hydration_budget, related)?;
+                let related = take_related_within_budget(hydration_budget, related)?;
 
                 let mut neighborhood_ids = related
                     .iter()
@@ -187,7 +208,7 @@ where
                     &neighborhood,
                     root_with_path.id,
                     relation_hydration.depth_limit,
-                    &mut hydration_budget,
+                    hydration_budget,
                 )?);
             }
 
@@ -206,7 +227,7 @@ where
                 source,
                 related_objects,
                 relation_hydration.depth_limit,
-                &mut hydration_budget,
+                hydration_budget,
             )
             .await?;
             // The same tree appears in both items and source.
@@ -668,6 +689,7 @@ fn hydrate_object<'a>(
     let object = neighborhood.objects_by_id.get(&object_id).ok_or_else(|| {
         ApiError::InternalServerError("Missing object while hydrating template".to_string())
     })?;
+    hydration_budget.charge_object(object)?;
     let mut related = BTreeMap::new();
     let mut reachable = BTreeMap::new();
     let mut paths = BTreeMap::new();
@@ -979,12 +1001,6 @@ pub(super) fn max_hydrated_template_objects() -> usize {
     get_config()
         .map(|config| config.export_template_max_objects)
         .unwrap_or(DEFAULT_EXPORT_TEMPLATE_MAX_OBJECTS)
-}
-
-pub(super) fn max_active_export_tasks_per_user() -> usize {
-    get_config()
-        .map(|config| config.export_max_active_tasks_per_user)
-        .unwrap_or(DEFAULT_EXPORT_MAX_ACTIVE_TASKS_PER_USER)
 }
 
 pub(super) fn configured_export_max_output_bytes() -> usize {

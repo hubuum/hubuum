@@ -1,6 +1,6 @@
 # `hubuum-storage-conformance` Rust API Policy
 
-Status: experimental public API in the storage SDK `0.11` release train.
+Status: experimental public API in the storage SDK `0.20` release train.
 
 ## Purpose and Callers
 
@@ -12,6 +12,9 @@ without depending on the root server crate or PostgreSQL implementation.
 The supported entrypoints are the public fixture traits, probe types, recording
 observer and sink helpers, and `verify_*` functions exported by the crate.
 Application-owned HTTP fixture implementations remain outside this crate.
+
+Use `verify_task_output_identity` with a ready export or backup. It checks
+matching and stale UUIDs against the same numeric ID.
 
 `verify_task_acknowledgement` accepts a `TaskQueueStorage` adapter and an
 unreviewed terminal task. It checks that acknowledging the task twice

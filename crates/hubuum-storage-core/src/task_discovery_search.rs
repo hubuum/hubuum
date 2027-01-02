@@ -11,7 +11,8 @@ use hubuum_domain::{
     RemoteTargetId, SchemaRevision,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TaskRemoteSideEffectState {
     NotSent,
     PossiblySent,
@@ -53,9 +54,9 @@ impl TaskDiscoveryPredicate {
             Self::ComputationRevision(_) => &[K::Reindex],
             Self::RemoteTarget(_)
             | Self::RemoteSideEffect(_)
-            | Self::Collection(_)
             | Self::ClassRelation(_)
             | Self::ObjectRelation(_) => &[K::RemoteCall],
+            Self::Collection(_) => &[K::RemoteCall, K::ArchiveQuery],
             Self::ExportScope(_)
             | Self::ExportTemplate(_)
             | Self::ExportHasWarnings(_)
@@ -66,7 +67,7 @@ impl TaskDiscoveryPredicate {
             | Self::ImportPermissionPolicy(_)
             | Self::ImportHasFailedItems(_) => &[K::Import],
             Self::BackupIncludeHistory(_) => &[K::Backup],
-            Self::OutputState(_) => &[K::Export, K::Backup, K::SchemaProfiling],
+            Self::OutputState(_) => &[K::Export, K::Backup, K::SchemaProfiling, K::ArchiveQuery],
             Self::Class(_) => &[
                 K::SchemaProfiling,
                 K::SchemaValidation,
@@ -147,17 +148,13 @@ impl TaskDiscoveryPredicate {
                 matches!(data, Some(D::Backup { include_history: Some(x), .. }) if x == v)
             }
             Self::OutputState(v) => {
-                matches!(
-                    task.kind(),
-                    StorageTaskKind::Export
-                        | StorageTaskKind::Backup
-                        | StorageTaskKind::SchemaProfiling
-                ) && data
-                    .and_then(D::output)
-                    .map_or(TaskOutputState::Unknown, |o| {
-                        o.state(now, task.discovery_state().output_present())
-                    })
-                    == *v
+                self.applicable_kinds().contains(&task.kind())
+                    && data
+                        .and_then(D::output)
+                        .map_or(TaskOutputState::Unknown, |o| {
+                            o.state(now, task.discovery_state().output_present())
+                        })
+                        == *v
             }
         }
     }

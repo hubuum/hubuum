@@ -106,6 +106,19 @@ applied_migrations() {
     '$versions | split("\n") | map(select(length > 0))'
 }
 
+ownership_rollback_mode() {
+  # Removing the ownership migration can leave older, project-only versions.
+  # Never accept missing release history or an unexpected revert.
+  jq -ner --argjson previous "$1" --argjson candidate "$2" --argjson reverted "$3" '
+    if ($previous | last) != "20261206000001"
+       or ($candidate | last) != "20261212000001"
+       or $reverted != $candidate[:-1] or ($previous - $reverted) != [] then
+      error("Unexpected migration history after ownership revert")
+    elif $reverted == $previous then "revert-class-ownership"
+    else "pre-upgrade-database-snapshot"
+    end'
+}
+
 write_report() {
   local result="$1"
   local previous_digest
@@ -456,10 +469,11 @@ verify_restore_artifact() {
   backup_name="$(basename -- "$backup_path")"
   source_version="$(jq --exit-status '.backup_version' "$backup_path")"
   candidate_version="$(jq --exit-status '.backup_version' "$current_backup_file")"
-  # Formats 7 through 10 accept their supported predecessors directly, backfilling
-  # legacy defaults, sink grants, an empty query usage declaration set, and
-  # computed definition history at the restore boundary. The isolated restore
-  # below must prove those paths work without an older binary.
+  # Formats 7 through 12 accept their supported predecessors directly, backfilling
+  # legacy defaults, sink grants, an empty query usage declaration set,
+  # computed definition history, isolated legacy identities, and an empty
+  # portable artifact set at the restore boundary. The isolated restore below
+  # must prove those paths work without an older binary.
   if [[ "$source_version" != "$candidate_version" &&
     "$source_version:$candidate_version" != "6:7" &&
     "$source_version:$candidate_version" != "6:8" &&
@@ -470,7 +484,18 @@ verify_restore_artifact() {
     "$source_version:$candidate_version" != "6:10" &&
     "$source_version:$candidate_version" != "7:10" &&
     "$source_version:$candidate_version" != "8:10" &&
-    "$source_version:$candidate_version" != "9:10" ]]; then
+    "$source_version:$candidate_version" != "9:10" &&
+    "$source_version:$candidate_version" != "6:11" &&
+    "$source_version:$candidate_version" != "7:11" &&
+    "$source_version:$candidate_version" != "8:11" &&
+    "$source_version:$candidate_version" != "9:11" &&
+    "$source_version:$candidate_version" != "10:11" &&
+    "$source_version:$candidate_version" != "6:12" &&
+    "$source_version:$candidate_version" != "7:12" &&
+    "$source_version:$candidate_version" != "8:12" &&
+    "$source_version:$candidate_version" != "9:12" &&
+    "$source_version:$candidate_version" != "10:12" &&
+    "$source_version:$candidate_version" != "11:12" ]]; then
     [[ "$source_version" == 5 && "$candidate_version" == 6 ]] || {
       echo "ERROR: untested backup format transition $source_version -> $candidate_version" >&2
       return 1
@@ -768,16 +793,10 @@ upgrade_mode="$("${compose[@]}" run --rm --no-deps -T --entrypoint /usr/local/bi
 case "$upgrade_mode" in
   offline)
     "${compose[@]}" stop --timeout 75 previous-api
-    if [[ "$previous_tag" == "v0.0.25" ]]; then
-      # Prove this upgrade needs no database copy. An older snapshot would
-      # silently discard the candidate write checked after the rollback.
-      rollback_mode="revert-class-ownership"
-      previous_history="$(applied_migrations)"
-      [[ "$(jq -r 'last' <<< "$previous_history")" == "20261206000001" ]]
-    else
-      rollback_mode="pre-upgrade-database-snapshot"
-      "${compose[@]}" exec -T postgres pg_dump --username hubuum --dbname hubuum --format=custom > "$snapshot_file"
-    fi
+    previous_history="$(applied_migrations)"
+    [[ "$(jq 'length' <<< "$previous_history")" -gt 0 ]]
+    rollback_mode="pre-upgrade-database-snapshot"
+    "${compose[@]}" exec -T postgres pg_dump --username hubuum --dbname hubuum --format=custom > "$snapshot_file"
     ;;
   rolling)
     rm -f "$probe_stop_file"
@@ -827,7 +846,8 @@ sleep 2
 verify_worker candidate-api
 
 phase="application-rollback"
-if [[ "$rollback_mode" == "revert-class-ownership" ]]; then
+if [[ "$upgrade_mode" == "offline" && "$previous_tag" == "v0.0.25" ]]; then
+  candidate_history="$(applied_migrations)"
   api_request candidate-api GET "/api/v1/collections/$collection_id"
   etag="$(awk 'tolower($1) == "etag:" {sub(/\r$/, "", $2); print $2}' <<< "$api_headers")"
   [[ -n "$etag" ]]
@@ -835,20 +855,26 @@ if [[ "$rollback_mode" == "revert-class-ownership" ]]; then
     '{"description":"preserved across ownership rollback"}' "$etag"
 fi
 "${compose[@]}" stop --timeout 75 candidate-api candidate-worker
-if [[ "$rollback_mode" == "revert-class-ownership" ]]; then
+if [[ "$upgrade_mode" == "offline" && "$previous_tag" == "v0.0.25" ]]; then
   "${compose[@]}" run --rm --no-deps -T --entrypoint /usr/local/bin/hubuum-admin \
     candidate-api --revert-class-ownership
-  [[ "$(applied_migrations)" == "$previous_history" ]]
-  # Do not start the old API or worker unless their own binary accepts this schema.
-  [[ "$("${compose[@]}" run --rm --no-deps -T --entrypoint /usr/local/bin/hubuum-admin \
-    previous-api --migration-mode)" == "rolling" ]]
-elif [[ "$rollback_mode" == "pre-upgrade-database-snapshot" ]]; then
+  rollback_mode="$(ownership_rollback_mode "$previous_history" "$candidate_history" "$(applied_migrations)")"
+fi
+if [[ "$rollback_mode" == "pre-upgrade-database-snapshot" ]]; then
   # This database belongs exclusively to this disposable Compose project.
   "${compose[@]}" exec -T postgres dropdb --username hubuum --force hubuum
   "${compose[@]}" exec -T postgres createdb --username hubuum hubuum
   "${compose[@]}" exec -T postgres pg_restore --username hubuum --dbname hubuum --exit-on-error < "$snapshot_file"
-else
+elif [[ "$upgrade_mode" == "rolling" ]]; then
   rollback_mode="application"
+fi
+if [[ "$upgrade_mode" == "offline" ]]; then
+  [[ "$(applied_migrations)" == "$previous_history" ]]
+  if [[ "$previous_tag" == "v0.0.25" ]]; then
+    # The previous binary must accept the recovered schema before any writer starts.
+    [[ "$("${compose[@]}" run --rm --no-deps -T --entrypoint /usr/local/bin/hubuum-admin \
+      previous-api --migration-mode)" == "rolling" ]]
+  fi
 fi
 "${compose[@]}" up -d previous-api previous-worker
 wait_for_ready previous-api

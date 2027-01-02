@@ -34,7 +34,7 @@ use crate::services::object_aggregates;
     responses(
         (status = 200, description = "Permission-scoped grouped or global aggregate rows. Dimension states preserve null, missing, and unavailable values; numeric measures report contributing and skipped source counts.", body = [ObjectAggregateRow]),
         (status = 400, description = "Invalid filter, dimension, measure, path, sort, cursor, or computed selector", body = ApiErrorResponse),
-        (status = 413, description = "An aggregate value is too large for a replay-safe cursor, or source snapshots or externally authorized intermediate aggregates exceed their memory bounds", body = ApiErrorResponse),
+        (status = 413, description = "An aggregate value is too large for a replay-safe cursor, or source snapshots or externally authorized intermediate aggregates exceed their memory bounds.", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 404, description = "Class not found", body = ApiErrorResponse)
     )
@@ -71,7 +71,7 @@ pub(crate) async fn get_object_aggregates(
     responses(
         (status = 200, description = "Permission-scoped grouped or global aggregate rows. Dimension states preserve null, missing, and unavailable values; numeric measures report contributing and skipped source counts.", body = [ObjectAggregateRow]),
         (status = 400, description = "Invalid filter, dimension, measure, path, sort, cursor, or computed selector", body = ApiErrorResponse),
-        (status = 413, description = "An aggregate value is too large for a replay-safe cursor, or source snapshots or externally authorized intermediate aggregates exceed their memory bounds", body = ApiErrorResponse),
+        (status = 413, description = "An aggregate value is too large for a replay-safe cursor, or source snapshots or externally authorized intermediate aggregates exceed their memory bounds.", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 404, description = "Class not found", body = ApiErrorResponse)
     )

@@ -74,6 +74,67 @@ fn allow_all_collection_reads(backend: &MockTreetopBackend) {
     });
 }
 
+#[rstest::rstest]
+#[case::exact_limit(10_000, true, false)]
+#[case::visible_overflow(10_001, true, true)]
+#[case::page_without_total(10_001, false, false)]
+#[actix_web::test]
+async fn delegated_history_counts_only_matches_after_authorization(
+    #[case] visible: i32,
+    #[case] include_total: bool,
+    #[case] overflow: bool,
+) {
+    use crate::pagination::CursorValue;
+    use crate::permissions::visibility::{
+        AuthorizedPageOptions, filter_authorized_cursor_page_from_storage,
+    };
+    use hubuum_storage_core::ApiRequestRejection;
+
+    const DENIED_PREFIX: i32 = 128;
+    let options = QueryOptions::new(vec![], vec![], Some(3), None, include_total).unwrap();
+    let result = filter_authorized_cursor_page_from_storage(
+        &MockTreetopBackend::new(),
+        AuthorizedPageOptions::History(&options),
+        |query| {
+            let after = query
+                .cursor_values(query.sort())
+                .unwrap()
+                .map_or(0, |values| {
+                    let [CursorValue::Integer(id)] = values.as_ref() else {
+                        panic!("expected an ID continuation")
+                    };
+                    i32::try_from(*id).unwrap()
+                });
+            let candidates = ((after + 1)..=(DENIED_PREFIX + visible))
+                .take(query.limit().unwrap())
+                .map(candidate_collection)
+                .collect::<Vec<_>>();
+            std::future::ready(Ok(candidates))
+        },
+        |rows| {
+            std::future::ready(Ok(rows
+                .into_iter()
+                .filter(|row| row.id > DENIED_PREFIX)
+                .collect()))
+        },
+    )
+    .await;
+    if overflow {
+        assert!(matches!(
+            result,
+            Err(ApiError::ApiRequestAdmission(
+                ApiRequestRejection::Candidates
+            ))
+        ));
+    } else {
+        let page = result.unwrap();
+        assert_eq!(page.rows[0].id, DENIED_PREFIX + 1);
+        if include_total {
+            assert_eq!(page.total_count, i64::from(visible));
+        }
+    }
+}
+
 #[actix_test]
 async fn storage_backed_authorization_stops_after_one_bounded_candidate_page() {
     let backend = MockTreetopBackend::new();

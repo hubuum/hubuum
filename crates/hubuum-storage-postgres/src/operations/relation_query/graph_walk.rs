@@ -84,7 +84,16 @@ pub async fn list_related_objects_for_roots(
             pin_mut!(stream);
             let mut capture = StorageGraphCapture::default();
             let mut rows = Vec::new();
+            let mut budget = hubuum_budget::LimitedWriter::new(
+                std::io::sink(),
+                hubuum_budget::ByteLimit::new(8 * 1024 * 1024),
+            );
             while let Some(row) = stream.try_next().await? {
+                serde_json::to_writer(&mut budget, &row).map_err(|_| {
+                    PostgresStorageError::input_too_large(
+                        "Related export source exceeds 8 MiB; narrow the query",
+                    )
+                })?;
                 let row = row.into_storage()?;
                 capture.charge_include(&row)?;
                 rows.push(row);
@@ -155,7 +164,16 @@ pub async fn list_bidirectionally_related_objects_for_roots(
             pin_mut!(stream);
             let mut capture = StorageGraphCapture::default();
             let mut rows = Vec::new();
+            let mut budget = hubuum_budget::LimitedWriter::new(
+                std::io::sink(),
+                hubuum_budget::ByteLimit::new(8 * 1024 * 1024),
+            );
             while let Some(row) = stream.try_next().await? {
+                serde_json::to_writer(&mut budget, &row).map_err(|_| {
+                    PostgresStorageError::input_too_large(
+                        "Related export source exceeds 8 MiB; narrow the query",
+                    )
+                })?;
                 let row = row.into_storage()?;
                 if query
                     .capture_limit()

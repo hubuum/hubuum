@@ -27,6 +27,10 @@ mod tests {
     }
 
     async fn wait_for_backup(context: &TestContext, task_id: i32) -> TaskResponse {
+        // Full backup capture needs a longer default than ordinary task polling.
+        let timeout = Duration::from_millis(
+            (crate::tests::task_poll_attempts_or(1_800) as u64).saturating_mul(100),
+        );
         let started = std::time::Instant::now();
         loop {
             let response = get_request(
@@ -47,7 +51,7 @@ mod tests {
                 );
             }
             assert!(
-                started.elapsed() < Duration::from_secs(180),
+                started.elapsed() < timeout,
                 "Backup task {task_id} timed out after {:?} in {:?}, summary {:?}",
                 started.elapsed(),
                 task.status,
@@ -100,7 +104,7 @@ mod tests {
             header_value(&response, "Cache-Control").expect("backup output cache policy");
         let content_disposition =
             header_value(&response, "Content-Disposition").expect("backup attachment policy");
-        let bytes = test::read_body(response).await;
+        let bytes = super::super::read_verified_output(response).await;
         let actual_sha = Sha256::digest(&bytes)
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -263,6 +267,7 @@ mod tests {
         #[future(awt)] test_context: TestContext,
         #[case] suffix: &str,
     ) {
+        let _guard = lock_test_mutex(&BACKUP_TASK_TEST_LOCK).await;
         let context = test_context;
         let id = crate::test_support::seed_completed_backup(&context.pool, context.admin_user.id)
             .await

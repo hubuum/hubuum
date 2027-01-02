@@ -2,7 +2,7 @@ use crate::schema::{
     collections, export_templates, hubuumclass, hubuumclass_relation, hubuumobject,
     hubuumobject_relation, remote_targets,
 };
-use crate::{PostgresRuntime, PostgresStorageError};
+use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
 use diesel::{ExpressionMethods, JoinOnDsl, QueryDsl};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{
@@ -10,9 +10,9 @@ use hubuum_domain::{
     RemoteTargetId,
 };
 use hubuum_storage_core::{
-    StorageAuthorizationClassResource as Class, StorageAuthorizationObjectResource as Object,
-    StorageAuthorizationResource as R, StorageAuthorizationResourceKey as K,
-    StorageAuthorizationResourcesQuery,
+    StorageAuthorizationClassResource as Class, StorageAuthorizationCollectionAccessQuery,
+    StorageAuthorizationObjectResource as Object, StorageAuthorizationResource as R,
+    StorageAuthorizationResourceKey as K, StorageAuthorizationResourcesQuery,
 };
 
 /// At most one narrow query per referenced resource kind, independent of page size.
@@ -235,15 +235,24 @@ pub async fn load_authorization_resources(
 /// one group must grant every requested permission (never union partial grants).
 pub async fn authorize_local_collection_batch(
     runtime: &PostgresRuntime,
-    queries: Vec<hubuum_storage_core::StorageAuthorizationCollectionAccessQuery>,
+    queries: Vec<StorageAuthorizationCollectionAccessQuery>,
+) -> Result<Vec<bool>, PostgresStorageError> {
+    if queries.is_empty() {
+        return Ok(Vec::new());
+    }
+    runtime
+        .with_read_connection(async |connection| collection_batch_on(connection, &queries).await)
+        .await
+}
+
+pub(crate) async fn collection_batch_on(
+    connection: &mut PostgresConnection,
+    queries: &[StorageAuthorizationCollectionAccessQuery],
 ) -> Result<Vec<bool>, PostgresStorageError> {
     use super::rows::PermissionRow;
     use crate::schema::{collection_closure, group_memberships, permissions};
     use diesel::SelectableHelper;
     use std::collections::{BTreeSet, HashMap};
-    if queries.is_empty() {
-        return Ok(Vec::new());
-    }
     let principals = queries
         .iter()
         .map(|q| q.principal_id().id())
@@ -252,50 +261,45 @@ pub async fn authorize_local_collection_batch(
         .iter()
         .map(|q| q.collection_id().id())
         .collect::<BTreeSet<_>>();
-    runtime
-        .with_read_connection(async |connection| {
-            let rows =
-                permissions::table
-                    .inner_join(
-                        group_memberships::table
-                            .on(permissions::group_id.eq(group_memberships::group_id)),
-                    )
-                    .inner_join(collection_closure::table.on(
-                        permissions::collection_id.eq(collection_closure::ancestor_collection_id),
-                    ))
-                    .filter(group_memberships::principal_id.eq_any(principals))
-                    .filter(collection_closure::descendant_collection_id.eq_any(collections))
-                    .select((
-                        group_memberships::principal_id,
-                        collection_closure::descendant_collection_id,
-                        PermissionRow::as_select(),
-                    ))
-                    .load::<(i32, i32, PermissionRow)>(connection)
-                    .await?;
-            let mut grants = HashMap::<_, Vec<_>>::new();
-            for (principal, collection, row) in rows {
+    let rows = permissions::table
+        .inner_join(
+            group_memberships::table.on(permissions::group_id.eq(group_memberships::group_id)),
+        )
+        .inner_join(
+            collection_closure::table
+                .on(permissions::collection_id.eq(collection_closure::ancestor_collection_id)),
+        )
+        .filter(group_memberships::principal_id.eq_any(principals))
+        .filter(collection_closure::descendant_collection_id.eq_any(collections))
+        .select((
+            group_memberships::principal_id,
+            collection_closure::descendant_collection_id,
+            PermissionRow::as_select(),
+        ))
+        .load::<(i32, i32, PermissionRow)>(connection)
+        .await?;
+    let mut grants = HashMap::<_, Vec<_>>::new();
+    for (principal, collection, row) in rows {
+        grants
+            .entry((principal, collection))
+            .or_default()
+            .push(row.permissions());
+    }
+    Ok::<_, PostgresStorageError>(
+        queries
+            .iter()
+            .map(|query| {
                 grants
-                    .entry((principal, collection))
-                    .or_default()
-                    .push(row.permissions());
-            }
-            Ok::<_, PostgresStorageError>(
-                queries
-                    .iter()
-                    .map(|query| {
-                        grants
-                            .get(&(query.principal_id().id(), query.collection_id().id()))
-                            .is_some_and(|rows| {
-                                rows.iter().any(|grant| {
-                                    query
-                                        .permissions()
-                                        .iter()
-                                        .all(|permission| grant.contains(permission))
-                                })
-                            })
+                    .get(&(query.principal_id().id(), query.collection_id().id()))
+                    .is_some_and(|rows| {
+                        rows.iter().any(|grant| {
+                            query
+                                .permissions()
+                                .iter()
+                                .all(|permission| grant.contains(permission))
+                        })
                     })
-                    .collect(),
-            )
-        })
-        .await
+            })
+            .collect(),
+    )
 }

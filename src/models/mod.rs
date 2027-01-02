@@ -12,6 +12,7 @@ pub mod class_fields;
 pub mod collection;
 pub mod computed_field;
 pub mod event_delivery;
+pub mod event_membership;
 pub mod event_subscription;
 pub mod export;
 pub mod export_template;
@@ -20,6 +21,8 @@ pub mod history;
 pub mod identity;
 pub mod import;
 pub(crate) mod json_patch;
+pub(crate) mod lifecycle_capabilities;
+pub(crate) mod lifecycle_receipt;
 pub(crate) mod maintenance;
 pub mod object;
 pub mod object_aggregate;
@@ -94,6 +97,7 @@ pub mod credential_activity;
 
 pub mod schema_profiling;
 
+pub mod history_lifecycle;
 pub mod security_candidate;
 
 pub mod auth_interaction;
