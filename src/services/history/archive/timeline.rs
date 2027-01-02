@@ -9,7 +9,7 @@ use hubuum_storage_core::{
     HISTORY_ARCHIVE_BATCH_BYTES, HISTORY_ARCHIVE_BATCH_ROWS, HISTORY_ARCHIVE_CAPTURE_BYTES,
     HISTORY_ARCHIVE_CATALOG_BYTES, HISTORY_ARCHIVE_MAX_VERSIONS, HISTORY_ARCHIVE_READ_BYTES,
     HistoryArchiveCatalog, HistoryArchiveCatalogWindow, HistoryArchiveCoverageState as Coverage,
-    history_archive_encoded_size,
+    HistoryArchiveTimelineCheck, history_archive_encoded_size,
 };
 use projection::Projection;
 use std::{
@@ -125,8 +125,16 @@ impl HistoryArchiveTimeline {
                     inputs,
                     cancel: TimelineCancellation::default(),
                 };
-                query.pin_window().await?;
-                query.authorize(context, subject, scopes).await?;
+                let admission = query.pin_window(context, subject, scopes).await;
+                // A size refusal also describes the window. Authorize its
+                // already-captured prefix before disclosing that outcome.
+                if admission.is_ok()
+                    || (!query.pins.is_empty()
+                        && matches!(admission, Err(ApiError::PayloadTooLarge(_))))
+                {
+                    query.authorize(context, subject, scopes).await?;
+                }
+                admission?;
                 Ok(query)
             })
             .await
@@ -151,7 +159,12 @@ impl HistoryArchiveTimeline {
     // Each as-of capture either advances to a proven boundary or leaves
     // the rest of that gap uncovered. A point with no row cannot establish
     // the absence of history over an interval, even before creation.
-    async fn pin_window(&mut self) -> Result<(), ApiError> {
+    async fn pin_window<S: AuthzSubject + ?Sized>(
+        &mut self,
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+    ) -> Result<(), ApiError> {
         let plan = self.window.plan(&self.catalog)?;
         let interval = self.window.interval();
         let mut next = interval.start;
@@ -197,10 +210,16 @@ impl HistoryArchiveTimeline {
                 self.available_until,
             )
             .for_retained_read();
-            let capture = self
-                .storage
-                .capture_history_archive(request, self.owner.permit())
-                .await?;
+            let capture = capture_read_point(
+                context,
+                subject,
+                scopes,
+                self.collection,
+                request,
+                self.owner.permit(),
+            )
+            .await?
+            .ok_or_else(over_budget)?;
             let bytes = history_archive_encoded_size(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)?;
             self.inputs.consume(bytes).map_err(|_| over_budget())?;
             if capture.coverage(Utc::now()) == Coverage::Complete {
@@ -266,52 +285,26 @@ impl HistoryArchiveTimeline {
                     .into_resource()
             })
             .collect();
-        path::authorize_collections(
-            context.permission_snapshot().as_ref(),
-            &reader,
-            scopes,
-            resources,
-        )
-        .await?;
-        if self.storage.get_authorization_principal(id).await? != actor
-            || principal(context, subject).await? != self.principal
-            || live_collection_name(&self.storage, self.collection, self.window.resource()).await?
-                != current
-        {
-            return Err(archive_unavailable());
-        }
-        self.check_live()
-    }
-}
+        let policy = context.permission_snapshot();
+        path::authorize_collections(policy.as_ref(), &reader, scopes, resources).await?;
+        self.check_live()?;
 
-impl HistoryArchiveTimeline {
-    /// Check the original captures after policy callbacks, including expiry
-    /// observed with the adapter's clock.
-    async fn validate_pins(&self) -> Result<(), ApiError> {
-        let permit = self.owner.permit();
-        for pin in &self.pins {
-            self.check_live()?;
-            let current = self
-                .storage
-                .history_archive_capture(pin.capture.id(), self.principal, permit)
-                .await?
-                .ok_or_else(expired)?;
-            if current.coverage(Utc::now()) == Coverage::Expired {
-                return Err(expired());
-            }
-            if current != pin.capture {
-                return Err(stale());
-            }
-        }
-        if self
-            .storage
-            .history_archive_catalog(self.window.resource(), permit)
-            .await?
-            != self.catalog
-        {
-            return Err(stale());
-        }
-        self.check_live()
+        // Bind the exact actor, group set and names evaluated above to one
+        // snapshot of all pins. No policy I/O may hold that snapshot open.
+        let check = HistoryArchiveTimelineCheck::new(
+            self.pins.iter().map(|pin| &pin.capture).collect(),
+            &self.catalog,
+            actor,
+            policy.local_admin_membership(id)?,
+            self.collection,
+            current,
+            self.owner.permit(),
+        )?;
+        let decision = self.storage.validate_history_archive_timeline(&check).await;
+        self.check_live()?;
+        decision?;
+        check.validate_time(Utc::now())?;
+        Ok(())
     }
 
     pub async fn execute<S: AuthzSubject + ?Sized>(
@@ -334,7 +327,6 @@ impl HistoryArchiveTimeline {
             storage
                 .run_in_scope_send(scope, async move {
                     self.authorize(&context, &subject, scopes.as_ref()).await?;
-                    self.validate_pins().await?;
                     self.prepare().await
                 })
                 .await
@@ -409,10 +401,6 @@ impl HistoryArchiveTimeline {
     }
 }
 
-fn expired() -> ApiError {
-    ApiError::Gone("Archive timeline expired or unavailable".into())
-}
-
 /// Opaque, in-process continuation. The UUID names one immutable principal,
 /// predicate, window, catalog generation, deadline and ordered projection.
 #[derive(Clone)]
@@ -447,7 +435,6 @@ impl PreparedTimeline {
                 if cursor.is_some_and(|cursor| cursor.request != query.id) {
                     return Err(stale());
                 }
-                query.validate_pins().await?;
                 let start = cursor.map_or(0, |cursor| cursor.next);
                 let count = self.projection.rows.len();
                 let end = start.saturating_add(limit.get()).min(count);

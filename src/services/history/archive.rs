@@ -547,6 +547,63 @@ async fn admit_archive_read(
         .await?)
 }
 
+/// Only an authorized staging refusal returns None. A successful capture
+/// represents missing history explicitly, even for a point in a timeline gap.
+async fn capture_read_point<S: AuthzSubject + ?Sized>(
+    context: &AppContext,
+    subject: &S,
+    scopes: Option<&TokenScope>,
+    collection: CollectionId,
+    request: HistoryArchiveCaptureRequest,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<Option<HistoryArchiveCapture>, ApiError> {
+    let storage = storage_handle(context);
+    let error = match storage
+        .capture_history_archive(request.clone(), permit)
+        .await
+    {
+        Ok(capture) => return Ok(Some(capture)),
+        Err(error)
+            if error.kind() == StorageErrorKind::InputTooLarge
+                && error.api_request_rejection().is_none()
+                && error.task_capacity_rejection().is_none() =>
+        {
+            error
+        }
+        Err(error) => return Err(error.into()),
+    };
+    // Bare preparation errors prove neither historical authorization nor
+    // a bounded coverage outcome.
+    let evidence = error
+        .history_archive_budget_evidence()
+        .ok_or_else(|| ApiError::ServiceUnavailable("History request unavailable".into()))?;
+    let validate = || {
+        evidence.validate_request(&request, permit.application(), Utc::now())?;
+        evidence.validate_execution(permit)
+    };
+    validate()?;
+    let resource = request.selection().resource();
+    authorize(
+        context,
+        subject,
+        scopes,
+        collection,
+        resource,
+        evidence.authorization(),
+    )
+    .await?;
+    // Policy evaluation may have yielded. Recheck the same live owner,
+    // fence, actor and original generation before revealing the refusal.
+    let current = storage.history_archive_catalog(resource, permit).await?;
+    if current.generation() != request.generation()
+        || principal(context, subject).await? != request.principal()
+    {
+        return Err(archive_unavailable());
+    }
+    validate()?;
+    Ok(None)
+}
+
 impl HistoryArchiveQuery {
     pub const fn id(&self) -> Uuid {
         self.id
@@ -581,57 +638,19 @@ impl HistoryArchiveQuery {
                     Some(group) => capture_request.with_read_group(group),
                     None => capture_request,
                 };
-                let capture = match storage
-                    .capture_history_archive(capture_request.clone(), &permit)
-                    .await
-                {
-                    Ok(capture) => capture,
-                    Err(error)
-                        if error.kind() == StorageErrorKind::InputTooLarge
-                            && error.api_request_rejection().is_none()
-                            && error.task_capacity_rejection().is_none() =>
-                    {
-                        let Some(evidence) = error.history_archive_budget_evidence() else {
-                            // Bare preparation errors prove neither historical
-                            // authorization nor a bounded coverage outcome.
-                            return Err(ApiError::ServiceUnavailable(
-                                "History request unavailable".into(),
-                            ));
-                        };
-                        evidence.validate_request(
-                            &capture_request,
-                            permit.application(),
-                            Utc::now(),
-                        )?;
-                        evidence.validate_execution(&permit)?;
-                        authorize(
-                            context,
-                            subject,
-                            scopes,
-                            request.collection,
-                            resource,
-                            evidence.authorization(),
-                        )
-                        .await?;
-                        // Configured authorization can perform external work. Recheck
-                        // the same live owner/fence and original generation afterwards.
-                        let current = storage.history_archive_catalog(resource, &permit).await?;
-                        if current.generation() != capture_request.generation()
-                            || self::principal(context, subject).await? != principal
-                        {
-                            return Err(ApiError::NotFound("History request unavailable".into()));
-                        }
-                        evidence.validate_request(
-                            &capture_request,
-                            permit.application(),
-                            Utc::now(),
-                        )?;
-                        evidence.validate_execution(&permit)?;
-                        return Ok(HistoryArchiveAdmission::BudgetLimited(Box::new(
-                            HistoryArchiveBudgetLimited { _owner: owner },
-                        )));
-                    }
-                    Err(error) => return Err(error.into()),
+                let Some(capture) = capture_read_point(
+                    context,
+                    subject,
+                    scopes,
+                    request.collection,
+                    capture_request,
+                    &permit,
+                )
+                .await?
+                else {
+                    return Ok(HistoryArchiveAdmission::BudgetLimited(Box::new(
+                        HistoryArchiveBudgetLimited { _owner: owner },
+                    )));
                 };
                 authorize(
                     context,

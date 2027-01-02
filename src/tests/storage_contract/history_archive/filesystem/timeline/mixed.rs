@@ -1,3 +1,6 @@
+mod snapshot;
+
+use super::super::super::read_traffic::{authorize_reader, local_grant};
 use super::*;
 use crate::services::archive::{
     HistoryArchiveTimeline, PreparedTimeline, TimelineCursor, TimelinePage, TimelinePredicate,
@@ -233,32 +236,12 @@ async fn mixed_timeline_cursor_requires_the_original_capture_and_generation(#[ca
 #[actix_web::test]
 async fn mixed_timeline_rechecks_local_grant(#[case] after_prepare: bool) {
     with_overflow_backend(async |ctx| {
-        let grant = || {
-            StorageAuthorizationGrantMutation::new(
-                StorageAuthorizationGrantKey::new(
-                    ctx.fixture.collection.id(),
-                    ctx.fixture.owned_group.as_ref().unwrap().id(),
-                ),
-                [StorageAuthorizationPermission::ReadCollection],
-                false,
-                EventContext::system(),
-            )
-        };
-        ctx.storage
-            .apply_local_collection_grant(grant())
-            .await
-            .unwrap()
-            .into_value();
-        let bound = ctx.context.backend().clone();
-        ctx.context = AppContext::new(
-            bound.clone(),
-            Arc::new(LocalPermissionBackend::new(bound, "admin".into())),
-        );
+        authorize_reader(ctx).await;
         let window = mixed_versions(ctx).await.window;
         let query = capture(ctx, window, TimelinePredicate::All).await;
         let revoke = async || {
             ctx.storage
-                .revoke_local_collection_grant(grant())
+                .revoke_local_collection_grant(local_grant(ctx))
                 .await
                 .unwrap()
                 .into_value();

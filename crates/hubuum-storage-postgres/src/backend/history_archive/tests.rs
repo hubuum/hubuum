@@ -13,6 +13,8 @@ mod descriptions;
 mod path;
 mod pins;
 mod retrieval;
+mod snapshot;
+mod timeline;
 
 #[rstest]
 #[case::later_restored_deadline(true, false, 180, true)]

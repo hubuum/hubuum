@@ -101,10 +101,13 @@ at the first failure.
 
 The service checks the submitting principal, current collection and historical
 names at capture, execution and every page, including names excluded by the
-predicate. Access reloads each original pin and the catalog after the policy
-check. An in-process cursor names one immutable result and its next offset.
-A fresh principal lookup cannot extend the earliest deadline. The service
-limits it to 48 hours after capture.
+predicate. After each policy decision the adapter checks the same principal,
+groups, current collection, applicable grants, catalog and every original
+capture in [one snapshot](storage_boundary/contract.md#collection-timeline-access).
+A staging refusal requires historical permission before the service can
+report a size limit. An in-process cursor names one immutable result and its
+next offset. A fresh principal lookup cannot extend the earliest deadline.
+The service limits it to 48 hours after capture.
 
 The current implementation admits at most 1,000 point captures and 10,000
 candidates including dependency references. The canonical catalog, captured
@@ -115,8 +118,8 @@ a 16 MiB ceiling. The existing capture store enforces its own staging limits.
 Database protocol traffic for capture and access checks is measured separately.
 
 Public activation still requires durable task discovery across sign-ins,
-restartable retrieval, a joint storage check at disclosure, durable cursor
-binding and result expiry, and an independently verified output envelope.
+restartable retrieval, durable cursor binding and result expiry, transport
+settlement and an independently verified output envelope.
 Those requirements also apply to revocation, erasure and shared consumers.
 
 ## Consumer review on 31 December 2026

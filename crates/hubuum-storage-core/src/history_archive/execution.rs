@@ -492,6 +492,81 @@ mod tests {
     }
 
     #[rstest::rstest]
+    #[case::before_shortest_cutoff("unchanged", 89, true)]
+    #[case::at_shortest_cutoff("unchanged", 90, false)]
+    #[case::duplicate_pin("duplicate", 60, false)]
+    #[case::mixed_subject("principal", 60, false)]
+    #[case::changed_catalog("catalog", 60, false)]
+    #[case::different_execution("execution", 60, false)]
+    #[case::grouped_capture("group", 60, false)]
+    #[case::oversized_set("count", 60, false)]
+    #[case::empty_set("empty", 60, false)]
+    fn archive_timeline_requires_one_live_set_of_direct_pins(
+        #[case] change: &str,
+        #[case] second: i64,
+        #[case] valid: bool,
+    ) {
+        use crate::{
+            HISTORY_ARCHIVE_BATCH_ROWS, HistoryArchiveCatalog, HistoryArchiveTimelineCheck,
+            StorageAuthorizationPrincipal,
+        };
+        use hubuum_domain::{CollectionId, PrincipalId, PrincipalIdentity};
+
+        let (_registry, owner) = fixture();
+        let permit = owner.permit();
+        let (row, mut catalog, request) = super::super::tests::retained_fixture();
+        let instant = |seconds| chrono::DateTime::from_timestamp(seconds, 0).unwrap();
+        let capture = |request| {
+            HistoryArchiveCapture::capture_for_execution(
+                request,
+                &catalog,
+                permit,
+                HistoryArchiveInput::Available(row.clone()),
+                instant(50),
+                None,
+            )
+            .unwrap()
+        };
+        let first = capture(request.clone().for_retained_read());
+        let mut last = capture(if change == "group" {
+            request.with_read_group(HistoryArchiveReadGroup::start())
+        } else {
+            request.for_retained_read()
+        });
+        last.available_until = instant(90);
+        match change {
+            "duplicate" => last.id = first.id,
+            "principal" => last.principal = PrincipalIdentity::generate(),
+            "catalog" => catalog = HistoryArchiveCatalog::empty(catalog.resource()),
+            "execution" => last.execution = Some(fixture().1.permit().binding()),
+            _ => {}
+        }
+        let pins = match change {
+            "empty" => Vec::new(),
+            "count" => vec![&first; HISTORY_ARCHIVE_BATCH_ROWS + 1],
+            _ => vec![&first, &last],
+        };
+        let result = HistoryArchiveTimelineCheck::new(
+            pins,
+            &catalog,
+            StorageAuthorizationPrincipal::new(PrincipalId::new(1).unwrap(), []),
+            None,
+            CollectionId::new(1).unwrap(),
+            "collection".into(),
+            permit,
+        )
+        .and_then(|check| check.validate_time(instant(second)));
+        if change == "count" {
+            assert_eq!(
+                result.unwrap_err().kind(),
+                crate::StorageErrorKind::InputTooLarge
+            );
+        } else {
+            assert_eq!(result.is_ok(), valid);
+        }
+    }
+
+    #[rstest::rstest]
     #[case::same_request(false)]
     #[case::foreign_request(true)]
     fn archive_path_requires_common_request_owner(#[case] foreign: bool) {

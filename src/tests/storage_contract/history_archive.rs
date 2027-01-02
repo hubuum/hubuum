@@ -2470,6 +2470,8 @@ async fn published_malformed_indexes_have_corrupt_coverage(#[case] overlap: bool
 #[case::historical_denied(1)]
 #[case::revoked_policy(2)]
 #[case::retired_owner(3)]
+#[case::timeline_authorized(4)]
+#[case::timeline_historical_denied(5)]
 #[actix_web::test]
 async fn staging_exhaustion_requires_original_historical_authority(#[case] scenario: u8) {
     with_overflow_backend(async |ctx| {
@@ -2484,6 +2486,7 @@ async fn staging_exhaustion_requires_original_historical_authority(#[case] scena
             .subject()
             .and_then(StorageIdentitySubject::record_identity)
             .unwrap();
+        let start = Utc::now();
         let current_name = prefix("exhaustion_current");
         ctx.storage
             .collection_store()
@@ -2546,7 +2549,7 @@ async fn staging_exhaustion_requires_original_historical_authority(#[case] scena
             resource_id: None,
             attrs: ResourceFields {
                 collection_id: Some(ctx.fixture.collection.id().id()),
-                name: (scenario == 1).then_some(current_name),
+                name: matches!(scenario, 1 | 5).then_some(current_name),
                 ..Default::default()
             },
         });
@@ -2568,6 +2571,25 @@ async fn staging_exhaustion_requires_original_historical_authority(#[case] scena
             });
         }
         let context = AppContext::new(storage_handle(&ctx.context), policy);
+        if matches!(scenario, 4 | 5) {
+            use crate::services::archive::{HistoryArchiveTimeline, TimelinePredicate};
+            let outcome = HistoryArchiveTimeline::capture(
+                &context,
+                &ctx.subject,
+                None,
+                ctx.fixture.collection.id(),
+                HistoryArchiveCatalogWindow::new(ctx.resource, start, Utc::now()).unwrap(),
+                TimelinePredicate::All,
+                available_until,
+            )
+            .await;
+            if scenario == 4 {
+                assert!(matches!(outcome, Err(ApiError::PayloadTooLarge(_))));
+            } else {
+                assert!(matches!(outcome, Err(ApiError::Forbidden(_))));
+            }
+            return;
+        }
         let outcome = HistoryArchiveQuery::capture(
             &context,
             &ctx.subject,

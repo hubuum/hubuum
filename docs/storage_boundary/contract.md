@@ -537,6 +537,28 @@ subscription. An enrolled reader must retain its original read horizon.
 Reject withdrawal or expiry anywhere. A concurrent debit alone does not
 invalidate a path. Return one decision without charging or fetching data.
 
+## Collection timeline access
+
+`HistoryArchiveStorage::validate_history_archive_timeline` returns one
+decision for a [collection window](../lifecycle_archive_contract.md#internal-collection-timelines).
+The caller checks token scope and asks the configured policy provider about
+the live name and every captured historical name, including filtered rows.
+The adapter then verifies the same principal ID, stable identity, group set,
+collection ID, stable identity and current name in one snapshot. With local
+policy, require current administrator membership or a current read grant.
+With external policy, preserve the provider's decision for those exact facts.
+
+The check borrows the complete catalog and 1 to 1,000 distinct direct
+captures under one execution. The encoded inputs together fit 64 MiB.
+Verify every pin, even a point that left an interval uncovered. A changed
+catalog or capture, including a new reservation, returns `Conflict`.
+Missing or changed identity, membership, or name, a pending expiry, or a
+missing, enrolled, withdrawn or expired pin returns `NotFound`. A revoked
+local read grant returns `PermissionDenied`. Refuse stale execution or
+deletion authority. Recheck the earliest cutoff with the adapter clock.
+The check returns no payloads, consumes no read allowance and makes no
+claim about coverage. See the [snapshot rules](transactions-and-events.md#history-archive-catalog-and-captured-query-control).
+
 ## Task identity
 
 With a known UUID, compare the authorized task generation and numeric ID in

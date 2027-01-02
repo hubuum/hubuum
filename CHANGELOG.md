@@ -9,6 +9,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Breaking for Project 3 archive adapters, including earlier 0.20 builds.**
+  Implement [`validate_history_archive_timeline`](docs/storage_adapter_sdk.md#upgrading-from-019-to-020)
+  to check live access and all pinned collection versions in one snapshot.
+  Stop old processes, apply the [offline migration](docs/deployment.md#project-3-workload-lifecycle)
+  and reconcile runtime grants with matching binaries. Recreate disposable
+  intermediate databases. Public timeline discovery remains disabled (#519).
+
 - Project 3 administrators can trace a hot history expiry run from
   admission to its first claim and final outcome in the event history.
   **Breaking for Project 3 storage adapters using earlier 0.20 builds.**

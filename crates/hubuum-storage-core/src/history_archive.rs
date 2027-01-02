@@ -1549,7 +1549,7 @@ impl HistoryArchiveCapture {
             self.coverage
         }
     }
-    fn validate(&self) -> Result<(), StorageError> {
+    fn validate(&self) -> Result<usize, StorageError> {
         if let Some(root) = self.read_budget_root
             && (root.is_nil()
                 || self.execution.is_none()
@@ -1633,8 +1633,7 @@ impl HistoryArchiveCapture {
                 "Unsupported capture cannot claim complete coverage",
             ));
         }
-        history_archive_encoded_size(self, HISTORY_ARCHIVE_CAPTURE_BYTES)?;
-        Ok(())
+        history_archive_encoded_size(self, HISTORY_ARCHIVE_CAPTURE_BYTES)
     }
     /// Trusted adapter initial preparation, before persistence. Reload never
     /// calls this to replace an old capture's binding with a fresh producer.
@@ -1663,7 +1662,14 @@ impl HistoryArchiveCapture {
         &self,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<(), StorageError> {
-        self.validate_access(self.principal, permit.application())?;
+        self.validated_execution_size(permit).map(|_| ())
+    }
+
+    fn validated_execution_size(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<usize, StorageError> {
+        let size = self.validated_access_size(self.principal, permit.application())?;
         if self.execution.as_ref() != Some(&permit.binding())
             || self
                 .movement
@@ -1674,14 +1680,22 @@ impl HistoryArchiveCapture {
                 "Archive capture belongs to a different original producer",
             ));
         }
-        Ok(())
+        Ok(size)
     }
     pub fn validate_access(
         &self,
         principal: PrincipalIdentity,
         permit: &StorageExecutionPermit,
     ) -> Result<(), StorageError> {
-        self.validate()?;
+        self.validated_access_size(principal, permit).map(|_| ())
+    }
+
+    fn validated_access_size(
+        &self,
+        principal: PrincipalIdentity,
+        permit: &StorageExecutionPermit,
+    ) -> Result<usize, StorageError> {
+        let size = self.validate()?;
         if self.principal != principal
             || self.fence != permit.fence()
             || permit
@@ -1692,7 +1706,7 @@ impl HistoryArchiveCapture {
                 "Archive capture owner or original application fence is unavailable",
             ));
         }
-        Ok(())
+        Ok(size)
     }
     pub fn reserve(&mut self, bytes: u64, now: DateTime<Utc>) -> Result<(), StorageError> {
         if self.coverage == HistoryArchiveCoverageState::Expired || now >= self.available_until {
@@ -1982,6 +1996,13 @@ pub trait HistoryArchiveStorage: Send + Sync {
         &self,
         check: &HistoryArchivePathCheck,
     ) -> Result<(), StorageError>;
+    /// Recheck the principal, collection, applicable grants, entire catalog
+    /// and all direct captures together. This decision never debits a reader
+    /// or returns history. No policy or provider call may hold the snapshot.
+    async fn validate_history_archive_timeline(
+        &self,
+        check: &HistoryArchiveTimelineCheck<'_>,
+    ) -> Result<(), StorageError>;
     async fn reserve_history_archive_read(
         &self,
         id: Uuid,
@@ -1999,10 +2020,12 @@ pub use primary_observation::HistoryArchiveObservedPrimary;
 
 mod execution;
 mod path;
+mod timeline;
 pub use execution::{
     HistoryArchiveExecutionOwner, HistoryArchiveExecutionPermit, HistoryArchiveExecutionSettlement,
 };
 pub use path::{HistoryArchivePathCheck, HistoryArchivePathPin};
+pub use timeline::HistoryArchiveTimelineCheck;
 
 mod publication;
 pub use publication::{

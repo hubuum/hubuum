@@ -607,6 +607,17 @@ selected-location pins under the same catalog scope lock. Both use short
 transactions after original application/deletion and registered Legacy-owner
 validation. Catalogs and captures remain outside logical application replacement.
 
+`HistoryArchiveStorage::validate_history_archive_timeline` checks every
+[independent pin](contract.md#collection-timeline-access) after policy
+evaluation. PostgreSQL uses one repeatable-read transaction under the
+original reader. It compares the decoded catalog and checks direct captures
+as a set, including their current withdrawal and subscription state. Compare
+the UTF-8 description by SHA-256 and all other capture fields by JSONB
+equality. Memory compares the original values under one read guard.
+Observe the clock after checking all sources. A committed change after the
+snapshot becomes visible on the next check. Keep authorization callbacks,
+provider reads and response handling outside the snapshot.
+
 `HistoryArchiveStorage::reserve_history_archive_read` reserves cumulative work
 against the principal-owned capture before external segment reads. These are
 control/workflow mutations, without ordinary resource events or source deletion.

@@ -285,7 +285,7 @@ async fn publish_with_dependencies(
     .await
 }
 
-fn local_grant(ctx: &TestContext) -> StorageAuthorizationGrantMutation {
+pub(super) fn local_grant(ctx: &TestContext) -> StorageAuthorizationGrantMutation {
     grant_on(ctx, ctx.fixture.collection.id())
 }
 

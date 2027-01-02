@@ -6966,6 +6966,44 @@ BEGIN
 END $resume$;
 REVOKE ALL ON FUNCTION public.hubuum_history_archive_resume_retrieval(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid,text) FROM PUBLIC;
 
+-- A timeline has one original reader and independent captures. Never expose
+-- withdrawal or subscription details to the runtime, or return row bodies.
+CREATE FUNCTION public.hubuum_history_archive_validate_timeline(
+    parent uuid, parent_token uuid, child uuid, child_token uuid, runtime uuid, runtime_token uuid,
+    image uuid, deletion bigint, history bigint, generation bigint, deadline timestamptz,
+    subject uuid, actor uuid, common_fields jsonb, pins jsonb)
+RETURNS TABLE(unchanged boolean, observed_at timestamptz)
+LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $timeline$
+DECLARE binding jsonb; direct boolean; cutoff timestamptz;
+BEGIN
+    IF current_setting('transaction_isolation') <> 'repeatable read'
+       OR hubuum_control.archive_retrieval_reader(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation) IS NOT TRUE THEN
+        RAISE EXCEPTION 'Archive timeline reader is unavailable' USING ERRCODE='55000';
+    END IF;
+    IF jsonb_typeof(common_fields) <> 'object' OR jsonb_array_length(pins) NOT BETWEEN 1 AND 1000
+       OR public.hubuum_history_archive_resource_available(subject) IS NOT TRUE THEN RETURN; END IF;
+    binding := jsonb_build_object('runtime',runtime, 'execution',jsonb_build_object('parent',parent,'child',child),
+                                  'selection',jsonb_build_object('resource',subject));
+    -- Keep missing rows in the aggregate. Hash only the potentially large
+    -- description, with no serialization or timezone assumptions for metadata.
+    -- Check the binding after the ID join so a hash join need not decompress
+    -- unrelated captures belonging to the same actor.
+    SELECT min(c.expires_at),
+           bool_and(c.id IS NOT NULL AND c.material @> binding AND NOT c.retrieval_withdrawn AND NOT EXISTS (
+               SELECT 1 FROM hubuum_control.archive_retrieval_consumers s WHERE s.capture_id=c.id)),
+           bool_and(CASE WHEN jsonb_typeof(c.material #> '{hot,payload,description}')='string'
+                    THEN jsonb_set(c.material,'{hot,payload,description}',to_jsonb(encode(
+                        sha256(convert_to(c.material #>> '{hot,payload,description}', 'UTF8')), 'hex')),false)
+                    ELSE c.material END IS NOT DISTINCT FROM (common_fields || p.pin))
+        INTO cutoff, direct, unchanged
+        FROM jsonb_array_elements(pins) AS p(pin)
+        LEFT JOIN hubuum_control.history_archive_captures c
+            ON c.id=(p.pin->>'id')::uuid AND c.principal=actor;
+    observed_at := clock_timestamp();
+    IF direct AND observed_at < cutoff AND observed_at < deadline THEN RETURN NEXT; END IF;
+END $timeline$;
+REVOKE ALL ON FUNCTION public.hubuum_history_archive_validate_timeline(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid,jsonb,jsonb) FROM PUBLIC;
+
 -- Archive query task vocabulary.
 
 SELECT singleton FROM hubuum_control.task_policy WHERE singleton FOR UPDATE;

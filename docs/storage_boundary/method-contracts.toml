@@ -54,8 +54,11 @@
 # Collection windows compose capture_history_archive at a single catalog
 # generation. Preserve complete-empty point evidence separately from hot
 # intervals. A later closure must not update an already captured payload.
-# history_archive_capture rechecks the original authority and expiry without
-# reserving new work. Each retained source keeps its original assignment.
+# Point read HistoryArchiveStorage::validate_history_archive_timeline checks
+# one original owner, principal, groups, applicable grant, live name and
+# identity, catalog and every independent capture in a single snapshot.
+# Compare the complete pins including reservations. Reject a missing,
+# expired, withdrawn or enrolled source. No new charge or source transfer.
 # See contract.md and transactions-and-events.md for lifetime and fencing.
 
 [query_profiles.group]

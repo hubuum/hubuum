@@ -4,6 +4,21 @@ Status: accepted; current experimental release train is `0.20`.
 
 ## Upgrading from 0.19 to 0.20
 
+**Breaking for Project 3 archive adapters, including earlier 0.20 builds.**
+Implement the async method `HistoryArchiveStorage::validate_history_archive_timeline`
+taking `&HistoryArchiveTimelineCheck<'_>` and returning `Result<(), StorageError>`.
+The application dispatcher, PostgreSQL and memory adapters and downstream
+compile fixture require the new method. External adapters must implement
+the [single snapshot contract](storage_boundary/contract.md#collection-timeline-access)
+before upgrading. Point-by-point reloads can miss concurrent revocation.
+The check borrows the original inputs and permit for the duration of the
+call. Finish with `validate_time` using a fresh adapter clock.
+
+Stop old processes and apply the [Project 3 migration](deployment.md#project-3-workload-lifecycle)
+and matching runtime grants from a supported baseline. Recreate disposable
+databases initialized by earlier project builds. The point task format and
+HTTP discovery remain unchanged.
+
 **Breaking for Project 3 storage adapters using earlier 0.20 builds.**
 Upgrade task writers together to implement the
 [hot expiry audit transaction](storage_boundary/transactions-and-events.md#native-history-expiry-admission)

@@ -125,6 +125,7 @@ pub(crate) use archive_execution;
 mod result;
 mod retrieval;
 pub(super) mod scheduled;
+mod timeline;
 pub(super) use catalog::{
     load_protected_catalog, store_protected_catalog, withdraw_protected_catalogs,
 };
@@ -1113,6 +1114,20 @@ impl HistoryArchiveStorage for PostgresStorage {
         self.runtime()
             .with_history_archive_snapshot(check.permit(), async |connection| {
                 path::validate_on(connection, check).await
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn validate_history_archive_timeline(
+        &self,
+        check: &HistoryArchiveTimelineCheck<'_>,
+    ) -> Result<(), StorageError> {
+        self.require_archive_owner(check.permit())?;
+        let expected = timeline::Evidence::new(check)?;
+        self.runtime()
+            .with_history_archive_snapshot(check.permit(), async move |connection| {
+                expected.validate_on(connection).await
             })
             .await
             .map_err(StorageError::from)

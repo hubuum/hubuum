@@ -16,6 +16,12 @@ The normative semantics of that Rust surface are documented in the
 [storage contract](../storage_boundary/contract.md). The Rust declarations,
 semantic coverage inventory, and contract documentation must change together.
 
+SDK 0.20 requires `HistoryArchiveStorage::validate_history_archive_timeline`
+for one [collection timeline decision](../storage_boundary/contract.md#collection-timeline-access).
+`HistoryArchiveTimelineCheck` borrows a bounded set of independent captures
+and their shared catalog and original permit. See the
+[adapter upgrade](../storage_adapter_sdk.md#upgrading-from-019-to-020).
+
 SDK 0.20 adds `HistoryArchiveReadGroup` to select shared accounting for
 retained collection reads. Adapters must implement
 `HistoryArchiveStorage::validate_history_archive_path` for a single
