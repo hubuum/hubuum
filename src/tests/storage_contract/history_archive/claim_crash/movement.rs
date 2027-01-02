@@ -1,9 +1,11 @@
 //! Exercise normal lifecycle claim and publication under a protected runtime.
 use super::super::{http, task::process_archive_request};
 use super::*;
-mod measurement;
+use hubuum_domain::TaskId;
+mod interruption;
+pub(super) mod measurement;
 mod migration;
-mod retirement_audit;
+pub(super) mod retirement_audit;
 
 #[rstest::rstest]
 #[case::manual(false)]
@@ -46,6 +48,13 @@ pub(super) async fn assert_native_worker_publishes(
         runtime.clone(),
     ))
     .await;
+    Box::pin(interruption::resume_published(
+        fixture,
+        runtime.clone(),
+        admin,
+    ))
+    .await;
+    Box::pin(interruption::cancel_interrupted(fixture, &runtime, admin)).await;
     with_connection(admin, async |c| {
         c.batch_execute(r#"
             CREATE TABLE public.archive_lease_probe(fault text PRIMARY KEY);
@@ -231,6 +240,31 @@ async fn assert_worker_publishes(
         .expect("selected closed version");
 
     let user = owner_user(&runtime, &source.fixture).await;
+    // A denied request predating the handoff must release its own reader.
+    // The independent fixture pin still has to delay removal below.
+    let subject = runtime
+        .get_authentication_identity(user.principal_id)
+        .await
+        .unwrap()
+        .into_parts()
+        .0;
+    let denied = AppContext::new(source.storage.clone(), Arc::new(MockTreetopBackend::new()));
+    let admitted = observations.publication_admissions();
+    let settled = observations.settlements();
+    let request = HistoryArchiveRequest::collection(
+        source.fixture.collection.id(),
+        HistoryArchivePoint::Exact {
+            version: target.version(),
+        },
+        Utc::now() + TimeDelta::hours(1),
+    );
+    assert!(matches!(
+        HistoryArchiveQuery::capture(&denied, &subject, None, request).await,
+        Err(ApiError::Forbidden(_))
+    ));
+    assert_eq!(observations.publication_admissions(), admitted + 1);
+    assert_eq!(observations.settlements(), settled + 1);
+
     let policy = Arc::new(MockTreetopBackend::new());
     policy.add_admin_rule(source.fixture.owned_group.as_ref().unwrap().id().id());
     policy.add_rule(MockAllowRule {
@@ -320,7 +354,7 @@ async fn assert_worker_publishes(
         observations,
     )
     .await;
-    let id = hubuum_domain::TaskId::new(submitted.id).unwrap();
+    let id = TaskId::new(submitted.id).unwrap();
     let task = runtime.get_task_access(id).await.unwrap().into_parts().0;
     let assignment = HistoryWarmArchiveTask::decode(task.request_payload().unwrap())
         .unwrap()
@@ -529,6 +563,7 @@ async fn assert_worker_publishes(
             inventory["settled_handoff"]["publication"]
         );
         assert_eq!(retired["source_retirement"]["authorization_retained"], true);
+        assert!(retired["retained_source_captures"].as_u64().unwrap() > 0);
         source
             .storage
             .run_in_scope(
@@ -691,33 +726,43 @@ async fn assert_retired_query_downloads(
     server.await.unwrap().unwrap();
 }
 
+async fn set_wait_age(admin: &PostgresPool, id: TaskId, seconds: i64) {
+    assert_eq!(
+        with_connection(admin, async |c| {
+            sql_query(
+                "UPDATE public.tasks SET archive_wait_started_at=
+                (clock_timestamp() AT TIME ZONE 'UTC') - $2 * interval '1 second',
+                updated_at=clock_timestamp() AT TIME ZONE 'UTC'
+                WHERE id=$1 AND status='waiting' AND archive_wait_started_at IS NOT NULL",
+            )
+            .bind::<sql_types::Integer, _>(id.id())
+            .bind::<sql_types::BigInt, _>(seconds)
+            .execute(c)
+            .await
+            .map_err(PostgresStorageError::from)
+        })
+        .await
+        .unwrap(),
+        1
+    );
+}
+
+async fn make_retirement_due(admin: &PostgresPool, id: TaskId) {
+    set_wait_age(
+        admin,
+        id,
+        HistoryWarmArchiveTask::RETIREMENT_RECHECK_INTERVAL.num_seconds() + 1,
+    )
+    .await;
+}
+
 async fn assert_worker_retires_and_recovers(
     storage: &StorageHandle,
     context: &AppContext,
     admin: &PostgresPool,
-    id: hubuum_domain::TaskId,
+    id: TaskId,
     assignment: &HistoryWarmArchiveTask,
 ) {
-    let set_wait_age = async |seconds: i64| {
-        assert_eq!(
-            with_connection(admin, async |c| {
-                sql_query(
-                    "UPDATE public.tasks SET archive_wait_started_at=
-                (clock_timestamp() AT TIME ZONE 'UTC') - $2 * interval '1 second',
-                updated_at=clock_timestamp() AT TIME ZONE 'UTC'
-                WHERE id=$1 AND status='waiting' AND archive_wait_started_at IS NOT NULL",
-                )
-                .bind::<sql_types::Integer, _>(id.id())
-                .bind::<sql_types::BigInt, _>(seconds)
-                .execute(c)
-                .await
-                .map_err(PostgresStorageError::from)
-            })
-            .await
-            .unwrap(),
-            1
-        );
-    };
     let poll = |destination| {
         StorageTaskClaimRequest::new(
             TaskWorkerId::generate(),
@@ -727,14 +772,14 @@ async fn assert_worker_retires_and_recovers(
         .with_warm_archive_destination(destination)
     };
     let destination = context.history_archive_readers().filesystem_destination();
-    set_wait_age(0).await;
+    set_wait_age(admin, id, 0).await;
     crate::tasks::history::run(storage, async {
         assert!(storage.claim_next_task(poll(destination)).await?.is_none());
         Ok(())
     })
     .await
     .unwrap();
-    set_wait_age(HistoryWarmArchiveTask::RETIREMENT_RECHECK_INTERVAL.num_seconds() + 1).await;
+    make_retirement_due(admin, id).await;
     // A crash after the real worker removes the source leaves its task checkpoint intact.
     let claim = crate::tasks::history::run(storage, async {
         for other in [None, Some(DestinationId::generate())] {
@@ -836,7 +881,7 @@ async fn assert_worker_retires_and_recovers(
     );
 }
 
-async fn settle_reader(storage: &StorageHandle, reader: HistoryArchiveExecutionOwner) {
+pub(super) async fn settle_reader(storage: &StorageHandle, reader: HistoryArchiveExecutionOwner) {
     let drained = reader
         .after_drained(ready(Ok(())), ready(Ok(())))
         .await

@@ -167,7 +167,8 @@ impl HistoryArchiveRetiredSource {
         let descriptor = receipt.retained_descriptor(catalog)?;
         let facts_digest: [u8; 32] =
             Sha256::digest(history_archive_encoded_bytes(self.authorization(), 4096)?).into();
-        if self.image != permit.fence().incarnation()
+        let image = permit.fence().incarnation();
+        if !receipt.covers_image(self.image, image)
             || self.publication != receipt.publication
             || selection.family() != StorageBackupHistorySection::CollectionHistory
             || !self.primary.matches(descriptor, selection)
@@ -181,7 +182,7 @@ impl HistoryArchiveRetiredSource {
             primary: self.primary.clone(),
             location: descriptor.location().clone(),
             generation: catalog.generation(),
-            image: self.image,
+            image,
         })
     }
 }
@@ -204,6 +205,10 @@ pub struct HistoryArchiveMigratedCustody {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryArchiveSourceReceipt {
+    #[serde(default)]
+    pub(super) original_image: Option<Uuid>,
+    #[serde(skip)]
+    pub(super) read_image: Option<Uuid>,
     pub(super) publication: Uuid,
     pub(super) identity: StorageRecordIdentity,
     pub(super) valid_from: DateTime<Utc>,
@@ -216,6 +221,32 @@ pub struct HistoryArchiveSourceReceipt {
 }
 
 impl HistoryArchiveSourceReceipt {
+    /// Bind a new reader after control recovery on the same application data.
+    /// Complete adapters load both dataset identities in the protected snapshot
+    /// containing the removal and original handoff. Logical replacement rotates
+    /// the active dataset even when it restores identical collection identities.
+    pub fn bind_dataset(
+        mut self,
+        retired_dataset: Uuid,
+        active_dataset: Uuid,
+        permit: &StorageExecutionPermit,
+    ) -> Result<Self, StorageError> {
+        if retired_dataset.is_nil() || retired_dataset != active_dataset {
+            return Err(StorageError::conflict(
+                "Retired history belongs to a different application dataset",
+            ));
+        }
+        self.read_image = Some(permit.fence().incarnation());
+        Ok(self)
+    }
+
+    fn covers_image(&self, retired: Uuid, active: Uuid) -> bool {
+        match self.original_image {
+            Some(original) => original == retired && self.read_image.unwrap_or(original) == active,
+            None => retired == active,
+        }
+    }
+
     pub fn with_migrated_custody(mut self, custody: Option<HistoryArchiveMigratedCustody>) -> Self {
         self.migration = custody;
         self

@@ -272,6 +272,67 @@ This command reproduces one transfer on an isolated, idle PostgreSQL instance.
 source .env && ./run_tests.sh warm_worker_wal_and_logical_throughput -- --ignored --test-threads=1 --nocapture
 ```
 
+### Warm backlog on one worker
+
+On 2027-01-01 the ordinary worker processed four consecutive scheduled
+transfers on macOS arm64 with a local filesystem and a separate, otherwise
+idle split-role PostgreSQL 18.7 instance. Each claim covered one closed
+collection version with a distinct 3 MiB description. The default single
+slot became available after each retirement. One timer and cluster WAL
+interval covered the first submission through the last completion, including
+the three intervening admissions. The worker had no earlier readers to drain.
+
+Each run moved 12,585,948 logical bytes and published 12,594,588 stored
+bytes. The handoff and retirement readbacks accounted for at least 25,189,176
+additional bytes. This lower bound excludes sealing, retries and any other
+reads. Only the original logical bytes count toward throughput. After the
+timed interval the test reopened each artifact, matched the removal receipt
+and checked for residual publication claims, owners and claimed captures.
+These checks do not measure physical erasure or orphan cleanup.
+
+The unoptimized test executable ran once for warm-up (27.234 seconds)
+and five times in fresh processes and databases. Other builds ran on the
+host. The executable SHA-256 was
+`cec3f63dc93f3fbe9e356e8151995771a4b9e68da69e10869dad9f73eaf0cef1`.
+
+| Run | Seconds | Logical MiB/s | WAL bytes | Kernel peak RSS bytes | Sampled peak RSS bytes | Longest sample gap µs | Oldest retirement ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 23.460 | 0.512 | 15,785,856 | 160,022,528 | 160,022,528 | 27,211 | 23,570 |
+| 2 | 29.028 | 0.413 | 14,633,688 | 135,708,672 | 135,692,288 | 146,799 | 29,119 |
+| 3 | 25.735 | 0.466 | 15,943,240 | 164,380,672 | 164,298,752 | 28,306 | 25,899 |
+| 4 | 23.593 | 0.509 | 16,159,528 | 160,759,808 | 160,759,808 | 29,046 | 23,718 |
+| 5 | 27.722 | 0.433 | 14,635,128 | 143,622,144 | 143,622,144 | 50,744 | 27,944 |
+
+Median and nearest-rank p95 elapsed times were 25.735 and 29.028 seconds.
+Median throughput was **0.466 MiB/s**, below P5's 4 MiB/s target. The p95
+was 0.512 MiB/s. Comparing this debug run with an optimized single transfer
+would confound build settings and workload. Median and p95 WAL were 15,785,856
+and 16,159,528 bytes. Even the combined four claims stayed under 64 MiB in
+each run. The largest kernel peak was 164,380,672 bytes. The kernel figure
+includes process setup through the end of the measured interval. Sampling
+requested 20 ms intervals and missed that cadence under load.
+
+Across the 20 versions the median time from version closure to retirement
+was 17.717 seconds and p95 was 27.944 seconds, including fixture preparation.
+The longest interval was 29.119 seconds. These measurements leave the Linux
+profiles, full H4 load, slow and concurrent readers, steady 10k expiry and
+recovery cleanup unqualified. Keep the H1, P5 and P6 gates in place.
+
+Run this once for warm-up and five more times on an isolated instance.
+
+```bash
+source .env && ./run_tests.sh warm_worker_backlog_throughput -- --ignored --test-threads=1 --nocapture
+```
+
+### Optimized Linux worker
+
+The [January 2027 release-profile runs](warm_archive_movement.md) on
+PostgreSQL 18.6 moved 32 versions at a median 5.116 MiB/s. The largest
+one-version claim generated 8.02 MiB of WAL. Both P5 limits held for this
+shape. P6 failed in every 10,000-version refill run. Even the best run had
+9,423 initial versions still pending after an additional minute. The shared
+profile and recovery under load remain unqualified.
+
 ## Performance targets
 
 Use five fresh runs after declared warm-up; report all samples and median/p95

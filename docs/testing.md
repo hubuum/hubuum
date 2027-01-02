@@ -75,6 +75,18 @@ The ignored child fixture requires the parent's policy and signed repository.
 source .env && ./run_tests.sh signed_recovery_reconciles_a_killed_history_worker_before_replay
 ```
 
+The Unix archive test uses a separate claim database and one signed recovery
+repository throughout. It kills a leased worker after the destination claim,
+sealed verification, catalog publication, task checkpoint or hot-row removal
+commits. The parent keeps its own reader alive across worker replacement.
+The child stops on the storage completion callback, outside the transaction.
+The parent advances the dead lease and the retirement poll time only after
+checking the committed state. Run the parent with the normal test runner.
+
+```bash
+source .env && ./run_tests.sh interrupted_filesystem_publication_requires_exact_cleanup_before_release
+```
+
 By default, the runner provisions separate owner, migrator and runtime roles,
 requiring a test login with `CREATEDB` and `CREATEROLE`. For a disposable instance
 where the login can create databases but cannot create roles, run:

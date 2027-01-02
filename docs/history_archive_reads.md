@@ -132,6 +132,12 @@ unscoped administrator can retrieve the member.
 A retry of an already recorded checkpoint or publication keeps the original
 revision. A blocked retirement leaves the hot row in place.
 
+For a warm movement, a granted webhook can preview publication and source
+retirement. Transfer start and verification are audit-only. Removing the hot
+row can leave retained captures and the authorization needed to read the
+archive. The retirement event makes no claim that these copies have been
+erased. Live delivery remains disabled.
+
 ## Supported mode
 
 Catalog reads, initial captures and reads through the submitting handle require
@@ -641,6 +647,12 @@ preserves them explicitly; PostgreSQL stores them in the protected control schem
 Restoring application data changes the application fence, invalidating older
 query handles. A missing source version or restore gap cannot become a complete
 empty result, and an older archived version is never a fallback.
+
+After signed control recovery, obtain a new reader. A retired warm version
+can supply complete coverage only when its protected dataset identity still
+matches the application data and the original handoff matches the removal.
+A logical restore rotates the dataset identity. Matching collection and
+version UUIDs alone cannot reactivate a previous dataset's authorization.
 
 ## Coverage and lifetime
 

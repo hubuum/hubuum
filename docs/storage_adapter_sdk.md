@@ -1928,10 +1928,18 @@ Reconcile all checkpointed claims before rolling back the migration.
 
 Implement `handoff_history_archive` to append a single verified descriptor and
 stamp the original claim with the resulting generation atomically. Require the
-same live owner, original capture and exact primary row on each call. After a
+same live owner, original capture and exact primary row on each call. A warm
+movement producer must still hold the original task lease on re-entry, including
+before it reopens a claimed capture. Check cancellation and the original
+deadline again under the catalog lock even for an identical retry. After a
 lost response, the recorded generation and member must both match. Preserve
 the primary row, capture pin and producer reservation. Exclude committed
 handoffs from interrupted-publication cleanup.
+
+The in-memory adapter now enforces the existing lease requirement on replay,
+matching PostgreSQL. The filesystem worker can resume from the committed task
+checkpoint under a new lease. A stopped producer must leave an unsettled claim
+for isolated recovery. This lease check uses the existing SDK signatures.
 
 Implement `complete_history_archive_handoff` for a live producer. Its evidence
 binds the joined producer to the driver’s full readback of the original
@@ -1970,6 +1978,33 @@ override as an audited revision. Upgrade all API and worker replicas together
 before accepting runtime-setting changes. Run the shared runtime-settings and
 restore conformance tests, plus adapter-native atomicity, stale-revision, audit,
 and notification coverage. The SDK retains its Rust 1.88 minimum version.
+
+### Retired archive reads across control recovery
+
+**Breaking behavior for Project 3 adapters using earlier 0.20 builds.**
+A new runtime may read an already retired version after signed control
+recovery on the same application data. It must still reject the original
+reader and any authorization from a replaced dataset. The application calls
+the same capture and task review operations. The PostgreSQL and memory
+adapters now use the additive
+`HistoryArchiveSourceReceipt::bind_dataset` method before observation.
+An unbound receipt remains restricted to its original application incarnation.
+
+Generate a protected nonzero dataset UUID when creating the application
+data. Preserve it during control recovery. Rotate it in the transaction
+that replaces application data, even if a logical backup contains the same
+collection and version identities. Record that UUID with each immutable
+removal, independently of its original execution identity. Preserve both
+during subsequent recovery. Never assign it to older removals by inference.
+
+In one protected read, check the original handoff incarnation against the
+removal, join the removal's dataset to the active dataset, and validate the
+current execution permit. Pass both dataset UUIDs and that permit to
+`bind_dataset`. The read projection includes `original_image` from the
+original handoff. The new reader still needs current and historical
+authorization and an exact descriptor match. A missing or mismatched
+binding cannot provide complete coverage. Recreate earlier disposable
+project databases as described in the [upgrade guide](deployment.md#project-3-workload-lifecycle).
 
 ## Upgrading from 0.7 to 0.11
 

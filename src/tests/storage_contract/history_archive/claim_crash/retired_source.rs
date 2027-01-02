@@ -109,6 +109,27 @@ pub(super) async fn check_worker_retirement_window(
             )
             .await?;
         }
+        // An open version may acquire restore ancestry after the worker's
+        // review. Recheck this dependency on DELETE, even after a valid stage.
+        c.batch_execute("SAVEPOINT restored_dependency").await?;
+        assert_eq!(stage(material.clone()).execute(c).await?, 1);
+        let descendant = serde_json::from_value::<StorageIdentityEvidence>(row.payload()["logical_identity"].clone())
+            .unwrap().at_restore_baseline(VersionIdentity::generate()).unwrap();
+        // Only the restore writer may install ancestry. Return to ordinary
+        // enforcement before attempting the physical removal.
+        c.batch_execute("SET LOCAL hubuum.restore_identities='on'").await?;
+        let changed = sql_query("UPDATE public.collections_history SET logical_identity=$2
+            WHERE logical_identity #>> '{subject,identity,identity}'=$1 AND valid_to IS NULL")
+            .bind::<sql_types::Text, _>(source_id.resource().to_string())
+            .bind::<sql_types::Jsonb, _>(json!(descendant)).execute(c).await?;
+        assert_eq!(changed, 1);
+        c.batch_execute("SET LOCAL hubuum.restore_identities='off'").await?;
+        let remove = || sql_query("DELETE FROM public.collections_history WHERE logical_identity #>> '{subject,version}'=$1")
+            .bind::<sql_types::Text, _>(source_id.version().to_string());
+        let refused = remove().execute(c).await.unwrap_err();
+        assert!(refused.to_string().contains("requires a new retention or dependency review"), "{refused}");
+        c.batch_execute("ROLLBACK TO SAVEPOINT restored_dependency; RELEASE SAVEPOINT restored_dependency")
+            .await?;
         // Pause between a valid stage and DELETE until the database clock
         // reaches the issued cutoff. Physical removal must still roll back.
         c.batch_execute("SAVEPOINT valid_window").await?;
@@ -121,8 +142,7 @@ pub(super) async fn check_worker_retirement_window(
         assert_eq!(stage(shortened).execute(c).await?, 1);
         sql_query("SELECT pg_sleep_until($1)").bind::<sql_types::Timestamptz, _>(until)
             .execute(c).await?;
-        let refused = sql_query("DELETE FROM public.collections_history WHERE logical_identity #>> '{subject,version}'=$1")
-            .bind::<sql_types::Text, _>(source_id.version().to_string()).execute(c).await.unwrap_err();
+        let refused = remove().execute(c).await.unwrap_err();
         assert!(refused.to_string().contains("requires a new retention or dependency review"), "{refused}");
         c.batch_execute("ROLLBACK TO SAVEPOINT valid_window")
             .await?;

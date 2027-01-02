@@ -29,6 +29,7 @@ use tokio::process::Command;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
+mod fencing;
 mod movement;
 mod retired_source;
 
@@ -484,8 +485,9 @@ async fn isolated_claim_database(observations: Arc<Observations>) -> (PostgresPo
         .validate_connection(&mut postgres_test_pool(&runtime, 1).get().await.unwrap())
         .await
         .unwrap();
+    // The lifecycle worker has six runtime connections and two for control.
     let adapter = AdapterPostgresStorage::new(
-        postgres_test_pool(&runtime, 4),
+        postgres_test_pool(&runtime, 6),
         Arc::new(RecordingPostgresObserver::default()),
     );
     (
@@ -512,6 +514,7 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
         &observations,
     ))
     .await;
+    Box::pin(fencing::check_native_fences(&fixture, &runtime)).await;
     Box::pin(recover_and_reconcile_publications(
         &fixture, &admin, runtime, &provider,
     ))

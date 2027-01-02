@@ -39,6 +39,20 @@
 # A verified read lost before publication and its replacement both debit
 # the original capture.
 
+# HistoryArchiveStorage::capture_history_archive and review_history_archive_task
+# require matching protected datasets for a retired primary. Control recovery
+# renews execution authority only for fresh readers. Logical replacement
+# rotates the dataset. Never accept a retired source solely by its version ID.
+#
+# HistoryArchiveStorage::handoff_history_archive requires the original live
+# movement lease even for an identical catalog retry. A stopped producer
+# cannot use a matching descriptor as permission to resume work. Only
+# complete_history_archive_handoff or isolated reconciliation can release
+# the original claim. Requeue the assignment with its existing checkpoint
+# and deadline. Before retire_warm_archive_source, recheck the lease,
+# current policy, dependencies, holds and readers under the removal lock.
+# Publication, physical retirement and residual cleanup are separate facts.
+
 # Workflow mutations HistoryArchiveStorage::capture_history_archive,
 # reserve_history_archive_read, reserve_history_archive_retrieval and
 # resume_history_archive_retrieval use

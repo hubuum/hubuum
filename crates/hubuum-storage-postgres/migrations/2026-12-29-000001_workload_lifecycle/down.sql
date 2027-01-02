@@ -51,23 +51,27 @@ BEGIN
 END $check$;
 CREATE OR REPLACE FUNCTION public.hubuum_history_archive_retired_source(
     subject uuid, version uuid, registration uuid, ownership uuid, image uuid, revision bigint
-) RETURNS TABLE(source jsonb, handoff jsonb)
+) RETURNS TABLE(source jsonb, handoff jsonb, retired_dataset uuid, active_dataset uuid)
 LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $function$
 BEGIN
     IF public.hubuum_archive_history_entry(registration,ownership,image,revision) IS NOT TRUE
         OR public.hubuum_history_archive_resource_available(subject) IS NOT TRUE THEN RETURN; END IF;
     RETURN QUERY
     SELECT s.material, jsonb_build_object(
+        'original_image', h.record #>> '{manifest,execution,history,incarnation}',
         'publication', h.publication_id, 'identity', h.record #> '{manifest,identity}',
         'valid_from', h.record #> '{manifest,valid_from}', 'valid_to', h.record #> '{manifest,valid_to}',
         'generation', h.record->'generation', 'authorization_digest', h.record #> '{manifest,authorization_digest}',
         'location', jsonb_build_object('identity',h.record #> '{manifest,location}','manifest_digest',h.record->'verified_digest')
-    ) FROM hubuum_control.history_archive_retired_sources s
+    ), s.archive_dataset, a.archive_dataset
+    FROM hubuum_control.history_archive_retired_sources s
+    JOIN hubuum_control.application_control a ON a.id=1 AND a.incarnation=image AND a.archive_dataset=s.archive_dataset
     JOIN hubuum_control.history_archive_source_retirements t USING(publication_id,removal_xid)
     JOIN hubuum_control.history_archive_reconciled_handoffs h USING(publication_id)
     JOIN public.collections c ON c.id=(s.material #>> '{primary,authorization,collection}')::integer
         AND c.logical_identity #>> '{subject,identity,identity}'=subject::text
-    WHERE s.resource_uuid=subject AND s.version_uuid=version AND (s.material->>'image')::uuid=image
+    WHERE s.resource_uuid=subject AND s.version_uuid=version
+      AND s.material->>'image'=h.record #>> '{manifest,execution,history,incarnation}'
       AND h.record #> '{manifest,identity}' = s.material #> '{primary,authorization,identity}'
       AND (h.record->>'generation')::numeric = (h.record #>> '{manifest,generation}')::numeric + 1
       AND (
@@ -1899,7 +1903,7 @@ BEGIN
     SELECT activation INTO STRICT task_activation FROM hubuum_control.task_retention_control WHERE id=1 FOR UPDATE;
     UPDATE hubuum_control.task_retention_control SET reapplied_incarnation=NULL,reapplied_revision=NULL WHERE id=1;
     empty_authority := authority->'intents'='{}'::jsonb AND task_activation->>'state'='disabled';
-    UPDATE hubuum_control.application_control SET incarnation=gen_random_uuid(),reapplication_revision=NULL,
+    UPDATE hubuum_control.application_control SET incarnation=gen_random_uuid(),archive_dataset=gen_random_uuid(),reapplication_revision=NULL,
         released_revision=CASE WHEN empty_authority THEN (authority->>'revision')::bigint END,
         checkpoint=NULL,pending_restore=NOT empty_authority WHERE id=1;
     RETURN empty_authority;
@@ -2464,7 +2468,7 @@ BEGIN
     SELECT material INTO STRICT authority FROM hubuum_control.deletion_authority WHERE id=1 FOR UPDATE;
     UPDATE hubuum_control.deletion_authority SET material=material WHERE id=1;
     empty_authority := authority->'intents' = '{}'::jsonb;
-    UPDATE hubuum_control.application_control SET incarnation=gen_random_uuid(), reapplication_revision=NULL,
+    UPDATE hubuum_control.application_control SET incarnation=gen_random_uuid(),archive_dataset=gen_random_uuid(), reapplication_revision=NULL,
         released_revision=CASE WHEN empty_authority THEN (authority->>'revision')::bigint END,
         checkpoint=NULL, pending_restore=NOT empty_authority WHERE id=1;
     RETURN empty_authority;
